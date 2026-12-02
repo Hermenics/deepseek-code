@@ -12,6 +12,16 @@ export interface ContextBreakdown {
   usagePercent: number // total/limit * 100
   suggestions: string[]
   stale: boolean       // true if post-compact, no new API response yet
+  /** Project instruction sources actually injected into this session, with their scopes and versions. */
+  instructions?: LoadedInstructionSource[]
+}
+
+/** One project rule file that was loaded into the session, and the aliases that resolved to the same body. */
+export interface LoadedInstructionSource {
+  filePath: string
+  scope: string
+  version: string
+  aliases: string[]
 }
 
 export interface ContextSnapshotInput {
@@ -142,8 +152,18 @@ export function estimateContextBreakdown(input: ContextSnapshotInput): ContextBr
 
 /** Renders a context breakdown as a plain-text table with per-category usage bars for the /context command. */
 export function formatContextBreakdown(breakdown: ContextBreakdown): string {
+  const instructionLines: string[] = []
+  if (breakdown.instructions?.length) {
+    instructionLines.push('')
+    instructionLines.push('Project instructions loaded into this session:')
+    for (const source of breakdown.instructions) {
+      const aliases = source.aliases.length ? ` (also read as ${source.aliases.join(', ')})` : ''
+      instructionLines.push(`  ${source.filePath}  scope ${source.scope}  version ${source.version.slice(0, 12)}${aliases}`)
+    }
+    instructionLines.push('  Listed from the files this session loaded; this is not a check that the model followed them.')
+  }
   if (breakdown.stale) {
-    return '⏳ Waiting for first API response; breakdown unavailable.'
+    return ['⏳ Waiting for first API response; breakdown unavailable.', ...instructionLines].join('\n')
   }
 
   const BAR_WIDTH = 20
@@ -177,6 +197,8 @@ export function formatContextBreakdown(breakdown: ContextBreakdown): string {
       lines.push(`  ${s}`)
     }
   }
+
+  lines.push(...instructionLines)
 
   return lines.join('\n')
 }

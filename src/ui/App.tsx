@@ -11,7 +11,8 @@ import { browserActionKind } from '../permissions/browser.js'
 import { FullModeBar, MessageList, getDiffPayload } from './messages/MessageList.js'
 import { DiffDialog, type DiffLine } from './messages/DiffDialog.js'
 import { TodoPanel } from './messages/TodoPanel.js'
-import { isToolError, previewPendingToolArgs, previewToolCallArgs, summarizeToolResult } from './messages/toolDisplay.js'
+import { codeModeTranscriptDetail, isToolError, previewPendingToolArgs, previewToolCallArgs, summarizeToolResult } from './messages/toolDisplay.js'
+import { ToolCallTracker } from './messages/toolCallState.js'
 import { closeSteps, interruptSteps, openStep } from './messages/steps.js'
 import { ignoreFileStatus, writeIgnoreDefaults, hasEditorAssociation, writeEditorAssociation, shouldOfferEditorAssociation, getEditorSettingsPath, IGNORE_FILE_NAME, shouldOfferIgnoreDefaults, markIgnoreDefaultsPrompted } from '../tools/shared/deepseekignore.js'
 import { useSubagents } from './subagent/index.js'
@@ -508,6 +509,8 @@ export interface ToolStatus {
   done: boolean
   result?: string
   error?: boolean
+  /** Call identity, so a result settles only the card of its own call. */
+  id?: string
 }
 
 interface ConfirmState {
@@ -677,6 +680,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const projectRootRef = useRef(initialSession?.cwd && existsSync(initialSession.cwd) ? initialSession.cwd : process.cwd())
   const originalProjectRoot = useRef(process.cwd())  // never changes — used to scope worktree isolation
   const toolStatusClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const toolCallsRef = useRef(new ToolCallTracker())
   const lastTurnTokenCountRef = useRef(0)
   const compactBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const aggregateBudgetWarningTrackerRef = useRef(new AggregateBudgetWarningTracker())
@@ -1638,7 +1642,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       if (pendingTool) {
         const { name, args } = pendingTool
         pendingTool = null
-        showActiveTool({ name, args: previewPendingToolArgs(name, args), done: false })
+        const preview = toolCallsRef.current.start(name, previewPendingToolArgs(name, args))
+        showActiveTool({ name: preview.name, args: preview.args, done: false, id: preview.key })
       }
     }, 50)
 
@@ -1669,7 +1674,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           flushStreamedReply()
           setMessages((m) => openStep(m, step))
         },
-        onToolCall(name, args) {
+        onToolCall(name, args, callId) {
           flushStreamedReply()
           if (name === 'step') return
           setToolCallCount((c) => c + 1)
@@ -1677,28 +1682,48 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           // flush cannot overwrite them.
           pendingTool = null
           const argsPreview = previewToolCallArgs(name, args as Record<string, unknown>)
-          showActiveTool({ name, args: argsPreview, done: false })
+          const entry = toolCallsRef.current.start(name, argsPreview, callId)
+          showActiveTool({ name: entry.name, args: entry.args, done: false, id: entry.key })
         },
-        onToolResult(name, result, args) {
+        onToolResult(name, result, args, callId) {
           if (name === 'step') return
-          // Mark tool as done (shows checkmark briefly) then clear
-          setToolStatus((prev) => prev?.name === name ? { ...prev, done: true, result: result.slice(0, 200), error: isToolError(result) } : null)
-          if (toolStatusClearTimerRef.current) {
-            clearTimeout(toolStatusClearTimerRef.current)
+          // Only the call that owns the shown card settles it; parallel calls with the same
+          // name keep their own identity, so the faster one cannot finish the slower one.
+          const settled = toolCallsRef.current.finish(name, callId)
+          if (settled) {
+            setToolStatus((prev) => prev && prev.id === settled.key ? { ...prev, done: true, result: result.slice(0, 200), error: isToolError(result) } : prev)
+            if (toolStatusClearTimerRef.current) {
+              clearTimeout(toolStatusClearTimerRef.current)
+            }
+            toolStatusClearTimerRef.current = setTimeout(() => {
+              setToolStatus(null)
+              toolStatusClearTimerRef.current = null
+              // A call still running takes the card back instead of vanishing with the finished one.
+              const next = toolCallsRef.current.next()
+              if (next) showActiveTool({ name: next.name, args: next.args, done: false, id: next.key })
+            }, 800)
           }
-          toolStatusClearTimerRef.current = setTimeout(() => {
-            setToolStatus(null)
-            toolStatusClearTimerRef.current = null
-          }, 800)
           if (name === 'shell') {
             const cmd = args?.command ?? ''
             const payload = JSON.stringify({ arg: String(cmd), output: result ?? '' })
-            setMessages((m) => [...m, { role: 'tool', content: `✓ shell → ${payload}` }])
+            const mark = isToolError(result) ? STATUS_ICONS.error : STATUS_ICONS.success
+            setMessages((m) => [...m, { role: 'tool', content: `${mark} shell → ${payload}` }])
+          } else if (name === 'code_mode') {
+            // Keep the script and its final value in the `{arg, output}` shape ctrl+o can expand.
+            const script = typeof args?.script === 'string' ? args.script : ''
+            const payload = codeModeTranscriptDetail(script, result ?? '')
+            const mark = isToolError(result) ? STATUS_ICONS.error : STATUS_ICONS.success
+            setMessages((m) => [...m, { role: 'tool', content: `${mark} code_mode → ${payload}` }])
           } else if (name === 'write_file' || name === 'patch_file') {
-            setMessages((m) => [...m, { role: 'tool', content: `✓ ${name} → ${result}` }])
+            // A failure envelope keeps its cause instead of a check mark over the result.
+            const failed = isToolError(result)
+            const detail = failed ? summarizeToolResult(name, result) : result
+            setMessages((m) => [...m, { role: 'tool', content: `${failed ? STATUS_ICONS.error : STATUS_ICONS.success} ${name} → ${detail}` }])
           } else if (name === 'read_file' || name === 'read_folder' || name === 'glob' || name === 'grep') {
+            const failed = isToolError(result)
             const argPreview = Array.isArray(args?.paths) ? args.paths.join(', ') : args?.path ?? args?.pattern ?? ''
-            setMessages((m) => [...m, { role: 'tool', content: `✓ ${name} → ${String(argPreview)}` }])
+            const detail = failed ? summarizeToolResult(name, result) : String(argPreview)
+            setMessages((m) => [...m, { role: 'tool', content: `${failed ? STATUS_ICONS.error : STATUS_ICONS.success} ${name} → ${detail}` }])
           } else if (name === 'ask_user_questions') {
             setMessages((m) => [...m, { role: 'tool', content: `✓ ${name} → ${summarizeToolResult(name, result)}` }])
           } else if (!name.includes('__')) {
@@ -1715,6 +1740,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           tokenBuffer = ''
           streamTextAccum = ''
           pendingTool = null
+          toolCallsRef.current.clear()
           setToolStatus(null)
           setStreamText('')
           setMessages(closeSteps)
@@ -1860,6 +1886,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       setMessages(interruptSteps)
       setStreamText('')
       setThinkingText('')
+      toolCallsRef.current.clear()
       setToolStatus(null)
       setIsLoading(false)
       setAgentPhase('idle')
@@ -1965,6 +1992,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       () => {
         setStreamText('')
         setThinkingText('')
+        toolCallsRef.current.clear()
         setToolStatus(null)
         setIsLoading(false)
         setAgentPhase('idle')

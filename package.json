@@ -97,6 +97,7 @@
     "@types/react": "^19.2.0",
     "@types/stack-utils": "^2.0.3",
     "@types/three": "0.184.0",
+    "quickjs-emscripten": "0.32.0",
     "react-devtools-core": "^7.0.1",
     "three": "0.184.0",
     "typescript": "^5.9.3",

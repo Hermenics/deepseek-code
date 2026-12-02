@@ -15,6 +15,7 @@ export const TOOL_DISPLAY: Record<string, string> = {
   web_search:       'WebSearch',
   browser:          'Browser',
   dev_server:       'Dev server',
+  code_mode:        'Code',
   subagent:         'Agent',
   git:              'Git',
   introspect:       'Introspect',
@@ -70,6 +71,11 @@ export function summarizeStructuredPayload(payload: string): string {
     if (parsed && typeof parsed === 'object') {
       const record = parsed as Record<string, unknown>
       if (typeof record.error === 'string') return truncatePreview(`Error: ${record.error}`)
+      const nestedError = record.error
+      if (nestedError && typeof nestedError === 'object' && typeof (nestedError as Record<string, unknown>).message === 'string') {
+        const code = typeof (nestedError as Record<string, unknown>).code === 'string' ? `${String((nestedError as Record<string, unknown>).code)}: ` : ''
+        return truncatePreview(`Error: ${code}${String((nestedError as Record<string, unknown>).message)}`)
+      }
       // Relative inside the project, so a clipped preview keeps the file name.
       if (typeof record.path === 'string') return truncatePreview(record.path.replace(`${process.cwd()}/`, ''))
       const fieldCount = Object.keys(record).length
@@ -81,20 +87,59 @@ export function summarizeStructuredPayload(payload: string): string {
   return truncatePreview(payload)
 }
 
-/** Whether a tool result reports a failure: a JSON `{ error }` object or text starting with `Error`. */
+/** Whether a tool result reports a failure: a tool error envelope, a JSON `{ error }` object or text starting with `Error`. */
 export function isToolError(result: string): boolean {
   if (/^\s*error\b/i.test(result)) return true
   try {
     const parsed: unknown = JSON.parse(result)
-    return !!parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>).error === 'string'
+    if (!parsed || typeof parsed !== 'object') return false
+    const record = parsed as Record<string, unknown>
+    if (typeof record.error === 'string') return true
+    // The host's versioned envelope nests the failure: `{ schemaVersion: 1, status: 'error' | 'partial', error: {...} }`.
+    // A partial result still reports a failure: data survived, the call did not fully succeed.
+    if (record.schemaVersion === 1 && (record.status === 'error' || record.status === 'partial')) {
+      const nested = record.error
+      if (nested && typeof nested === 'object' && typeof (nested as Record<string, unknown>).message === 'string') return true
+    }
+    return false
   } catch {
     return false
   }
 }
 
-/** Routes a tool payload to the AskUserQuestions summarizer or the generic structured-payload summarizer. */
+/** Code Mode results carry the script outcome; failures must keep their cause instead of reading as a plain object. */
+export function summarizeCodeModePayload(payload: string): string {
+  try {
+    const parsed = JSON.parse(payload) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>
+      const error = record.error
+      if (error && typeof error === 'object') {
+        const detail = error as Record<string, unknown>
+        const code = typeof detail.code === 'string' ? `${detail.code}: ` : ''
+        return truncatePreview(`Error: ${code}${typeof detail.message === 'string' ? detail.message : 'Code Mode failed.'}`)
+      }
+      if (record.status === 'ok') {
+        const calls = Array.isArray(record.calls) ? record.calls.length : 0
+        return `ok · ${calls} call${calls === 1 ? '' : 's'}`
+      }
+    }
+  } catch {
+    // Fall through to the generic summary.
+  }
+  return summarizeStructuredPayload(payload)
+}
+
+/** Routes a tool payload to the AskUserQuestions, Code Mode or generic structured-payload summarizer. */
 export function summarizeToolPayload(toolName: string, payload: string): string {
-  return toolName === 'ask_user_questions' ? summarizeAskUserPayload(payload) : summarizeStructuredPayload(payload)
+  if (toolName === 'ask_user_questions') return summarizeAskUserPayload(payload)
+  if (toolName === 'code_mode') return summarizeCodeModePayload(payload)
+  return summarizeStructuredPayload(payload)
+}
+
+/** Stores Code Mode transcript details in the shape the full-mode viewer expands, with secrets redacted. */
+export function codeModeTranscriptDetail(script: string, output: string): string {
+  return JSON.stringify({ arg: redactSecrets(script) as string, output: redactSecrets(output) as string })
 }
 
 /** Builds the active tool preview without leaking AskUserQuestions JSON. */
@@ -102,6 +147,11 @@ export function previewToolCallArgs(toolName: string, args: Record<string, unkno
   args = redactSecrets(args) as Record<string, unknown>
   if (toolName === 'ask_user_questions') return summarizeAskUserPayload(JSON.stringify(args))
   if (toolName === 'browser') return previewBrowserArgs(args)
+  if (toolName === 'code_mode') {
+    // The script's first meaningful line identifies the run; the full source stays in the transcript.
+    const line = typeof args.script === 'string' ? args.script.split('\n').map(part => part.trim()).find(Boolean) : undefined
+    return line ? truncatePreview(line) : 'script'
+  }
   if (toolName === 'web_search') return truncatePreview(typeof args.query === 'string' ? args.query : '')
   const serialized = JSON.stringify(args)
   const fieldPreview = previewStreamingArgs(serialized)

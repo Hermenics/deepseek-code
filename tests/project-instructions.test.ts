@@ -52,6 +52,31 @@ it('rejects project-rule links that escape the workspace', async () => {
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
+it('lists only the project instruction sources this session loaded, with scope and version', async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'deepseek-rule-context-')))
+  try {
+    const steering = join(directory, '.deepseek', 'steering')
+    await mkdir(steering, { recursive: true })
+    await writeFile(join(directory, 'AGENTS.md'), 'Workspace convention')
+    await writeFile(join(steering, 'a.md'), 'Steering convention')
+    const agent = new Agent({ provider: 'local', localModel: 'fixture' }, { projectRoot: directory, logFile: null, snapshotFile: null })
+    try {
+      await agent.readyPromise
+      const breakdown = agent.getContextBreakdown()
+      const loaded = breakdown.instructions ?? []
+      expect(loaded.map(entry => entry.filePath).sort()).toEqual([join(directory, 'AGENTS.md'), join(steering, 'a.md')].sort())
+      for (const entry of loaded) {
+        expect(entry.scope === directory || entry.scope === join(directory)).toBe(true)
+        expect(entry.version).toMatch(/^[a-f0-9]{64}$/)
+      }
+      const rendered = (await import('../src/agent/contextBreakdown.js')).formatContextBreakdown(breakdown)
+      expect(rendered).toContain('Project instructions loaded into this session:')
+      expect(rendered).toContain(join(directory, 'AGENTS.md'))
+      expect(rendered).toContain('not a check that the model followed them')
+    } finally { await agent.shutdown() }
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
 it('refreshes steering and DEEPSEEK rules before writing and rejects later journal mutations', async () => {
   for (const relative of ['DEEPSEEK.md', '.deepseek/DEEPSEEK.md', '.deepseek/steering/rules.md']) {
     const directory = await realpath(await mkdtemp(join(tmpdir(), 'deepseek-rule-refresh-')))

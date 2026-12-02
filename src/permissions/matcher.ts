@@ -169,6 +169,12 @@ export function resolvePermission(
     return decisions.includes('deny') ? 'deny' : decisions.includes('ask') ? 'ask' : 'allow'
   }
   const normalizedToolName = toolName.toLowerCase()
+  // Code Mode is a container, not an action: it has no effect of its own and every tool() call
+  // inside the script is authorized separately, so the wrapper must never become a batch approval.
+  if (normalizedToolName === 'code_mode') {
+    const denied = (permissions?.deny ?? []).map(parseRule).some(rule => matchesRule(rule, toolName, args))
+    return denied ? 'deny' : 'allow'
+  }
   // Reading a browser page the user already approved needs no prompt; navigating and acting do.
   const defaultDecision = (): PermissionDecision =>
     normalizedToolName === 'shell' || normalizedToolName === 'web_fetch' || normalizedToolName === 'web_search' || (normalizedToolName === 'browser' && browserActionKind(args) !== 'read') ||

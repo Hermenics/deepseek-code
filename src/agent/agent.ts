@@ -8,12 +8,12 @@ import { collectEnvironmentInfo, formatEnvironmentInfo } from './environment.js'
 import { allTools } from '../tools/index.js'
 import { formatToolError, isToolErrorResult, normalizeToolException, normalizeToolResult, type ToolErrorEnvelopeV1 } from '../tools/result.js'
 import type { SubAgentCallbacks } from '../tools/SubAgent/SubAgent.js'
-import { approveMcpConfig, loadMcpTools, type McpApprovalRequest, type McpLoadOptions } from './mcp.js'
+import { approveMcpConfig, isMcpTransportClosedError, loadMcpTools, type McpApprovalRequest, type McpLoadOptions } from './mcp.js'
 import type { McpElicitationHandler } from './mcpElicitation.js'
 import type { ChatCompletionContentPart, ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions'
 import type { Model } from '../commands.js'
 import { loadAgentRegistry, type AgentConfig } from './config.js'
-import type { Tool, ToolCallbacks } from '../tools/types.js'
+import type { Tool } from '../tools/types.js'
 import { resolveAgentFiles } from './files.js'
 import { loadProjectInstructions, formatProjectInstructions, type ProjectInstruction } from './steering.js'
 import { setSessionRetention } from './session.js'
@@ -44,7 +44,8 @@ import { shouldAutoCompact, createCompactState, createAutoCompactConfig, type Co
 import { enhancedMicroCompact } from '../services/compact/microCompact.js'
 import { runPostCompactCleanup } from '../services/compact/postCompactCleanup.js'
 import { isEnabled, loadFeatures } from '../features.js'
-import { estimateContextBreakdown, type ContextBreakdown, type ContextSnapshotInput } from './contextBreakdown.js'
+import { CodeModeError, CodeModeStopError, executeCodeModeScript, type CodeModeEvent, type CodeModeRunResult } from '../codemode/index.js'
+import { estimateContextBreakdown, type ContextBreakdown, type ContextSnapshotInput, type LoadedInstructionSource } from './contextBreakdown.js'
 import { COMPACT_CONTINUATION_SYSTEM_PROMPT, COMPACT_SUMMARY_PROMPT, COMPACT_SYSTEM_PROMPT, validateCompactSummary } from '../services/compact/summaryPrompt.js'
 import { auditLog } from './auditLog.js'
 import { combineOriginalWithRefinement, refinePrompt, previewPromptRefinement, type PromptRefinementPreview } from './promptRefiner.js'
@@ -1313,10 +1314,11 @@ export interface AgentCallbacks {
   /** One complete assistant response; willContinue marks output-limit continuations of this response. */
   onAssistantMessage?(text: string, hasToolCalls: boolean, willContinue: boolean): void
   onThinking?(text: string): void
-  onToolCall(name: string, args: object): void
+  /** `callId` identifies this exact call, so hosts can settle concurrent calls that share a tool name. */
+  onToolCall(name: string, args: object, callId?: string): void
   /** Live tool call while its arguments are still streaming in. `argsText` is partial JSON. */
   onToolPending?(name: string, argsText: string): void
-  onToolResult(name: string, result: string, args: Record<string, unknown>): void
+  onToolResult(name: string, result: string, args: Record<string, unknown>, callId?: string): void
   /** Provider-side recoverable failures that the agent surfaces as visible text instead of throwing. */
   onProviderError?(message: string): void
   /** The model opened a named step; fired before its batch runs so every call of the batch belongs to it. */
@@ -1335,6 +1337,27 @@ interface UndoEntry {
   postExisted?: boolean
   postHash?: string
 }
+
+/**
+ * Turns a failed tool envelope into a rejection the Code Mode script can catch, keeping the tool's
+ * code and retryability. Genuine results, including partial ones, stay values the script inspects.
+ */
+type CodeModeCallFailure = Error & ToolErrorEnvelopeV1['error']
+
+function codeModeCallFailure(result: string): CodeModeCallFailure | undefined {
+  try {
+    const envelope = JSON.parse(result) as Partial<ToolErrorEnvelopeV1>
+    if (envelope?.schemaVersion !== 1 || envelope.status !== 'error' || !envelope.error) return undefined
+    return Object.assign(new Error(envelope.error.message), envelope.error)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Permission errors are authorization blocks, not operational tool failures the script may catch.
+ */
+const isCodeModeAuthorizationBlock = (failure: CodeModeCallFailure) => failure.kind === 'permission'
 
 /** The main conversation agent: owns the history, provider client, tool permissions, hooks, subagent orchestrator and workflows, and runs each user turn through the model/tool loop. */
 export class Agent {
@@ -1792,9 +1815,12 @@ export class Agent {
 
   /** Tools the model may be offered: those the interaction mode allows, further limited by an agent allowlist unless it is null or '*'. */
   private getEligibleTools(): Tool[] {
-    const browserEnabled = isEnabled('browser', loadFeatures())
+    const features = loadFeatures()
+    const browserEnabled = isEnabled('browser', features)
+    const codeModeEnabled = isEnabled('codeMode', features)
     return this.tools.filter((tool) => {
       if ((tool.name === 'browser' || tool.name === 'dev_server') && !browserEnabled) return false
+      if (tool.name === 'code_mode' && !codeModeEnabled) return false
       if (!canUseTool(this.interactionMode, tool.name)) return false
       if (this.allowedTools === null || this.allowedTools === '*') return true
       return this.allowedTools.includes(tool.name)
@@ -3060,7 +3086,19 @@ export class Agent {
       contextUsage: this.contextStale ? 0 : this.contextUsage,
       contextLimit: this.contextLimit,
     }
-    return estimateContextBreakdown(input)
+    return { ...estimateContextBreakdown(input), instructions: this.loadedInstructionSources() }
+  }
+
+  /** Project rule files this session actually loaded, with scope and injected version, for /context. */
+  private loadedInstructionSources(): LoadedInstructionSource[] {
+    return [...this.projectInstructions.values()]
+      .map(entry => ({
+        filePath: entry.filePath,
+        scope: entry.scope,
+        version: entry.version,
+        aliases: entry.sources.map(source => source.filePath).filter(filePath => filePath !== entry.filePath),
+      }))
+      .sort((a, b) => a.scope.localeCompare(b.scope) || a.filePath.localeCompare(b.filePath))
   }
 
   // ── Retry ──────────────────────────────────────────────────────────────────
@@ -4544,8 +4582,8 @@ export class Agent {
         const settled = await mapSettledBounded(parsedList, PARALLEL_TOOL_BATCH_CONCURRENCY, async call => {
           if (batchDenied) {
             const result = formatToolError('permission', 'BATCH_DENIED', 'This call was not started because another call in the same batch was denied.')
-            cb.onToolCall(call.tc.function.name, call.parsedArgs)
-            cb.onToolResult(call.tc.function.name, result, call.parsedArgs)
+            cb.onToolCall(call.tc.function.name, call.parsedArgs, call.tc.id)
+            cb.onToolResult(call.tc.function.name, result, call.parsedArgs, call.tc.id)
             return { tc: call.tc, result }
           }
           try {
@@ -5208,8 +5246,8 @@ export class Agent {
   private async executeParsedCall(call: ToolCallInvocation, cb: AgentCallbacks, batchSignal?: AbortSignal): Promise<{ tc: ToolCallInvocation['tc']; result: string }> {
     if (call.parseError === undefined) return this.checkAndExecuteTool(call.tc, call.parsedArgs, cb, batchSignal)
     const result = formatToolError('validation', 'INVALID_ARGUMENTS', call.parseError)
-    cb.onToolCall(call.tc.function.name, { arguments: call.tc.function.arguments.slice(0, 200) })
-    cb.onToolResult(call.tc.function.name, result, call.parsedArgs)
+    cb.onToolCall(call.tc.function.name, { arguments: call.tc.function.arguments.slice(0, 200) }, call.tc.id)
+    cb.onToolResult(call.tc.function.name, result, call.parsedArgs, call.tc.id)
     return { tc: call.tc, result }
   }
 
@@ -5233,12 +5271,12 @@ export class Agent {
       onToolCall: (name, args) => {
         emittedCall = true
         calledArgs = args
-        cb.onToolCall(name, args)
+        cb.onToolCall(name, args, tc.id)
       },
       onToolResult: (name, result, args) => {
         emittedResult = true
         calledArgs = args
-        cb.onToolResult(name, redactSecrets(result) as string, args)
+        cb.onToolResult(name, redactSecrets(result) as string, args, tc.id)
       },
     }
     const hookSnapshot: PrimaryToolHookSnapshot = { attemptCheckpointed: !this.options.checkpointHistory }
@@ -5259,13 +5297,13 @@ export class Agent {
         this.sessionEvidence.add('denial', `${tc.function.name}:${tc.id}`, JSON.stringify({ args: calledArgs, reason: 'user refused or aborted authorization' }))
         this.refreshProjectContextMessage()
         // A denied call never reached the execute step, so callers would not see it at all.
-        if (!emittedCall) cb.onToolCall(tc.function.name, calledArgs)
+        if (!emittedCall) cb.onToolCall(tc.function.name, calledArgs, tc.id)
         throw error
       }
       if (error instanceof BatchDeniedAbortError) {
         const result = formatToolError('permission', 'BATCH_DENIED', 'This call was not executed because another call in the same batch was denied.')
-        if (!emittedCall) cb.onToolCall(tc.function.name, calledArgs)
-        if (!emittedResult) cb.onToolResult(tc.function.name, result, calledArgs as Record<string, unknown>)
+        if (!emittedCall) cb.onToolCall(tc.function.name, calledArgs, tc.id)
+        if (!emittedResult) cb.onToolResult(tc.function.name, result, calledArgs as Record<string, unknown>, tc.id)
         return { tc, result }
       }
 
@@ -5294,8 +5332,8 @@ export class Agent {
         await auditLog({ type: 'tool_result', tool: tc.function.name, result: result.slice(0, 200), durationMs })
         this.orchestrator.emit('tool_finished', { tool: tc.function.name, durationMs, result: result.slice(0, 200) })
       }
-      if (!emittedCall) cb.onToolCall(tc.function.name, calledArgs)
-      if (!emittedResult) cb.onToolResult(tc.function.name, result, calledArgs as Record<string, unknown>)
+      if (!emittedCall) cb.onToolCall(tc.function.name, calledArgs, tc.id)
+      if (!emittedResult) cb.onToolResult(tc.function.name, result, calledArgs as Record<string, unknown>, tc.id)
       return { tc, result }
     }
   }
@@ -5598,7 +5636,7 @@ export class Agent {
             const hookDecision = await this.permissionHookDecision(tc.function.name, pathArgs, 'outside_workspace', tc.id, batchSignal, toolHooks, authorizedSettingsFingerprint)
             if (hookDecision.changed) return authorizationChangedResult()
             if (hookDecision.decision === 'block') {
-              const blockMsg = formatToolError('permission', 'POLICY_DENIED', hookDecision.reason ?? `Tool '${tc.function.name}' was blocked by a PermissionRequest hook.`)
+              const blockMsg = formatToolError('permission', 'PERMISSION_HOOK_BLOCKED', hookDecision.reason ?? `Tool '${tc.function.name}' was blocked by a PermissionRequest hook.`)
               cb.onToolCall(tc.function.name, pathArgs)
               cb.onToolResult(tc.function.name, blockMsg, pathArgs)
               return { tc, result: blockMsg }
@@ -5747,7 +5785,7 @@ export class Agent {
         const hookDecision = await this.permissionHookDecision(tc.function.name, effectiveArgs, 'risk', tc.id, batchSignal, toolHooks, authorizedSettingsFingerprint)
         if (hookDecision.changed) return authorizationChangedResult()
         if (hookDecision.decision === 'block') {
-          const blockMsg = formatToolError('permission', 'POLICY_DENIED', hookDecision.reason ?? `Tool '${tc.function.name}' was blocked by a PermissionRequest hook.`)
+          const blockMsg = formatToolError('permission', 'PERMISSION_HOOK_BLOCKED', hookDecision.reason ?? `Tool '${tc.function.name}' was blocked by a PermissionRequest hook.`)
           cb.onToolCall(tc.function.name, effectiveArgs)
           cb.onToolResult(tc.function.name, blockMsg, effectiveArgs)
           return { tc, result: blockMsg }
@@ -5826,7 +5864,7 @@ export class Agent {
       const hookDecision = await this.permissionHookDecision(tc.function.name, effectiveArgs, 'permission', tc.id, batchSignal, toolHooks, authorizedSettingsFingerprint)
       if (hookDecision.changed) return authorizationChangedResult()
       if (hookDecision.decision === 'block') {
-          const blockMsg = formatToolError('permission', 'POLICY_DENIED', hookDecision.reason ?? `Tool '${tc.function.name}' was blocked by a PermissionRequest hook.`)
+          const blockMsg = formatToolError('permission', 'PERMISSION_HOOK_BLOCKED', hookDecision.reason ?? `Tool '${tc.function.name}' was blocked by a PermissionRequest hook.`)
         cb.onToolCall(tc.function.name, effectiveArgs)
         cb.onToolResult(tc.function.name, blockMsg, effectiveArgs)
         return { tc, result: blockMsg }
@@ -5888,7 +5926,7 @@ export class Agent {
       const hookDecision = await this.permissionHookDecision(tc.function.name, effectiveArgs, 'agent_config', tc.id, batchSignal, toolHooks, authorizedSettingsFingerprint)
       if (hookDecision.changed) return authorizationChangedResult()
       if (hookDecision.decision === 'block') {
-        const blockMsg = formatToolError('permission', 'POLICY_DENIED', hookDecision.reason ?? `Tool '${tc.function.name}' was blocked by a PermissionRequest hook.`)
+        const blockMsg = formatToolError('permission', 'PERMISSION_HOOK_BLOCKED', hookDecision.reason ?? `Tool '${tc.function.name}' was blocked by a PermissionRequest hook.`)
         cb.onToolCall(tc.function.name, effectiveArgs)
         cb.onToolResult(tc.function.name, blockMsg, effectiveArgs)
         return { tc, result: blockMsg }
@@ -6089,7 +6127,7 @@ export class Agent {
                 }
               }
             }
-          }, primaryEffectId)
+          }, primaryEffectId, batchSignal, tc.id)
       })
     if (committedFileVersion) {
       if (undoEntry) {
@@ -6226,8 +6264,107 @@ export class Agent {
     return [{ ...first, content: this.getApiSystemPrompt(availableTools, includeBedrockTools) }, ...sanitized.slice(1)]
   }
 
+  /**
+   * Forgets that a server's client passed schema validation after its transport was clearly
+   * closed. The next invocation reconnects and revalidates the catalog instead of reusing a dead
+   * client, and the failed call is not replayed here.
+   */
+  private invalidateMcpServerTransport(generation: McpClientGeneration, serverName: string | undefined): void {
+    if (!serverName) return
+    generation.schemaValidatedServers.delete(serverName)
+    generation.schemaValidations.delete(serverName)
+    this.mcpDiscoveryFreshUntil = 0
+  }
+
+  /**
+   * Runs one Code Mode script. The broker re-enters `checkAndExecuteTool` for every `tool()`
+   * request, so each inner call keeps its own mode gate, risk assessment, policy, hooks, undo
+   * snapshot and audit entry; the wrapper never authorizes the batch. A denial ends the turn; a
+   * hook block ends the run. Neither becomes a failure the script can catch and work around.
+   */
+  private async runCodeMode(args: Record<string, unknown>, cb: AgentCallbacks | undefined, batchSignal: AbortSignal | undefined, toolCallId: string): Promise<string> {
+    if (!isEnabled('codeMode', loadFeatures())) {
+      return formatToolError('permission', 'CODE_MODE_DISABLED', 'Code Mode is off; enable it with /features codeMode on before running a script.')
+    }
+    // Inner calls are only safe when they can use the real agent callbacks; standalone readers get an error.
+    if (!cb) return formatToolError('tool', 'CODE_MODE_UNAVAILABLE', 'Code Mode needs the interactive agent loop to authorize each inner tool call.')
+
+    const signals = [this.abortController?.signal, batchSignal].filter((signal): signal is AbortSignal => signal !== undefined)
+    const runSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
+    const events: CodeModeEvent[] = []
+    const inflight = new Set<Promise<unknown>>()
+    let stopped: DenyAbortError | undefined
+
+    const execution = executeCodeModeScript({
+      script: typeof args.script === 'string' ? args.script : '',
+      args: args.args,
+      config: { enabled: true },
+      signal: runSignal,
+      onEvent(event) {
+        events.push(event)
+      },
+      onCall: (request) => {
+        const call = (async (): Promise<unknown> => {
+          if (request.tool === 'code_mode') throw Object.assign(new Error('A Code Mode script cannot call code_mode.'), { code: 'CODE_MODE_RECURSION' })
+          try {
+            const settled = await this.checkAndExecuteTool({
+              id: `${toolCallId}:${request.callIndex}`,
+              type: 'function',
+              function: { name: request.tool, arguments: JSON.stringify(request.args) },
+            }, request.args, cb, request.signal)
+            const failure = codeModeCallFailure(settled.result)
+            if (failure) {
+              // Any permission-kind result is a host authorization block, regardless of its code.
+              if (isCodeModeAuthorizationBlock(failure)) throw new CodeModeStopError(failure.message, failure.code)
+              throw failure
+            }
+            return settled.result
+          } catch (error) {
+            if (error instanceof DenyAbortError) {
+              stopped ??= error
+              throw new CodeModeStopError('A denied or cancelled tool call stopped the Code Mode run.', 'USER_DENIED')
+            }
+            throw error
+          }
+        })()
+        // Track settlement so no inner callback lands after this tool reports.
+        inflight.add(call.then(() => undefined, () => undefined))
+        return call
+      },
+    })
+
+    let value: unknown
+    let failure: unknown
+    try { value = await execution.result } catch (error) { failure = error }
+    await Promise.allSettled([...inflight])
+
+    const calls = events.flatMap(event => event.type === 'tool_result'
+      ? [{ callIndex: event.callIndex, tool: event.tool, ok: event.ok, resultBytes: event.resultBytes, durationMs: event.durationMs, ...(event.error ? { error: event.error } : {}) }]
+      : [])
+
+    // A denial inside the script is the same stop as a denial at the top level: end the turn.
+    if (stopped !== undefined) throw stopped
+    if (batchSignal?.aborted && batchSignal.reason instanceof BatchDeniedAbortError) throw batchSignal.reason
+    if (failure !== undefined) {
+      const code = failure instanceof CodeModeError ? failure.code : 'CODE_MODE_FAILED'
+      const message = redactSecrets(failure instanceof Error ? failure.message : String(failure)) as string
+      return formatToolError('tool', code, message, false, calls.length ? { calls } : undefined)
+    }
+
+    const result = value as CodeModeRunResult
+    const logs = events.flatMap(event => event.type === 'log' ? [event.message.slice(0, 1_000)] : []).slice(0, 20)
+    return JSON.stringify({
+      schemaVersion: 1,
+      status: 'ok',
+      value: result.value === undefined ? null : result.value,
+      calls: result.calls,
+      usage: result.usage,
+      ...(logs.length ? { logs } : {}),
+    })
+  }
+
   /** Validates arguments against the tool schema and runs the tool with this session's context; unknown tools, invalid arguments and thrown errors come back as result strings. */
-  private async executeTool(name: string, args: Record<string, unknown>, dangerousOperationApproved = false, approvedExternalPaths: string[] = [], callbacks?: ToolCallbacks, onFileWriteCommitted?: (filePath: string, version: FileVersion) => void | Promise<void>, effectId?: string): Promise<string> {
+  private async executeTool(name: string, args: Record<string, unknown>, dangerousOperationApproved = false, approvedExternalPaths: string[] = [], callbacks?: AgentCallbacks, onFileWriteCommitted?: (filePath: string, version: FileVersion) => void | Promise<void>, effectId?: string, batchSignal?: AbortSignal, toolCallId?: string): Promise<string> {
     const returnModelFacingResult = (result: string): string => {
       if (AGGREGATE_SOURCE_ACCOUNTED_TOOL_NAMES.has(name)) return result
       try {
@@ -6238,13 +6375,19 @@ export class Agent {
     }
     let tool = this.toolMap.get(name)
     if (!tool) return returnModelFacingResult(formatToolError('tool', 'UNKNOWN_TOOL', `Unknown tool: ${name}`))
-    const lazyMcpTool = this.mcpToolNames.has(name) && this.requiresMcpToolDiscovery()
+    const mcpTool = this.mcpToolNames.has(name)
+    const lazyMcpTool = mcpTool && this.requiresMcpToolDiscovery()
     if (lazyMcpTool && !this.discoveredMcpTools.has(name)) {
       return returnModelFacingResult(formatToolError('tool', 'TOOL_NOT_DISCOVERED', `MCP tool '${name}' is unavailable until it is returned by discover_tools. Discover the current tool schema before calling it.`))
     }
 
     let mcpGeneration = this.mcpToolGenerations.get(tool)
-    if (lazyMcpTool && mcpGeneration) {
+    // A transport that was dropped clears its server's validation. The next call must reconnect and
+    // revalidate before touching the dead client, even when the catalog is too small for discovery.
+    const mcpServerName = tool.mcpServerName
+    const mcpNeedsValidation = lazyMcpTool
+      || (mcpGeneration !== undefined && mcpServerName !== undefined && !mcpGeneration.schemaValidatedServers.has(mcpServerName))
+    if (mcpNeedsValidation && mcpGeneration) {
       const prepared = await this.getValidatedMcpTool(name)
       if (prepared.error) return returnModelFacingResult(formatToolError('tool', prepared.error.code, prepared.error.message))
       if (!prepared.tool) return returnModelFacingResult(formatToolError('tool', 'UNKNOWN_TOOL', `Unknown tool: ${name}`))
@@ -6258,10 +6401,17 @@ export class Agent {
     if (!validation.valid) return returnModelFacingResult(formatToolError('validation', 'INVALID_ARGUMENTS', validation.errors.join('\n')))
     const effectiveArgs = { ...args, ...validation.value }
 
+    // Code Mode runs one script whose `tool()` calls re-enter checkAndExecuteTool, so every
+    // inner call keeps the normal mode gate, risk, policy, hook and audit path.
+    if (name === 'code_mode') return returnModelFacingResult(await this.runCodeMode(effectiveArgs, callbacks, batchSignal, toolCallId ?? 'code_mode'))
+
     if (mcpGeneration) mcpGeneration.activeCalls++
     try {
+      // Batch and Code Mode cancellation must reach the tool itself, not only the checks around it.
+      const signals = [this.abortController?.signal, batchSignal].filter((signal): signal is AbortSignal => signal !== undefined)
+      const executionSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
       const context = this.orchestrator.toolContext({
-        workspacePath: this.workspacePath, signal: this.abortController?.signal, budgetGroupId: this.turnBudgetGroupId, dangerousOperationApproved, approvedExternalPaths,
+        workspacePath: this.workspacePath, signal: executionSignal, budgetGroupId: this.turnBudgetGroupId, dangerousOperationApproved, approvedExternalPaths,
         workflowManager: this.workflows, interactionMode: this.interactionMode, askUser: this.askUserHandler ?? undefined,
       })
       if (name === 'shell' && context.session) {
@@ -6421,6 +6571,9 @@ export class Agent {
       return returnModelFacingResult(result)
     } catch (e: unknown) {
       if (e instanceof DurableExecutionError) throw e
+      // A closed transport is not a tool failure: drop this server's validation so the next
+      // call reconnects and revalidates its schema instead of reusing the dead client.
+      if (mcpGeneration && isMcpTransportClosedError(e)) this.invalidateMcpServerTransport(mcpGeneration, tool?.mcpServerName)
       return returnModelFacingResult(normalizeToolException(e))
     } finally {
       if (mcpGeneration) await this.releaseMcpClientGeneration(mcpGeneration)

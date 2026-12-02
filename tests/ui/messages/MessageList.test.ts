@@ -136,6 +136,20 @@ describe('formatToolLine', () => {
     expect(result.arg).toBe('2 fields')
     expect(result.arg).not.toContain('{')
   })
+
+  it('keeps the whole Code Mode script for full-mode inspection', () => {
+    const script = "const note = await tool('read_file', { path: 'note.txt' })\nreturn { note: String(note).length }"
+    const detail = JSON.stringify({ arg: script, output: '{"status":"ok","value":{"note":24}}' })
+
+    const collapsed = formatToolLine('code_mode', detail)
+    expect(collapsed.display).toBe('Code')
+    expect(collapsed.arg).toBe("const note = await tool('read_file', { path: 'note.txt' })")
+    expect(collapsed.body).toBe('')
+
+    const full = formatToolLine('code_mode', detail, true)
+    expect(full.body).toBe(script)
+    expect(full.output).toContain('"status":"ok"')
+  })
 })
 
 class FakeTerminal extends PassThrough {
@@ -285,8 +299,48 @@ describe('MessageList render', () => {
     }
   })
 
-  it('shows a live counting timer while thinking streams', async () => {
-    const { text, cleanup } = await renderMessageList({
+  it('shows the Code Mode script and final value only in full mode', async () => {
+    const script = 'const answer = 42\nreturn { answer }'
+    const output = JSON.stringify({ schemaVersion: 1, status: 'ok', value: { answer: 42 }, calls: [], usage: {} })
+    const toolMsg: Message = { role: 'tool', content: '✓ code_mode → ' + JSON.stringify({ arg: script, output }) }
+
+    const normal = await renderMessageList({ messages: [toolMsg] })
+    try {
+      expect(normal.text).toContain('const answer = 42')
+      expect(normal.text).not.toContain('return { answer }')
+      expect(normal.text).not.toContain('"answer":42')
+    } finally {
+      normal.cleanup()
+    }
+
+    const full = await renderMessageList({ messages: [toolMsg], fullMode: true })
+    try {
+      expect(full.text).toContain('return { answer }')
+      expect(full.text).toContain('"answer":42')
+    } finally {
+      full.cleanup()
+    }
+  })
+
+  it('renders a failed Code Mode envelope as an error that keeps its cause', async () => {
+    const envelope = JSON.stringify({
+      schemaVersion: 1,
+      status: 'error',
+      error: { kind: 'tool', code: 'FATAL_TOOL_ERROR', message: 'fixture policy blocked read_file', retryable: false },
+    })
+    const toolMsg: Message = { role: 'tool', content: '✗ code_mode → ' + JSON.stringify({ arg: "await tool('read_file', {})", output: envelope }) }
+
+    const { text, cleanup } = await renderMessageList({ messages: [toolMsg] })
+    try {
+      expect(text).toContain('✗')
+      expect(text).toContain('FATAL_TOOL_ERROR')
+      expect(text).toContain('fixture policy blocked read_file')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('shows a live counting timer while thinking streams', async () => {    const { text, cleanup } = await renderMessageList({
       messages: [],
       thinkingText: 'streaming thoughts here',
       thinkingStartedAt: Date.now() - 5000,

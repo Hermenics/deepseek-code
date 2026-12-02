@@ -659,6 +659,22 @@ export function isMcpToolTimeout(error: unknown): boolean {
   return /timed out|timeout/i.test(message)
 }
 
+/**
+ * Recognizes a transport that is definitively gone, as opposed to a tool that ran and failed.
+ * Only the SDK's own closure code, Node's closed-pipe/socket codes, and the exact short messages
+ * the SDK client and transports emit qualify; a server's application error can contain any text,
+ * so message matching stays anchored and whole-string.
+ */
+export function isMcpTransportClosedError(error: unknown): boolean {
+  const source = error && typeof error === 'object' ? error as Record<string, unknown> : undefined
+  const code = source?.code
+  if (code === ErrorCode.ConnectionClosed) return true
+  if (code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_DESTROYED') return true
+  const message = error instanceof Error ? error.message : typeof source?.message === 'string' ? source.message : ''
+  return /^(?:not connected|connection closed|transport (?:is )?closed|write epipe|read econnreset|epipe|econnreset|socket hang up|this socket has been ended by the other party)$/i
+    .test(message.trim().replace(/\.$/, ''))
+}
+
 async function closeConnectedMcpServer(connected: ConnectedMcpServer): Promise<void> {
   try { await closeClient(connected.client, connected.transport) }
   finally {

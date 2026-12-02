@@ -22,7 +22,7 @@ type RestrictedMode = Exclude<InteractionMode, 'auto'>
 const DOCUMENTED_MODE_TOOLS: Record<RestrictedMode, string[]> = {
   review: ['session_evidence', 'session_search', 'record_claim', 'discover_tools', 'read_file', 'read_folder', 'glob', 'grep', 'lsp', 'web_fetch', 'web_search', 'introspect', 'todo', 'step', 'memory', 'git', 'workflow', 'get_goal', 'ask_user_questions', 'skill'],
   plan: ['session_evidence', 'session_search', 'record_claim', 'discover_tools', 'read_file', 'read_folder', 'glob', 'grep', 'lsp', 'web_fetch', 'web_search', 'introspect', 'todo', 'step', 'memory', 'git', 'workflow', 'get_goal', 'ask_user_questions', 'skill', 'write_plan', 'submit_plan'],
-  build: ['session_evidence', 'session_search', 'record_claim', 'discover_tools', 'read_file', 'read_folder', 'glob', 'grep', 'lsp', 'web_fetch', 'web_search', 'introspect', 'todo', 'step', 'memory', 'git', 'workflow', 'get_goal', 'ask_user_questions', 'skill', 'shell', 'write_file', 'edit_file', 'patch_file', 'update_knowledge', 'subagent', 'ask_agent', 'moa', 'update_goal', 'browser', 'dev_server'],
+  build: ['session_evidence', 'session_search', 'record_claim', 'discover_tools', 'read_file', 'read_folder', 'glob', 'grep', 'lsp', 'web_fetch', 'web_search', 'introspect', 'todo', 'step', 'memory', 'git', 'workflow', 'get_goal', 'ask_user_questions', 'skill', 'shell', 'write_file', 'edit_file', 'patch_file', 'update_knowledge', 'subagent', 'ask_agent', 'moa', 'update_goal', 'browser', 'dev_server', 'code_mode'],
 }
 
 function documentedTools(content: string, mode: RestrictedMode): string[] {

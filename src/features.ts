@@ -33,6 +33,11 @@ export const FEATURES = {
     description: 'Let the agent drive a local Chrome to open, inspect and test web pages (asks before each new site)',
     default: false,
   },
+  codeMode: {
+    label: 'Code Mode',
+    description: 'Let the agent run one short sandboxed JavaScript script that calls tools, with every call authorized separately',
+    default: false,
+  },
 } as const
 
 export type FeatureName = keyof typeof FEATURES
