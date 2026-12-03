@@ -302,7 +302,7 @@ export async function waitForShellSupervisor(request: ShellSupervisorRequest, si
   let lastProgressBytes = -1
   try {
     while (true) {
-      const state = readStateSync(request)
+      let state = readStateSync(request)
       if (!state) throw new Error('Shell supervisor state is unavailable or does not match this task; refusing to rerun it')
       const hasNewProgress = state.totalChars !== undefined && state.totalChars !== lastProgressChars
         || state.outputBytes !== undefined && state.outputBytes !== lastProgressBytes
@@ -310,6 +310,14 @@ export async function waitForShellSupervisor(request: ShellSupervisorRequest, si
         lastProgressChars = state.totalChars ?? lastProgressChars
         lastProgressBytes = state.outputBytes ?? lastProgressBytes
         onProgress?.(state)
+      }
+      if (!terminal(state.state) && !isActiveOwnedSupervisor(observeProcess(observation(state.identity)), state.identity)) {
+        // The helper can publish its final receipt and exit after we read a running snapshot.
+        const latest = readStateSync(request)
+        if (!latest || !terminal(latest.state) || !sameIdentity(latest.identity, state.identity)) {
+          throw Object.assign(new Error('Shell supervisor exited before persisting its result; effects remain unreconciled'), { supervisorState: state, processGroupSettled: 'unknown' })
+        }
+        state = latest
       }
       if (terminal(state.state)) {
         let resultState = state
@@ -356,10 +364,6 @@ export async function waitForShellSupervisor(request: ShellSupervisorRequest, si
         await stopFinishedSupervisor(resultState.identity)
         return { ...resultState, content,
           outputMetadata: retained?.metadata ?? resultState.outputMetadata, provenance: retained?.provenance ?? resultState.provenance }
-      }
-      const observed = observeProcess(observation(state.identity))
-      if (!isActiveOwnedSupervisor(observed, state.identity)) {
-        throw Object.assign(new Error('Shell supervisor exited before persisting its result; effects remain unreconciled'), { supervisorState: state, processGroupSettled: 'unknown' })
       }
       await delay(SUPERVISOR_POLL_MS)
     }
