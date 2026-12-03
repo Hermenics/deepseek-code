@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtemp, rm, writeFile } from 'fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Agent } from '../src/agent/agent.js'
+import { Agent, type AgentOptions } from '../src/agent/agent.js'
+import { toolReplayArgsDigest } from '../src/agent/sessionEvidence.js'
+import { approvalKey } from '../src/permissions/matcher.js'
+import { formatToolError } from '../src/tools/result.js'
 import { printOutput } from './platform-commands.js'
 
 const callbacks = () => ({
@@ -11,9 +14,9 @@ const callbacks = () => ({
 
 const previousFeatures = process.env.DEEPSEEK_FEATURES
 
-async function withAgent(run: (agent: Agent, internal: any, root: string) => Promise<void>) {
+async function withAgent(run: (agent: Agent, internal: any, root: string) => Promise<void>, options: Pick<AgentOptions, 'checkpointHistory'> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'deepseek-code-mode-'))
-  const agent = new Agent({ provider: 'local', localModel: 'test-model' }, { projectRoot: root, logFile: null, snapshotFile: null })
+  const agent = new Agent({ provider: 'local', localModel: 'test-model' }, { projectRoot: root, logFile: null, snapshotFile: null, ...options })
   try {
     await agent.readyPromise
     const internal = agent as any
@@ -30,6 +33,101 @@ describe('Code Mode integration', () => {
   afterEach(() => {
     if (previousFeatures === undefined) delete process.env.DEEPSEEK_FEATURES
     else process.env.DEEPSEEK_FEATURES = previousFeatures
+  })
+
+  it('requires fresh approval for each interrupted inner shell retry, even in a revised script', async () => {
+    await withAgent(async (agent, internal) => {
+      const first = { command: printOutput('first fixture command') }
+      const second = { command: printOutput('second fixture command') }
+      const unrelated = { command: printOutput('unrelated fixture command') }
+      const outerCall = (id: string, script: string) => ({
+        id, type: 'function' as const, function: { name: 'code_mode', arguments: JSON.stringify({ script }) },
+      })
+      const invoke = (id: string, args: object) => {
+        const script = `return await tool('shell', ${JSON.stringify(args)})`
+        return internal.checkAndExecuteTool(outerCall(id, script), { script }, callbacks())
+      }
+      const interrupted = outerCall('interrupted-code-mode',
+        `await tool('shell', ${JSON.stringify(first)}); await tool('shell', ${JSON.stringify(second)})`)
+      internal.messages.push({ role: 'assistant', content: null, tool_calls: [interrupted] })
+      for (const [index, args] of [first, second].entries()) {
+        internal.persistPrimaryTaskEffectAttempt(`${interrupted.id}:${index + 1}`, 'shell', false, false, interrupted.id, args)
+      }
+      await agent.loadSessionMessages(agent.getRawMessages(), true)
+      await agent.readyPromise
+      internal.settings = { permissions: { allow: ['shell'], deny: [] }, risk: { enabled: false } }
+      internal.sessionApprovedTools.add(approvalKey('shell', first))
+      internal.toolMap.set('shell', { ...internal.toolMap.get('shell'), execute: async () => {
+        executions++
+        return 'fixture command result'
+      } })
+      let executions = 0
+      const requests: string[] = []
+      agent.setToolPermissionHandler(async request => {
+        requests.push(request.reason)
+        return requests.length === 1 ? 'session' : 'once'
+      })
+
+      expect(JSON.parse((await invoke('unrelated', unrelated)).result).status).toBe('ok')
+      const refused = JSON.parse((await invoke('revised-refused', first)).result)
+      expect(refused.error.code).toBe('FATAL_TOOL_ERROR')
+      expect(refused.error.message).toContain('one-call approval')
+      expect(executions).toBe(1)
+      const allowed = await invoke('revised-approved', first)
+      expect(JSON.parse(allowed.result).status).toBe('ok')
+      expect(requests).toEqual(['interrupted_replay', 'interrupted_replay'])
+      expect(executions).toBe(2)
+      const pending = (args: Record<string, unknown>) => internal.sessionEvidence.hasPendingToolReplay('shell', toolReplayArgsDigest(args))
+      expect(pending(first)).toBe(true)
+      internal.messages.push({ role: 'assistant', content: null, tool_calls: [allowed.tc] },
+        { role: 'tool', tool_call_id: allowed.tc.id, content: allowed.result })
+      await internal.persistApprovedInterruptedReplays([allowed.tc.id])
+      expect(pending(first)).toBe(false)
+      expect(pending(second)).toBe(true)
+
+      for (let index = 0; index < 128; index++) internal.beginPrimaryTaskEffectAttempt(`ledger-fixture-${index}`, 'shell')
+      const unavailable = JSON.parse((await invoke('ledger-at-capacity', unrelated)).result)
+      expect(unavailable.partial.calls[0]).toMatchObject({ ok: false, error: expect.stringContaining('Cannot record recovery evidence') })
+      expect(executions).toBe(2)
+    }, { checkpointHistory: async () => {} })
+  })
+
+  it('rejects a committed write with an unconfirmed receipt and preserves ordinary partial reads', async () => {
+    await withAgent(async (_agent, internal, root) => {
+      internal.settings.permissions.allow = ['read_file', 'write_file']
+      internal.settings.git = { checkpoint: true }
+      const file = join(root, 'created.txt')
+      const partialRead = formatToolError('tool', 'READ_FILE_PARTIAL', 'Incomplete read', true, { content: 'prefix' })
+      internal.toolMap.set('read_file', { ...internal.toolMap.get('read_file'), execute: async () => partialRead })
+      const script = [
+        `const read = await tool('read_file', { path: 'notes.txt' })`,
+        `try { await tool('write_file', ${JSON.stringify({ path: file, content: 'committed' })}) }`,
+        "catch (error) { return { read, code: error.code, message: error.message, partial: error.partial, retryable: error.retryable } }",
+        "return 'write appeared successful'",
+      ].join('\n')
+      const call = { id: 'unconfirmed-code-mode-write', type: 'function' as const, function: { name: 'code_mode', arguments: JSON.stringify({ script }) } }
+      const outcomes: string[] = []
+      const result = await internal.checkAndExecuteTool(call, { script }, {
+        ...callbacks(),
+        onToolResult(name: string, result: string) { if (name === 'write_file') outcomes.push(result) },
+      })
+      const payload = JSON.parse(result.result)
+      expect(payload).toMatchObject({ status: 'ok', value: {
+        read: JSON.parse(partialRead),
+        code: 'FILE_EFFECT_RECEIPT_PERSIST_FAILED',
+        message: expect.stringContaining('could not be durably recorded'),
+        partial: { path: file, checkpointId: expect.any(String), receipt: 'unknown' },
+        retryable: false,
+      } })
+      expect(payload.calls.map(({ tool, ok }: { tool: string; ok: boolean }) => [tool, ok])).toEqual([['read_file', true], ['write_file', false]])
+      expect(JSON.parse(outcomes[0]!)).toMatchObject({
+        status: 'partial', error: { retryable: false },
+        partial: { path: file, checkpointId: expect.any(String), receipt: 'unknown' },
+      })
+      expect(await readFile(file, 'utf8')).toBe('committed')
+    }, { checkpointHistory: async messages => {
+      if (JSON.stringify(messages).includes('file-effect-outcome:unconfirmed-code-mode-write:2')) throw new Error('fixture receipt storage failure')
+    } })
   })
 
   it('runs a script whose tool() calls execute real tools and are reported per call', async () => {

@@ -55,6 +55,8 @@ const BOOTSTRAP = String.raw`(() => {
     if (!reply.ok) {
       const failure = new Error(String(reply.error || 'tool call failed'));
       if (reply.code) failure.code = reply.code;
+      if (Object.prototype.hasOwnProperty.call(reply, 'partial')) failure.partial = reply.partial;
+      if (Object.prototype.hasOwnProperty.call(reply, 'retryable')) failure.retryable = reply.retryable;
       throw failure;
     }
     return reply.value;
@@ -82,7 +84,7 @@ const BOOTSTRAP = String.raw`(() => {
   })();
 })()`
 /** Script-visible outcome of one bridge request; codes must survive so the script can react. */
-type BridgePayload = { ok: true; value: unknown } | { ok: false; error: string; code?: string }
+type BridgePayload = { ok: true; value: unknown } | { ok: false; error: string; code?: string; partial?: unknown; retryable?: unknown }
 
 function byteLength(text: string): number {
   return new TextEncoder().encode(text).length
@@ -363,14 +365,40 @@ export function executeCodeModeScript(options: CodeModeOptions): CodeModeExecuti
       const durationMs = Date.now() - callStarted
       const message = messageOf(error)
       const code = errorCodeOf(error) ?? (error instanceof CodeModeError ? error.code : undefined)
-      calls.push({ callIndex, tool, ok: false, resultBytes: 0, durationMs, error: message })
-      emit({ type: 'tool_result', callIndex, tool, ok: false, resultBytes: 0, durationMs, error: message })
+      let payload: BridgePayload = { ok: false, error: message, ...(code ? { code } : {}) }
+      let resultBytes = 0
+      if (!(error instanceof CodeModeError)) {
+        try {
+          const partial = (error as { partial?: unknown } | null)?.partial
+          const retryable = (error as { retryable?: unknown } | null)?.retryable
+          if (partial !== undefined) payload.partial = partial
+          if (retryable !== undefined) payload.retryable = retryable
+        } catch { /* Ignore hostile optional error properties. */ }
+        try {
+          const serialized = JSON.stringify(payload)
+          if (typeof serialized === 'string') {
+            resultBytes = byteLength(serialized)
+            if (resultBytes > limits.maxResultBytes || totalResultBytes + resultBytes > limits.maxTotalBytes) {
+              const limit = resultBytes > limits.maxResultBytes ? 'resultBytes' : 'totalBytes'
+              emit({ type: 'limit', limit, message: `${tool} error result exceeds the Code Mode byte limit` })
+              payload = { ok: false, error: `${tool} error result exceeds the Code Mode byte limit`, code: 'RESULT_TOO_LARGE' }
+              resultBytes = 0
+            } else {
+              totalResultBytes += resultBytes
+            }
+          }
+        } catch {
+          payload = { ok: false, error: message, ...(code ? { code } : {}) }
+        }
+      }
+      calls.push({ callIndex, tool, ok: false, resultBytes, durationMs, error: message })
+      emit({ type: 'tool_result', callIndex, tool, ok: false, resultBytes, durationMs, error: message })
       // A host stop ends the run and is never handed back to the script to catch or retry.
       if (error instanceof CodeModeStopError) {
         fail(new CodeModeError(message, 'FATAL_TOOL_ERROR'))
         return { ok: false, error: message, code }
       }
-      return { ok: false, error: message, code }
+      return payload
     } finally {
       runAbort.signal.removeEventListener('abort', forwardAbort)
       release()

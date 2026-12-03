@@ -298,6 +298,48 @@ describe('code mode runtime', () => {
     expect(result.events.filter(event => event.type === 'limit').map(event => event.type === 'limit' && event.limit)).toEqual(['resultBytes', 'totalBytes'])
   })
 
+  test('preserves structured fields on caught tool errors within the result byte limits', async () => {
+    const partial = { saved: false, count: 3, note: 'receipt missing' }
+    const execution = executeCodeModeScript({
+      config: enabled(),
+      script: `
+        try { await tool('write_file', {}) }
+        catch (error) { return { code: error.code, message: error.message, partial: error.partial, retryable: error.retryable } }
+      `,
+      onCall: async () => {
+        throw Object.assign(new Error('write completed but receipt was not saved'), {
+          code: 'WRITE_UNCONFIRMED', partial, retryable: false,
+        })
+      },
+    })
+
+    const result = await execution.result
+    expect(result.value).toEqual({
+      code: 'WRITE_UNCONFIRMED',
+      message: 'write completed but receipt was not saved',
+      partial,
+      retryable: false,
+    })
+    expect(result.usage.resultBytes).toBeGreaterThan(0)
+    expect(result.calls[0]?.resultBytes).toBeGreaterThan(0)
+  })
+
+  test('bounds structured tool error fields by the per-call result byte limit', async () => {
+    const execution = executeCodeModeScript({
+      config: enabled({ maxResultBytes: 128, maxTotalBytes: 128 }),
+      script: `try { await tool('write_file', {}) } catch (error) { return error.code }`,
+      onCall: async () => {
+        throw Object.assign(new Error('write failed'), {
+          code: 'WRITE_UNCONFIRMED', partial: { data: 'x'.repeat(512) }, retryable: false,
+        })
+      },
+    })
+
+    const result = await execution.result
+    expect(result.value).toBe('RESULT_TOO_LARGE')
+    expect(result.events.filter(event => event.type === 'limit').map(event => event.type === 'limit' && event.limit)).toEqual(['resultBytes'])
+  })
+
   test('rejects oversized arguments before any tool runs', async () => {
     let calls = 0
     const execution = executeCodeModeScript({
