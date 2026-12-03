@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { readShellOutput, shellOutputDirectory } from '../src/tools/Shell/outputArtifact.js'
 import { Shell } from '../src/tools/Shell/Shell.js'
-import { launchShellSupervisor, waitForShellSupervisor, type ShellSupervisorRequest, type ShellSupervisorState } from '../src/tools/Shell/supervisor.js'
+import { waitForShellSupervisor, type ShellSupervisorRequest, type ShellSupervisorState } from '../src/tools/Shell/supervisor.js'
 import type { ToolExecutionContext } from '../src/orchestration/types.js'
 import { sandboxAvailable } from '../src/utils/platform.js'
 

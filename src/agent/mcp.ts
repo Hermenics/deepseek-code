@@ -442,6 +442,8 @@ export async function approveMcpConfig(cwd: string, approval: McpApprovalRequest
 export interface McpLoadResult {
   tools: Tool[]
   errors: string[]
+  /** Servers listed live during this load, excluding cached lazy catalogs. */
+  liveServers?: ReadonlySet<string>
   /** Optional cache optimization notices that do not prevent live MCP tools from working. */
   warnings?: string[]
   approval?: McpApprovalRequest
@@ -464,6 +466,7 @@ export async function loadMcpTools(cwd = process.cwd(), options: McpLoadOptions 
   const warnings: string[] = []
   const cleanups: Array<() => Promise<void>> = []
   const serverNames = new Set<string>()
+  const liveServers = new Set<string>()
   let approval: McpApprovalRequest | undefined
   const initialTimeoutMs = Math.max(100, Math.min(options.initialTimeoutMs ?? MCP_INITIAL_TIMEOUT_MS, 60_000))
   let cleanupPromise: Promise<void> | undefined
@@ -566,6 +569,7 @@ export async function loadMcpTools(cwd = process.cwd(), options: McpLoadOptions 
           }
           tools.push(createMcpTool(mcpTool, name, serverName, connected.client, cwd, source, trust, connected.elicitationRedactions, connected.elicitationOperations, options.enableFormElicitation === true))
         }
+        liveServers.add(serverName)
       } catch (error) {
         const msg = `MCP server '${serverName}': ${(error as Error).message}`
         errors.push(msg)
@@ -576,6 +580,7 @@ export async function loadMcpTools(cwd = process.cwd(), options: McpLoadOptions 
   return {
     tools,
     errors,
+    liveServers,
     ...(warnings.length ? { warnings } : {}),
     ...(approval ? { approval } : {}),
     ...(cleanups.length || sources.length ? { cleanup: () => {

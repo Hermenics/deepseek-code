@@ -137,17 +137,19 @@ describe('MCP transport recovery', () => {
       const originalMcpLoadOptions = internal.mcpLoadOptions.bind(internal)
       internal.mcpLoadOptions = (enabled: boolean, eager = false, extra = {}) => originalMcpLoadOptions(enabled, eager, { ...extra, trustFile, initialTimeoutMs: 5_000 })
       internal.settings = { permissions: { allow: [], deny: [] }, risk: { enabled: false }, mcp: { enabled: true } }
-      await internal.reloadMcpTools(root, true, true)
+      await internal.reloadMcpTools(root, true)
 
       const firstTool = internal.toolMap.get('fixture__probe') as Tool
       const firstGeneration = internal.mcpToolGenerations.get(firstTool)
       expect(firstTool).toBeDefined()
       expect(firstGeneration).toBeDefined()
+      expect(firstGeneration.schemaValidatedServers.has('fixture')).toBe(true)
       expect(internal.requiresMcpToolDiscovery()).toBe(false)
 
       const first = await internal.executeTool(firstTool.name, {}, false, [], callbacks(), undefined, undefined, undefined, 'probe-call-1')
       expect(JSON.parse(first)).toMatchObject({ schemaVersion: 1, status: 'error' })
       expect(executions).toBe(1)
+      expect(connections).toBe(1)
       expect(firstGeneration.schemaValidatedServers.has('fixture')).toBe(false)
 
       const second = await internal.executeTool(firstTool.name, {}, false, [], callbacks(), undefined, undefined, undefined, 'probe-call-2')

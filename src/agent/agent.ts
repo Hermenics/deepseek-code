@@ -1009,12 +1009,13 @@ function parseRecoveredTaskAttempt(entry: { id: string; source: string; text: st
   const linkedFileRequestValid = hasParentCall && FILE_WRITE_TOOLS.includes(toolName) &&
     typeof requestedPath === 'string' && requestedPath.length > 0 && Buffer.byteLength(requestedPath, 'utf8') <= 4_096 &&
     typeof argsDigest === 'string' && /^[0-9a-f]{64}$/.test(argsDigest)
+  const parentIdValid = typeof parentToolCallId === 'string' && parentToolCallId.length > 0 &&
+    parentToolCallId.length <= 256 && !parentToolCallId.includes('\0')
   const linkMetadataValid = !hasParentCall && !hasRequestedPath && !hasArgsDigest ||
-    hasParentCall && typeof parentToolCallId === 'string' && parentToolCallId.length > 0 && parentToolCallId.length <= 256 && !parentToolCallId.includes('\0') &&
-    (FILE_WRITE_TOOLS.includes(toolName) ? linkedFileRequestValid : !hasRequestedPath && !hasArgsDigest)
+    parentIdValid && (FILE_WRITE_TOOLS.includes(toolName) ? linkedFileRequestValid : !hasRequestedPath && !hasArgsDigest)
   const expectedKeys = 6 + (record?.hooksMayHaveEffects === true ? 1 : 0) + (hasParentCall ? 1 : 0) + (hasRequestedPath ? 1 : 0) + (hasArgsDigest ? 1 : 0) + (hasReplayDigest ? 1 : 0)
-  const valid = (Object.keys(record ?? {}).length === expectedKeys) && linkMetadataValid &&
-    (!hasReplayDigest || (hasParentCall && replayArgsDigest !== undefined && /^[a-f0-9]{64}$/.test(replayArgsDigest))) &&
+  const validReplayDigest = parentIdValid && replayArgsDigest !== undefined && /^[a-f0-9]{64}$/.test(replayArgsDigest)
+  const validIdentity = (Object.keys(record ?? {}).length === expectedKeys) &&
     record?.schema === 'primary_task_effect_attempt_v1' && record?.taskId === sourceTaskId &&
     typeof record?.toolCallId === 'string' && record.toolCallId.length > 0 && record.toolCallId.length <= 256 &&
     typeof record?.toolName === 'string' && record.toolName.length > 0 && record.toolName.length <= 128 && !record.toolName.includes('\0') &&
@@ -1026,8 +1027,9 @@ function parseRecoveredTaskAttempt(entry: { id: string; source: string; text: st
     ...(parentToolCallId ? { parentToolCallId } : {}),
     ...(requestedPath ? { requestedPath } : {}),
     ...(argsDigest ? { argsDigest } : {}),
-    ...(replayArgsDigest ? { replayArgsDigest } : {}),
-    attemptEvidenceId: entry.id, evidenceIndex, hooksMayHaveEffects: record?.hooksMayHaveEffects === true, valid,
+    ...(validIdentity && validReplayDigest ? { replayArgsDigest } : {}),
+    attemptEvidenceId: entry.id, evidenceIndex, hooksMayHaveEffects: record?.hooksMayHaveEffects === true,
+    valid: validIdentity && linkMetadataValid && (!hasReplayDigest || validReplayDigest),
   }
 }
 
@@ -1371,13 +1373,15 @@ interface UndoEntry {
  */
 type CodeModeCallFailure = Error & ToolErrorEnvelopeV1['error'] & { partial?: unknown }
 
-function codeModeCallFailure(result: string, unconfirmedFileEffect?: boolean): CodeModeCallFailure | undefined {
+function codeModeCallFailure(toolName: string, result: string, unconfirmedFileEffect?: boolean): CodeModeCallFailure | undefined {
   try {
     const envelope = JSON.parse(result) as Partial<ToolErrorEnvelopeV1>
+    const unconfirmedEffect = unconfirmedFileEffect ||
+      (toolName === 'shell' && envelope?.error?.code === 'SHELL_EVIDENCE_CHECKPOINT_FAILED')
     if (envelope?.schemaVersion !== 1 || !envelope.error ||
-      (envelope.status !== 'error' && !(envelope.status === 'partial' && unconfirmedFileEffect))) return undefined
+      (envelope.status !== 'error' && !(envelope.status === 'partial' && unconfirmedEffect))) return undefined
     return Object.assign(new Error(envelope.error.message), envelope.error,
-      unconfirmedFileEffect ? { partial: envelope.partial } : undefined)
+      unconfirmedEffect ? { partial: envelope.partial } : undefined)
   } catch {
     return undefined
   }
@@ -1584,10 +1588,7 @@ export class Agent {
     const loaded = await loadMcpTools(workspacePath, this.mcpLoadOptions(enabled, eager))
     if (this.mcpReloadClosed || this.workspacePath !== workspacePath) { await loaded.cleanup?.(); return }
     try {
-      const validatedServers = eager
-        ? new Set(loaded.tools.map(tool => tool.mcpServerName).filter((name): name is string => typeof name === 'string'))
-        : undefined
-      this.installMcpTools(loaded.tools, loaded.cleanup, validatedServers)
+      this.installMcpTools(loaded.tools, loaded.cleanup, loaded.liveServers)
     } catch (error) {
       await loaded.cleanup?.()
       throw error
@@ -2395,7 +2396,7 @@ export class Agent {
       this.mcpApprovalRequired = mcp.approval ?? null
       this.settings = settings
       this.authorizationSettingsDiskFingerprint = authorizationSettingsFingerprint(loadedSettings.effective)
-      try { this.installMcpTools(mcp.tools, mcp.cleanup) }
+      try { this.installMcpTools(mcp.tools, mcp.cleanup, mcp.liveServers) }
       catch (error) { await mcp.cleanup?.(); throw error }
       this.autoCompactConfig = createAutoCompactConfig(settings, CONTEXT_COMPACT_THRESHOLD)
 
@@ -5079,7 +5080,7 @@ export class Agent {
         if (attempt.parentToolCallId) {
           const suffix = attempt.toolCallId.slice(attempt.parentToolCallId.length + 1)
           const parentCalls = callGroups.get(`${attempt.parentToolCallId}\0code_mode`) ?? []
-          validChildLink = attempt.valid && matchingCalls.length === 0 && attemptCountsByCall.get(callKey) === 1 &&
+          validChildLink = matchingCalls.length === 0 && attemptCountsByCall.get(callKey) === 1 &&
             attempt.toolCallId.startsWith(`${attempt.parentToolCallId}:`) && /^[1-9]\d*$/.test(suffix) &&
             Number.isSafeInteger(Number(suffix)) && parentCalls.length <= 1
           matchedCall = validChildLink ? parentCalls[0] : undefined
@@ -6386,7 +6387,9 @@ export class Agent {
     const runSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0]
     const events: CodeModeEvent[] = []
     const inflight = new Set<Promise<unknown>>()
+    let effectfulCalls = Promise.resolve()
     let stopped: DenyAbortError | undefined
+    let authorizationStop: CodeModeStopError | undefined
 
     const execution = executeCodeModeScript({
       script: typeof args.script === 'string' ? args.script : '',
@@ -6397,7 +6400,9 @@ export class Agent {
         events.push(event)
       },
       onCall: (request) => {
-        const call = (async (): Promise<unknown> => {
+        const execute = async (): Promise<unknown> => {
+          request.signal.throwIfAborted()
+          if (authorizationStop) throw authorizationStop
           if (request.tool === 'code_mode') throw Object.assign(new Error('A Code Mode script cannot call code_mode.'), { code: 'CODE_MODE_RECURSION' })
           try {
             const settled = await this.checkAndExecuteTool({
@@ -6405,7 +6410,7 @@ export class Agent {
               type: 'function',
               function: { name: request.tool, arguments: JSON.stringify(request.args) },
             }, request.args, cb, request.signal, undefined, toolCallId)
-            const failure = codeModeCallFailure(settled.result, settled.unconfirmedFileEffect)
+            const failure = codeModeCallFailure(request.tool, settled.result, settled.unconfirmedFileEffect)
             if (failure) {
               // Any permission-kind result is a host authorization block, regardless of its code.
               if (isCodeModeAuthorizationBlock(failure)) throw new CodeModeStopError(failure.message, failure.code)
@@ -6415,13 +6420,19 @@ export class Agent {
           } catch (error) {
             if (error instanceof DenyAbortError) {
               stopped ??= error
-              throw new CodeModeStopError('A denied or cancelled tool call stopped the Code Mode run.', 'USER_DENIED')
+              authorizationStop ??= new CodeModeStopError('A denied or cancelled tool call stopped the Code Mode run.', 'USER_DENIED')
+              throw authorizationStop
             }
+            if (error instanceof CodeModeStopError) authorizationStop ??= error
             throw error
           }
-        })()
+        }
+        const parallelSafe = PARALLEL_SAFE.has(request.tool)
+        const call = parallelSafe ? execute() : effectfulCalls.then(execute)
+        const settled = call.then(() => undefined, () => undefined)
+        if (!parallelSafe) effectfulCalls = settled
         // Track settlement so no inner callback lands after this tool reports.
-        inflight.add(call.then(() => undefined, () => undefined))
+        inflight.add(settled)
         return call
       },
     })

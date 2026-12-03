@@ -92,6 +92,95 @@ describe('Code Mode integration', () => {
     }, { checkpointHistory: async () => {} })
   })
 
+  it('requires fresh approval for an interrupted file call without receipt-matching metadata', async () => {
+    await withAgent(async (agent, internal) => {
+      const args = { path: 'notes.txt', content: 'Bearer synthetic-test-value' }
+      const interrupted = { id: 'interrupted-file-call', type: 'function', function: { name: 'code_mode', arguments: '{"script":"return null"}' } }
+      internal.messages.push({ role: 'assistant', content: null, tool_calls: [interrupted] })
+      expect(internal.persistPrimaryTaskEffectAttempt(`${interrupted.id}:1`, 'write_file', false, false, interrupted.id, args)).toBe(true)
+      const marker = internal.sessionEvidence.toolSources().find((entry: { source: string }) => entry.source.startsWith('task-effect-attempt:'))
+      expect(JSON.parse(marker.text).argsDigest).toBeUndefined()
+
+      await agent.loadSessionMessages(agent.getRawMessages(), true)
+      expect(internal.sessionEvidence.hasPendingToolReplay('write_file', toolReplayArgsDigest(args))).toBe(true)
+      internal.settings.permissions.allow = ['write_file']
+      let executions = 0
+      internal.toolMap.set('write_file', { ...internal.toolMap.get('write_file'), execute: async () => {
+        executions++
+        return 'unexpected write'
+      } })
+      const requests: string[] = []
+      agent.setToolPermissionHandler(async request => {
+        requests.push(request.reason)
+        return 'session'
+      })
+
+      const script = `return await tool('write_file', ${JSON.stringify(args)})`
+      const call = { id: 'retry-file-call', type: 'function' as const, function: { name: 'code_mode', arguments: JSON.stringify({ script }) } }
+      const { result } = await internal.checkAndExecuteTool(call, { script }, callbacks())
+      expect(JSON.parse(result).error.code).toBe('FATAL_TOOL_ERROR')
+      expect(requests).toEqual(['interrupted_replay'])
+      expect(executions).toBe(0)
+    }, { checkpointHistory: async () => {} })
+  })
+
+  it('rejects an unconfirmed shell receipt and retains its partial result in the catch block', async () => {
+    await withAgent(async (_agent, internal) => {
+      internal.settings.permissions.allow = ['shell']
+      const partial = { state: 'unknown', receiptPersistence: 'unknown' }
+      internal.toolMap.set('shell', { ...internal.toolMap.get('shell'), execute: async () => {
+        throw Object.assign(new Error('Fixture receipt storage failure'), { code: 'SHELL_EVIDENCE_CHECKPOINT_FAILED', partial })
+      } })
+      const script = `
+        try { await tool('shell', { command: ${JSON.stringify(printOutput('fixture'))} }) }
+        catch (error) { return { code: error.code, message: error.message, partial: error.partial, retryable: error.retryable } }
+      `
+      const call = { id: 'unknown-shell-receipt', type: 'function' as const, function: { name: 'code_mode', arguments: JSON.stringify({ script }) } }
+      const { result } = await internal.checkAndExecuteTool(call, { script }, callbacks())
+      expect(JSON.parse(result)).toMatchObject({
+        status: 'ok',
+        value: { code: 'SHELL_EVIDENCE_CHECKPOINT_FAILED', message: 'Fixture receipt storage failure', partial, retryable: false },
+        calls: [{ tool: 'shell', ok: false }],
+      })
+    })
+  })
+
+  it('serializes effectful calls while allowing reads during an effectful call', async () => {
+    await withAgent(async (_agent, internal) => {
+      internal.settings.permissions.allow = ['shell', 'read_file']
+      const events: string[] = []
+      const readFinished = Promise.withResolvers<void>()
+      const shellStarted = Promise.withResolvers<void>()
+      const first = printOutput('first')
+      internal.toolMap.set('shell', { ...internal.toolMap.get('shell'), execute: async ({ command }: { command: string }) => {
+        if (command !== first) {
+          events.push('second')
+          return 'second'
+        }
+        events.push('first:start')
+        shellStarted.resolve()
+        await readFinished.promise
+        events.push('first:end')
+        return 'first'
+      } })
+      internal.toolMap.set('read_file', { ...internal.toolMap.get('read_file'), execute: async () => {
+        await shellStarted.promise
+        events.push('read')
+        readFinished.resolve()
+        return 'read'
+      } })
+      const script = `return await Promise.all([
+        tool('shell', { command: ${JSON.stringify(first)} }),
+        tool('shell', { command: ${JSON.stringify(printOutput('second'))} }),
+        tool('read_file', { path: 'notes.txt' }),
+      ])`
+      const call = { id: 'ordered-effects', type: 'function' as const, function: { name: 'code_mode', arguments: JSON.stringify({ script }) } }
+      const { result } = await internal.checkAndExecuteTool(call, { script }, callbacks())
+      expect(JSON.parse(result)).toMatchObject({ status: 'ok', value: ['first', 'second', 'read'] })
+      expect(events).toEqual(['first:start', 'read', 'first:end', 'second'])
+    })
+  })
+
   it('rejects a committed write with an unconfirmed receipt and preserves ordinary partial reads', async () => {
     await withAgent(async (_agent, internal, root) => {
       internal.settings.permissions.allow = ['read_file', 'write_file']

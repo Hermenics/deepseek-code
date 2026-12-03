@@ -53,6 +53,7 @@ process.stdin.on('data', chunk => {
     const cold = await loadMcpTools(project, options)
     try {
       expect(cold.errors).toEqual([])
+      expect(cold.liveServers?.has('fixture')).toBe(true)
       expect((cold.tools[0]?.parameters as any).properties.value.description).toBe('early')
     } finally {
       await cold.cleanup?.()
@@ -62,6 +63,7 @@ process.stdin.on('data', chunk => {
     const warm = await loadMcpTools(project, options)
     try {
       expect(warm.errors).toEqual([])
+      expect(warm.liveServers?.has('fixture')).toBe(false)
       expect((warm.tools[0]?.parameters as any).properties.value.description).toBe('early')
       await expect(warm.tools[0]!.execute({ value: 'x' })).rejects.toThrow('catalog changed')
     } finally {
