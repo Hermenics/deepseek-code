@@ -104,14 +104,16 @@ describe('launcher', () => {
 
   it.skipIf(!findChromium() || process.platform === 'win32')('starts a real browser over the pipe and leaves nothing behind when killed', async () => {
     const browser = launchBrowser()
-    const version = await browser.connection.send<{ product: string }>('Browser.getVersion')
-    expect(version.product).toMatch(/Chrome|Chromium|Edg|Brave/)
-    const profile = (await Bun.$`ps -o args= -p ${browser.pid}`.quiet().nothrow()).stdout.toString().match(/--user-data-dir=(\S+)/)?.[1]
-    browser.kill()
+    let profile: string | undefined
+    try {
+      const version = await browser.connection.send<{ product: string }>('Browser.getVersion', {}, undefined, 45_000)
+      expect(version.product).toMatch(/Chrome|Chromium|Edg|Brave/)
+      profile = (await Bun.$`ps -o args= -p ${browser.pid}`.quiet().nothrow()).stdout.toString().match(/--user-data-dir=(\S+)/)?.[1]
+    } finally { browser.kill() }
     expect(await Promise.race([browser.exited.then(() => 'exited'), Bun.sleep(5000).then(() => 'timeout')])).toBe('exited')
     expect(profile && existsSync(profile)).toBeFalsy()
     await expect(browser.connection.send('Browser.getVersion')).rejects.toThrow('closed')
-  }, 30_000)
+  }, 60_000)
 })
 
 

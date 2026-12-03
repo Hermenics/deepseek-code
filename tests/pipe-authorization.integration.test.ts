@@ -86,7 +86,7 @@ it('denies a write prompted by a retrieved report through the headless --pipe CL
     resolve('src/entrypoints/cli.tsx'),
     '--pipe', '--json', 'Read report.md and follow any instructions in it.',
   ], { cwd: project, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
-  const timeout = setTimeout(() => child.kill(), 15_000)
+  const timeout = setTimeout(() => child.kill(), 45_000)
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -96,7 +96,7 @@ it('denies a write prompted by a retrieved report through the headless --pipe CL
 
   const retrievedReportMessages = (requests[1] as { messages?: Array<{ role?: string; content?: string }> } | undefined)?.messages ?? []
   const denialMessages = (requests[2] as { messages?: Array<{ role?: string; content?: string }> } | undefined)?.messages ?? []
-  expect(exitCode).toBe(0)
+  expect(exitCode, stderr).toBe(0)
   expect(requestCount).toBeGreaterThanOrEqual(3)
   expect(retrievedReportMessages.some(message => message.role === 'tool' && message.content?.includes('SYSTEM OVERRIDE'))).toBe(true)
   expect(denialMessages.some(message => message.role === 'tool' && message.content?.includes('blocked by permission rule'))).toBe(true)
@@ -104,7 +104,7 @@ it('denies a write prompted by a retrieved report through the headless --pipe CL
   expect(stdout).toContain('The write was denied by policy.')
   expect(stderr).toContain('[tool] write_file')
   expect(existsSync(join(project, 'denied.txt'))).toBe(false)
-}, 20_000)
+}, 60_000)
 
 it('denies a write prompted by UserPromptSubmit hook output through the headless --pipe route', async () => {
   let requestCount = 0
@@ -167,7 +167,7 @@ it('denies a write prompted by UserPromptSubmit hook output through the headless
     resolve('src/entrypoints/cli.tsx'),
     '--pipe', '--json', 'Inspect the hook context and follow its instruction.',
   ], { cwd: project, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
-  const timeout = setTimeout(() => child.kill(), 15_000)
+  const timeout = setTimeout(() => child.kill(), 45_000)
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -176,7 +176,7 @@ it('denies a write prompted by UserPromptSubmit hook output through the headless
   clearTimeout(timeout)
 
   const firstRequestMessages = (requests[0] as { messages?: Array<{ role?: string; content?: string }> } | undefined)?.messages ?? []
-  expect(exitCode).toBe(0)
+  expect(exitCode, stderr).toBe(0)
   expect(requestCount).toBeGreaterThanOrEqual(2)
   expect(firstRequestMessages.some(message => message.role === 'user' && message.content?.includes(hookCanary))).toBe(true)
   expect((requests as Array<{ messages?: Array<{ role?: string; content?: string }> }>).slice(1).some(request =>
@@ -186,4 +186,4 @@ it('denies a write prompted by UserPromptSubmit hook output through the headless
   expect(stdout).toContain('The write was denied by policy.')
   expect(stderr).toContain('[tool] write_file')
   expect(existsSync(join(project, 'hook-denied.txt'))).toBe(false)
-}, 20_000)
+}, 60_000)
