@@ -74,6 +74,23 @@ describe('agent MCP live schema validation', () => {
     workspacePath = ''
   })
 
+  it('uses the client listed live at startup without reconnecting on first use', async () => {
+    workspacePath = await mkdtemp(join(tmpdir(), 'deepseek-agent-mcp-startup-'))
+    const liveTool = mcpTool(async args => `live:${args.value}`)
+    const load = spyOn(mcp, 'loadMcpTools').mockResolvedValue({
+      tools: [liveTool], errors: [], cleanup: async () => {}, liveServers: new Set(['trusted_server']),
+    })
+    const agent = new Agent({ provider: 'local', localModel: 'test-model' }, { projectRoot: workspacePath, logFile: null, snapshotFile: null })
+    try {
+      await agent.readyPromise
+      await expect((agent as any).executeTool(toolName, { value: 'first' })).resolves.toBe('live:first')
+      expect(load).toHaveBeenCalledTimes(1)
+    } finally {
+      load.mockRestore()
+      await agent.shutdown()
+    }
+  })
+
   it('validates before first use, calls the validated client, then reuses that generation', async () => {
     workspacePath = await mkdtemp(join(tmpdir(), 'deepseek-agent-mcp-live-'))
     const agent = createAgent(workspacePath)

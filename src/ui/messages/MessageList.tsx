@@ -19,20 +19,28 @@ import { stepToolFlags } from './steps.js'
 import { collapseToolGroups, ToolGroupLine } from './toolGroups.js'
 import { safeGraphemeEnd } from '../../utils/textBoundaries.js'
 
-/** Splits a stored tool message into display name, argument preview and raw output; JSON `{arg, output}` details are unpacked, other JSON is summarized, and previews are clipped to 60 chars unless `full`. */
-export function formatToolLine(rawName: string, detail: string, full = false): { display: string; arg: string; output: string } {
+/** The first non-empty line of a script, which identifies a Code Mode run in the collapsed transcript. */
+function firstScriptLine(script: string): string {
+  return script.split('\n').map(line => line.trim()).find(Boolean) ?? ''
+}
+
+/** Splits a stored tool message into display name, argument preview and raw output; JSON `{arg, output}` details are unpacked, other JSON is summarized, and previews are clipped to 60 chars unless `full`. `body` carries the untruncated Code Mode script for full-mode inspection. */
+export function formatToolLine(rawName: string, detail: string, full = false): { display: string; arg: string; output: string; body: string } {
   const display = TOOL_DISPLAY[rawName] ?? rawName
   if (rawName === 'ask_user_questions') {
-    return { display, arg: summarizeAskUserPayload(detail), output: '' }
+    return { display, arg: summarizeAskUserPayload(detail), output: '', body: '' }
   }
   let arg = ''
   let output = ''
+  let body = ''
   const truncate = (value: string) => (!full && value.length > 60) ? value.slice(0, safeGraphemeEnd(value, 60)) + '...' : value
   try {
     const parsed = JSON.parse(detail)
     if (parsed && typeof parsed === 'object' && 'arg' in parsed) {
-      arg = truncate(String(parsed.arg ?? ''))
+      const rawArg = String(parsed.arg ?? '')
+      arg = truncate(rawName === 'code_mode' ? firstScriptLine(rawArg) : rawArg)
       output = String(parsed.output ?? '')
+      if (rawName === 'code_mode' && full) body = rawArg
     } else if (parsed && typeof parsed === 'object') {
       arg = summarizeToolPayload(rawName, detail)
     } else {
@@ -41,7 +49,7 @@ export function formatToolLine(rawName: string, detail: string, full = false): {
   } catch {
     arg = truncate(detail)
   }
-  return { display, arg, output }
+  return { display, arg, output, body }
 }
 
 /** Mirrors Codex: divide only a final reply that follows concrete tool work. */
@@ -258,9 +266,13 @@ function MessageItem({ message: m, theme, agentLabel: _agentLabel, showDiffs = t
     const sep = raw.indexOf(' → ')
     const toolName = sep >= 0 ? raw.slice(0, sep) : raw
     const detail = sep >= 0 ? raw.slice(sep + 3) : ''
-    const { display, arg, output } = formatToolLine(toolName, detail, fullMode)
+    const { display, arg, output, body } = formatToolLine(toolName, detail, fullMode)
     // Tool output is transcript detail: only ctrl+o (full mode) shows it.
     const outputLines = fullMode && output ? output.split(/\r?\n/).filter(Boolean) : []
+    // The executed script is detail too: ctrl+o reveals the exact source, not only its first line.
+    const bodyLines = fullMode && body ? body.split(/\r?\n/) : []
+    // A failure keeps its cause on screen even collapsed, instead of only a red mark.
+    const failureNote = failed && !fullMode && output ? summarizeToolPayload(toolName, output) : ''
     return (
       <Box flexDirection="column" paddingLeft={2}>
         <Box flexDirection="row" justifyContent="space-between" paddingRight={1}>
@@ -272,6 +284,16 @@ function MessageItem({ message: m, theme, agentLabel: _agentLabel, showDiffs = t
             ? <Text color={colors.error}>{STATUS_ICONS.error}</Text>
             : <Text color={colors.success}>{STATUS_ICONS.success}</Text>}
         </Box>
+        {failureNote ? (
+          <Box paddingLeft={3}>
+            <Text color={colors.error}>{failureNote}</Text>
+          </Box>
+        ) : null}
+        {bodyLines.map((line, i) => (
+          <Box key={`body-${i}`} paddingLeft={3}>
+            <Text color={colors.textDim}>{line || ' '}</Text>
+          </Box>
+        ))}
         {outputLines.map((line, i) => (
           <Box key={i} paddingLeft={3}>
             <Text color={colors.textSubtle}>{line}</Text>

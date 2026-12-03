@@ -70,6 +70,15 @@ jobs:
       - name: Build CLI
         run: bun run build
 
+      - name: Smoke test packaged Code Mode
+        shell: pwsh
+        run: |
+          $packageFile = (npm pack --ignore-scripts --pack-destination $env:RUNNER_TEMP | Select-Object -Last 1).Trim()
+          $packagePath = Join-Path $env:RUNNER_TEMP $packageFile
+          bun tests/code-mode-packaged-check.ts $packagePath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "CLI_PACKAGE_PATH=$packagePath" >> $env:GITHUB_ENV
+
       - name: Smoke test npm package
         if: matrix.os == 'ubuntu-latest'
         run: bun run pack:check
@@ -82,10 +91,8 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          $packageFile = (npm pack --ignore-scripts --pack-destination $env:RUNNER_TEMP | Select-Object -Last 1).Trim()
-          $packagePath = Join-Path $env:RUNNER_TEMP $packageFile
           $installDir = Join-Path $env:RUNNER_TEMP 'deepseek-package-install'
-          npm install --ignore-scripts --no-package-lock --prefix $installDir $packagePath
+          npm install --ignore-scripts --no-package-lock --prefix $installDir $env:CLI_PACKAGE_PATH
           & (Join-Path $installDir 'node_modules/.bin/deepseek.cmd') --version
 
       - name: Upload coverage report

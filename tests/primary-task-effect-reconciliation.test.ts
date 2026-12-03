@@ -935,6 +935,76 @@ describe('primary task effect reconciliation', () => {
     expect(String(result?.content)).toContain(postHash)
   })
 
+  it('recovers linked Code Mode file receipts only when the outer call and durable link are valid', async () => {
+    root = await mkdtemp(join(tmpdir(), 'deepseek-primary-task-code-mode-recovery-'))
+    const checkpoints: Array<Array<{ name?: string; content?: string }>> = []
+    agent = new Agent({ provider: 'local', localModel: 'test-model' }, {
+      projectRoot: root,
+      logFile: null,
+      snapshotFile: null,
+      checkpointHistory: async messages => { checkpoints.push(messages as Array<{ name?: string; content?: string }>) },
+    })
+    await agent.readyPromise
+
+    const turnId = 'turn-code-mode-file'
+    const outerCallId = 'outer-code-mode-call'
+    const linkedCallId = `${outerCallId}:1`
+    const missingParentCallId = 'missing-code-mode-parent:1'
+    const incompleteCallId = `${outerCallId}:3`
+    const postHash = 'd'.repeat(64)
+    const evidence = new SessionEvidence()
+    const filePath = join(root, 'linked.txt')
+    const fileArgs = { path: filePath, content: 'linked write' }
+    const argsDigest = createHash('sha256').update(JSON.stringify(redactSecrets(fileArgs))).digest('hex')
+    const addLinkedAttempt = (toolCallId: string, parentToolCallId: string, requestedPath: string, digest?: string) => {
+      evidence.add('tool', `task-effect-attempt:${turnId}:${toolCallId}`, JSON.stringify({
+        schema: 'primary_task_effect_attempt_v1', taskId: turnId, toolCallId, toolName: 'write_file',
+        state: 'unknown', manualReviewRequired: true, parentToolCallId, requestedPath,
+        ...(digest ? { argsDigest: digest } : {}),
+      }))
+    }
+    const addReceipt = (toolCallId: string, requestedPath: string, digest: string, checkpointId: string) => {
+      evidence.add('tool', `file-effect-outcome:${toolCallId}`, JSON.stringify({
+        state: 'effect-observed', effectId: toolCallId, toolCallId, toolName: 'write_file',
+        argsDigest: digest, requestedPath, checkpointId, path: requestedPath,
+        postVersion: { exists: true, hash: postHash },
+      }))
+    }
+    addLinkedAttempt(linkedCallId, outerCallId, filePath, argsDigest)
+    addReceipt(linkedCallId, filePath, argsDigest, 'linked-file-checkpoint')
+
+    const missingPath = join(root, 'missing-parent.txt')
+    const missingArgs = { path: missingPath, content: 'missing parent write' }
+    const missingDigest = createHash('sha256').update(JSON.stringify(redactSecrets(missingArgs))).digest('hex')
+    addLinkedAttempt(missingParentCallId, 'missing-code-mode-parent', missingPath, missingDigest)
+    addReceipt(missingParentCallId, missingPath, missingDigest, 'missing-parent-checkpoint')
+
+    const incompletePath = join(root, 'incomplete.txt')
+    addLinkedAttempt(incompleteCallId, outerCallId, incompletePath)
+
+    ;(agent as any).settings.hooks = undefined
+    await agent.loadSessionMessages([
+      { role: 'system', content: (agent as any).systemPrompt },
+      { role: 'assistant', content: null, tool_calls: [{
+        id: outerCallId, type: 'function', function: { name: 'code_mode', arguments: JSON.stringify({ script: "await tool('write_file', {})" }) },
+      }] },
+      evidence.snapshot(),
+    ], true, undefined, [
+      ...[['linked-file-checkpoint', filePath], ['missing-parent-checkpoint', missingPath]].map(([id, path]) => ({
+        id, timestamp: Date.now(), path, backupFile: `${id}.backup`, toolName: 'write_file', postExisted: true, postHash,
+      })),
+    ])
+
+    const summary = evidenceFromCheckpoint(checkpoints.at(-1) ?? []).find(entry => entry.source === `task-effect-reconciliation:${turnId}`)
+    const recovered = JSON.parse(summary?.text ?? '{}') as { attempts: Array<{ toolCallId: string; state: string }> }
+    expect(recovered.attempts).toEqual(expect.arrayContaining([
+      { toolCallId: linkedCallId, toolName: 'write_file', state: 'effect-observed', evidenceId: expect.any(String), attemptEvidenceId: expect.any(String) },
+      { toolCallId: missingParentCallId, toolName: 'write_file', state: 'unknown', attemptEvidenceId: expect.any(String) },
+      { toolCallId: incompleteCallId, toolName: 'write_file', state: 'unknown', attemptEvidenceId: expect.any(String) },
+    ]))
+    expect(agent.getMessages().some(message => message.role === 'tool' && message.tool_call_id === linkedCallId)).toBe(false)
+  })
+
   it('persists unknown external tool effects when Agent.run completes normally', async () => {
     root = await mkdtemp(join(tmpdir(), 'deepseek-primary-task-run-effects-'))
     const checkpoints: Array<Array<{ name?: string; content?: string }>> = []

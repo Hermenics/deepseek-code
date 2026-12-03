@@ -1,5 +1,6 @@
-import { resolve } from 'path'
-import { chmodSync, writeFileSync } from 'fs'
+import { dirname, join, resolve } from 'path'
+import { chmodSync, copyFileSync, writeFileSync } from 'fs'
+import { createRequire } from 'node:module'
 import { BUN_RUNNER_SOURCE, LAUNCHER_SOURCE } from './scripts/launcher.js'
 
 await import('./scripts/build-pod-avatar.js')
@@ -34,6 +35,12 @@ if (!shellSupervisor.success) { for (const log of shellSupervisor.logs) console.
 
 const egress = await Bun.build({ entrypoints: ['src/browser/egressWorker.ts'], outdir: 'dist', naming: 'browser-egress-worker.mjs', target: 'node', minify: true })
 if (!egress.success) { for (const log of egress.logs) console.error(log); process.exit(1) }
+
+const fromQuickJS = createRequire(require.resolve('quickjs-emscripten/package.json'))
+const quickJSVariant = '@jitl/quickjs-wasmfile-release-sync'
+// The bundled QuickJS loader resolves the binary relative to cli.mjs.
+copyFileSync(fromQuickJS.resolve(`${quickJSVariant}/wasm`), 'dist/emscripten-module.wasm')
+copyFileSync(join(dirname(fromQuickJS.resolve(`${quickJSVariant}/package.json`)), 'LICENSE'), 'dist/quickjs-LICENSE')
 
 writeFileSync('dist/deepseek.mjs', LAUNCHER_SOURCE)
 chmodSync('dist/deepseek.mjs', 0o755)

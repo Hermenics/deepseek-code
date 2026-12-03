@@ -442,6 +442,8 @@ export async function approveMcpConfig(cwd: string, approval: McpApprovalRequest
 export interface McpLoadResult {
   tools: Tool[]
   errors: string[]
+  /** Servers listed live during this load, excluding cached lazy catalogs. */
+  liveServers?: ReadonlySet<string>
   /** Optional cache optimization notices that do not prevent live MCP tools from working. */
   warnings?: string[]
   approval?: McpApprovalRequest
@@ -464,6 +466,7 @@ export async function loadMcpTools(cwd = process.cwd(), options: McpLoadOptions 
   const warnings: string[] = []
   const cleanups: Array<() => Promise<void>> = []
   const serverNames = new Set<string>()
+  const liveServers = new Set<string>()
   let approval: McpApprovalRequest | undefined
   const initialTimeoutMs = Math.max(100, Math.min(options.initialTimeoutMs ?? MCP_INITIAL_TIMEOUT_MS, 60_000))
   let cleanupPromise: Promise<void> | undefined
@@ -566,6 +569,7 @@ export async function loadMcpTools(cwd = process.cwd(), options: McpLoadOptions 
           }
           tools.push(createMcpTool(mcpTool, name, serverName, connected.client, cwd, source, trust, connected.elicitationRedactions, connected.elicitationOperations, options.enableFormElicitation === true))
         }
+        liveServers.add(serverName)
       } catch (error) {
         const msg = `MCP server '${serverName}': ${(error as Error).message}`
         errors.push(msg)
@@ -576,6 +580,7 @@ export async function loadMcpTools(cwd = process.cwd(), options: McpLoadOptions 
   return {
     tools,
     errors,
+    liveServers,
     ...(warnings.length ? { warnings } : {}),
     ...(approval ? { approval } : {}),
     ...(cleanups.length || sources.length ? { cleanup: () => {
@@ -657,6 +662,22 @@ export function isMcpToolTimeout(error: unknown): boolean {
   if (source?.code === ErrorCode.RequestTimeout) return true
   const message = error instanceof Error ? error.message : typeof source?.message === 'string' ? source.message : ''
   return /timed out|timeout/i.test(message)
+}
+
+/**
+ * Recognizes a transport that is definitively gone, as opposed to a tool that ran and failed.
+ * Only the SDK's own closure code, Node's closed-pipe/socket codes, and the exact short messages
+ * the SDK client and transports emit qualify; a server's application error can contain any text,
+ * so message matching stays anchored and whole-string.
+ */
+export function isMcpTransportClosedError(error: unknown): boolean {
+  const source = error && typeof error === 'object' ? error as Record<string, unknown> : undefined
+  const code = source?.code
+  if (code === ErrorCode.ConnectionClosed) return true
+  if (code === 'EPIPE' || code === 'ECONNRESET' || code === 'ERR_STREAM_DESTROYED') return true
+  const message = error instanceof Error ? error.message : typeof source?.message === 'string' ? source.message : ''
+  return /^(?:not connected|connection closed|transport (?:is )?closed|write epipe|read econnreset|epipe|econnreset|socket hang up|this socket has been ended by the other party)$/i
+    .test(message.trim().replace(/\.$/, ''))
 }
 
 async function closeConnectedMcpServer(connected: ConnectedMcpServer): Promise<void> {

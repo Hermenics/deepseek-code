@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { renameSync, writeFileSync } from 'node:fs'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { readShellOutput } from '../src/tools/Shell/outputArtifact.js'
+import { readShellOutput, shellOutputDirectory } from '../src/tools/Shell/outputArtifact.js'
 import { Shell } from '../src/tools/Shell/Shell.js'
-import { launchShellSupervisor, waitForShellSupervisor, type ShellSupervisorRequest } from '../src/tools/Shell/supervisor.js'
+import { waitForShellSupervisor, type ShellSupervisorRequest, type ShellSupervisorState } from '../src/tools/Shell/supervisor.js'
 import type { ToolExecutionContext } from '../src/orchestration/types.js'
 import { sandboxAvailable } from '../src/utils/platform.js'
 
@@ -17,6 +19,35 @@ afterEach(async () => {
 })
 
 describe('detached shell supervisor', () => {
+  it.skipIf(process.platform !== 'linux')('reads the final receipt when the supervisor exits after a running snapshot was read', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'deepseek-shell-supervisor-'))
+    roots.push(root)
+    const request: ShellSupervisorRequest = {
+      sessionId: 'supervisor-race', taskId: 'task', storageRoot: root, fingerprint: 'a'.repeat(64),
+      executable: '/bin/true', args: [], cwd: root, timeoutMs: 1_000,
+    }
+    const directory = join(shellOutputDirectory(request.sessionId, root), 'supervisors')
+    const path = join(directory, `${createHash('sha256').update(request.taskId).digest('hex')}.json`)
+    const running: ShellSupervisorState = {
+      schema: 'shell_supervisor_v1', sessionId: request.sessionId, taskId: request.taskId,
+      fingerprint: request.fingerprint, state: 'running', startedAt: new Date().toISOString(),
+      processGroupSettled: 'unknown', totalChars: 6,
+      identity: { platform: 'linux', pid: 2, bootId: 'previous-boot', pidNamespace: 'pid:[2]',
+        startTimeTicks: '1', sessionId: 2, processGroupId: 2 },
+    }
+    await mkdir(directory, { recursive: true })
+    await writeFile(path, JSON.stringify(running))
+
+    const result = await waitForShellSupervisor(request, undefined, () => {
+      const finished: ShellSupervisorState = {
+        ...running, state: 'done', exitCode: 0, processGroupSettled: 'settled', memoryContent: 'output',
+      }
+      writeFileSync(`${path}.tmp`, JSON.stringify(finished))
+      renameSync(`${path}.tmp`, path)
+    })
+    expect(result).toMatchObject({ state: 'done', exitCode: 0, processGroupSettled: 'settled', content: 'output' })
+  })
+
   itWithSandbox('keeps a bounded sandboxed run attachable after its launching controller exits', async () => {
     const root = await mkdtemp(join(tmpdir(), 'deepseek-shell-supervisor-'))
     roots.push(root)
