@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test'
-import { lstat, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, mkdir, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execa } from 'execa'
@@ -19,7 +19,7 @@ async function prepare(parent: string, phase: string) {
   await git(repo, ['config', 'pull.rebase', 'false'])
   await writeFile(join(repo, 'source.txt'), 'base\n')
   await writeFile(join(repo, 'local.txt'), 'local base\n')
-  if (phase === 'smudge') await writeFile(join(repo, '.gitattributes'), '*.txt filter=Fixture.Transform\n')
+  if (phase === 'smudge') await writeFile(join(repo, '.gitattributes'), 'source.txt filter=Fixture.Transform\n')
   if (phase === 'merge-driver') await writeFile(join(repo, '.gitattributes'), '*.txt merge=Fixture.Merge\n')
   await git(repo, ['add', '.'])
   await git(repo, ['commit', '-m', 'base'])
@@ -48,7 +48,12 @@ for (const phase of ['smudge', 'merge-driver', 'signer', 'ssh-signer', 'x509-sig
       const marker = join(parent, 'program-started')
       const helper = join(repo, '.git', 'pull-helper')
       await writeFile(helper, `#!${process.execPath}\nawait Bun.write(${JSON.stringify(marker)}, 'executed'); ${phase === 'smudge' ? 'process.stdout.write(await Bun.stdin.text())' : ''}\n`, { mode: 0o700 })
-      if (phase === 'smudge') await git(repo, ['config', 'filter.Fixture.Transform.smudge', helper])
+      if (phase === 'smudge') {
+        // An older mtime keeps Git from trying a clean filter during its racy-index check.
+        await utimes(join(repo, 'source.txt'), 1_000, 1_000)
+        await git(repo, ['update-index', '--refresh'])
+        await git(repo, ['config', 'filter.Fixture.Transform.smudge', helper])
+      }
       if (phase === 'merge-driver') await git(repo, ['config', 'merge.Fixture.Merge.driver', helper])
       if (phase === 'signer') {
         await git(repo, ['config', 'commit.gpgsign', 'true'])
@@ -89,7 +94,8 @@ for (const phase of ['smudge', 'merge-driver', 'signer', 'ssh-signer', 'x509-sig
       } else {
         expect(JSON.parse(result)).toMatchObject({ status: 'error', error: { kind: 'conflict', code: 'GIT_REMOTE_EFFECT_UNKNOWN', retryable: false } })
         expect((await git(repo, ['rev-parse', 'HEAD'])).stdout).toBe(before)
-        if (phase === 'smudge') expect(await readFile(join(repo, 'source.txt'), 'utf8')).toBe('base\n')
+        // Git can unlink the worktree file before the checkout's required smudge filter fails.
+        if (phase === 'smudge') expect((await git(repo, ['show', ':source.txt'])).stdout).toBe('base')
         if (phase === 'merge-driver') {
           expect(await readFile(join(repo, 'source.txt'), 'utf8')).toBe('local advance\n')
           expect((await git(repo, ['ls-files', '--unmerged'])).stdout).toContain('source.txt')
