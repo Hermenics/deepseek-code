@@ -115,6 +115,9 @@ interface RecoveredPrimaryTaskAttempt {
   taskId: string
   toolCallId: string
   toolName: string
+  parentToolCallId?: string
+  requestedPath?: string
+  argsDigest?: string
   attemptEvidenceId: string
   evidenceIndex: number
   hooksMayHaveEffects: boolean
@@ -756,7 +759,7 @@ interface McpClientGeneration {
   activeCalls: number
   retired: boolean
   schemaValidatedServers: Set<string>
-  schemaValidations: Map<string, Promise<{ tool?: Tool; error?: { code: string; message: string } }>>
+  schemaValidations: Map<string, Promise<{ generation?: McpClientGeneration; error?: { code: string; message: string } }>>
   cleanup: () => Promise<void>
   closed: Promise<void>
   resolveClosed: () => void
@@ -994,14 +997,33 @@ function parseRecoveredTaskAttempt(entry: { id: string; source: string; text: st
   } catch { /* Malformed markers remain unknown and cannot authorize outcome evidence. */ }
   const toolCallId = typeof record?.toolCallId === 'string' ? record.toolCallId : sourceCallId
   const toolName = typeof record?.toolName === 'string' ? record.toolName : 'unknown'
-  const valid = (Object.keys(record ?? {}).length === (record?.hooksMayHaveEffects === true ? 7 : 6)) &&
+  const hasParentCall = Object.prototype.hasOwnProperty.call(record ?? {}, 'parentToolCallId')
+  const hasRequestedPath = Object.prototype.hasOwnProperty.call(record ?? {}, 'requestedPath')
+  const hasArgsDigest = Object.prototype.hasOwnProperty.call(record ?? {}, 'argsDigest')
+  const parentToolCallId = typeof record?.parentToolCallId === 'string' ? record.parentToolCallId : undefined
+  const requestedPath = typeof record?.requestedPath === 'string' ? record.requestedPath : undefined
+  const argsDigest = typeof record?.argsDigest === 'string' ? record.argsDigest : undefined
+  const linkedFileRequestValid = hasParentCall && FILE_WRITE_TOOLS.includes(toolName) &&
+    typeof requestedPath === 'string' && requestedPath.length > 0 && Buffer.byteLength(requestedPath, 'utf8') <= 4_096 &&
+    typeof argsDigest === 'string' && /^[0-9a-f]{64}$/.test(argsDigest)
+  const linkMetadataValid = !hasParentCall && !hasRequestedPath && !hasArgsDigest ||
+    hasParentCall && typeof parentToolCallId === 'string' && parentToolCallId.length > 0 && parentToolCallId.length <= 256 && !parentToolCallId.includes('\0') &&
+    (FILE_WRITE_TOOLS.includes(toolName) ? linkedFileRequestValid : !hasRequestedPath && !hasArgsDigest)
+  const expectedKeys = 6 + (record?.hooksMayHaveEffects === true ? 1 : 0) + (hasParentCall ? 1 : 0) + (hasRequestedPath ? 1 : 0) + (hasArgsDigest ? 1 : 0)
+  const valid = (Object.keys(record ?? {}).length === expectedKeys) && linkMetadataValid &&
     record?.schema === 'primary_task_effect_attempt_v1' && record?.taskId === sourceTaskId &&
     typeof record?.toolCallId === 'string' && record.toolCallId.length > 0 && record.toolCallId.length <= 256 &&
     typeof record?.toolName === 'string' && record.toolName.length > 0 && record.toolName.length <= 128 && !record.toolName.includes('\0') &&
     record?.state === 'unknown' && record?.manualReviewRequired === true &&
     (record?.hooksMayHaveEffects === undefined || record.hooksMayHaveEffects === true) &&
     entry.source === `task-effect-attempt:${sourceTaskId}:${record?.toolCallId}`
-  return { taskId: sourceTaskId, toolCallId, toolName, attemptEvidenceId: entry.id, evidenceIndex, hooksMayHaveEffects: record?.hooksMayHaveEffects === true, valid }
+  return {
+    taskId: sourceTaskId, toolCallId, toolName,
+    ...(parentToolCallId ? { parentToolCallId } : {}),
+    ...(requestedPath ? { requestedPath } : {}),
+    ...(argsDigest ? { argsDigest } : {}),
+    attemptEvidenceId: entry.id, evidenceIndex, hooksMayHaveEffects: record?.hooksMayHaveEffects === true, valid,
+  }
 }
 
 function parseGitEffectOutcome(text: string): PrimaryTaskEffectState | undefined {
@@ -1639,10 +1661,9 @@ export class Agent {
   private async validateMcpClientGeneration(
     generation: McpClientGeneration,
     serverName: string,
-    toolName: string,
-  ): Promise<{ tool?: Tool; error?: { code: string; message: string } }> {
+  ): Promise<{ generation?: McpClientGeneration; error?: { code: string; message: string } }> {
     const workspacePath = this.workspacePath
-    if (this.mcpReloadClosed || this.mcpClientGeneration !== generation) {
+    if (this.mcpReloadClosed || !this.mcpGenerationOwnsServer(generation, serverName)) {
       return { error: { code: 'MCP_SCHEMA_VALIDATION_STALE', message: 'The MCP catalog changed before schema validation completed. No MCP tool was executed; retry the call.' } }
     }
 
@@ -1660,7 +1681,7 @@ export class Agent {
 
     let installed = false
     try {
-      if (this.mcpReloadClosed || this.workspacePath !== workspacePath || this.mcpClientGeneration !== generation) {
+      if (this.mcpReloadClosed || this.workspacePath !== workspacePath || !this.mcpGenerationOwnsServer(generation, serverName)) {
         return { error: { code: 'MCP_SCHEMA_VALIDATION_STALE', message: 'The MCP catalog changed during schema validation. No MCP tool was executed; retry the call.' } }
       }
 
@@ -1687,29 +1708,26 @@ export class Agent {
         return { error: { code: 'MCP_SCHEMA_VALIDATION_FAILED', message: 'The MCP server schemas were listed without an executable client. No MCP tool was executed; refresh the MCP catalog and retry.' } }
       }
 
-      const validatedTool = loaded.tools.find(tool => tool.name === toolName)
-      if (!validatedTool || !loaded.cleanup) {
-        return { error: { code: 'MCP_SCHEMA_VALIDATION_FAILED', message: `The validated MCP server '${serverName}' did not provide '${toolName}' with an executable client. No MCP tool was executed; refresh the MCP catalog and retry.` } }
+      if (!loaded.cleanup) {
+        return { error: { code: 'MCP_SCHEMA_VALIDATION_FAILED', message: `The validated MCP server '${serverName}' did not provide an executable client. No MCP tool was executed; refresh the MCP catalog and retry.` } }
       }
+      let nextGeneration: McpClientGeneration
       try {
-        this.installValidatedMcpServerTools(serverName, loaded.tools, loaded.cleanup)
+        nextGeneration = this.installValidatedMcpServerTools(serverName, loaded.tools, loaded.cleanup)
         installed = true
       } catch {
         return { error: { code: 'MCP_SCHEMA_VALIDATION_FAILED', message: 'The validated MCP server catalog could not be installed. No MCP tool was executed; refresh the MCP catalog and retry.' } }
       }
       this.mcpApprovalRequired = loaded.approval ?? this.mcpApprovalRequired
       if (loaded.approval && this.mcpApprovalHandler) void this.resolveMcpApproval()
-      const installedTool = this.toolMap.get(toolName)
-      return installedTool ? { tool: installedTool } : {
-        error: { code: 'MCP_SCHEMA_VALIDATION_STALE', message: 'The MCP tool changed while its validated catalog was installed. No MCP tool was executed; retry the call.' },
-      }
+      return { generation: nextGeneration }
     } finally {
       if (!installed) await loaded.cleanup?.()
     }
   }
 
   /** Replaces just one server's catalog and gives its fresh client a separately managed generation. */
-  private installValidatedMcpServerTools(serverName: string, mcpTools: Tool[], cleanup: () => Promise<void>): void {
+  private installValidatedMcpServerTools(serverName: string, mcpTools: Tool[], cleanup: () => Promise<void>): McpClientGeneration {
     const oldTools = this.tools.filter(tool => tool.mcpServerName === serverName)
     const oldNames = new Set(oldTools.map(tool => tool.name))
     const retainedTools = this.tools.filter(tool => !oldNames.has(tool.name))
@@ -1735,23 +1753,28 @@ export class Agent {
         this.mcpErrors.push(`MCP cleanup failed: ${(error as Error).message}`)
       })
     }
+    return nextGeneration
+  }
+
+  private mcpGenerationOwnsServer(generation: McpClientGeneration, serverName: string): boolean {
+    return this.tools.some(tool => tool.mcpServerName === serverName && this.mcpToolGenerations.get(tool) === generation)
   }
 
   /** Shares validation of a server's current schema across concurrent calls and tracks staging for shutdown. */
   private ensureMcpClientGenerationValidated(
     generation: McpClientGeneration,
     serverName: string,
-    toolName: string,
-  ): Promise<{ tool?: Tool; error?: { code: string; message: string } }> {
+  ): Promise<{ generation?: McpClientGeneration; error?: { code: string; message: string } }> {
     if (generation.schemaValidatedServers.has(serverName)) {
-      const tool = this.toolMap.get(toolName)
-      return Promise.resolve(tool ? { tool } : { error: { code: 'UNKNOWN_TOOL', message: `Unknown tool: ${toolName}` } })
+      return Promise.resolve(this.mcpGenerationOwnsServer(generation, serverName) ? { generation } : {
+        error: { code: 'MCP_SCHEMA_VALIDATION_STALE', message: 'The MCP catalog changed after schema validation. No MCP tool was executed; retry the call.' },
+      })
     }
     const existing = generation.schemaValidations.get(serverName)
     if (existing) return existing
 
-    let tracked!: Promise<{ tool?: Tool; error?: { code: string; message: string } }>
-    tracked = this.validateMcpClientGeneration(generation, serverName, toolName).catch(() => ({
+    let tracked!: Promise<{ generation?: McpClientGeneration; error?: { code: string; message: string } }>
+    tracked = this.validateMcpClientGeneration(generation, serverName).catch(() => ({
       error: {
         code: 'MCP_SCHEMA_VALIDATION_FAILED',
         message: 'MCP schema validation could not be completed safely. No MCP tool was executed; refresh the MCP catalog and retry.',
@@ -1775,19 +1798,19 @@ export class Agent {
     const serverName = tool.mcpServerName
     if (!serverName) return { error: { code: 'MCP_SCHEMA_VALIDATION_FAILED', message: 'The MCP server identity is unavailable. No MCP tool was executed; refresh the MCP catalog and retry.' } }
 
-    const validated = await this.ensureMcpClientGenerationValidated(generation, serverName, name)
+    const validated = await this.ensureMcpClientGenerationValidated(generation, serverName)
     if (validated.error) {
-      if (this.mcpClientGeneration !== generation) {
+      if (this.mcpReloadClosed || !this.mcpGenerationOwnsServer(generation, serverName)) {
         return { error: { code: 'MCP_SCHEMA_VALIDATION_STALE', message: 'The MCP catalog changed while schema validation was pending. No MCP tool was executed; retry the call.' } }
       }
       return { error: validated.error }
     }
     const currentTool = this.toolMap.get(name)
-    if (!validated.tool || currentTool !== validated.tool) {
+    if (!currentTool || currentTool.mcpServerName !== serverName) {
       return { error: { code: 'MCP_SCHEMA_VALIDATION_STALE', message: 'The MCP catalog changed after schema validation. No MCP tool was executed; retry the call.' } }
     }
     const currentGeneration = this.mcpToolGenerations.get(currentTool)
-    if (!currentGeneration?.schemaValidatedServers.has(serverName)) {
+    if (!validated.generation || currentGeneration !== validated.generation || !currentGeneration.schemaValidatedServers.has(serverName)) {
       return { error: { code: 'MCP_SCHEMA_VALIDATION_STALE', message: 'The MCP tool generation changed after schema validation. No MCP tool was executed; retry the call.' } }
     }
     return { tool: currentTool, generation: currentGeneration }
@@ -2215,12 +2238,13 @@ export class Agent {
     toolCallId?: string,
     hooks: HooksConfig | undefined = this.settings.hooks as HooksConfig | undefined,
     authorizationFingerprint?: string,
+    signal?: AbortSignal,
   ): Promise<void> {
     if (this.settings.workflows?.enabled === false || process.env.DEEPSEEK_DISABLE_WORKFLOWS === '1') throw new Error('Dynamic Workflows are disabled')
     const scriptHash = hashWorkflowValue(script)
     const approvals = new WorkflowApprovalStore(this.workspacePath)
     if (this.interactionMode === 'auto' || await approvals.isApproved(scriptHash)) return
-    const hookDecision = await this.permissionHookDecision('workflow', args as Record<string, unknown>, 'workflow', toolCallId, undefined, hooks, authorizationFingerprint)
+    const hookDecision = await this.permissionHookDecision('workflow', args as Record<string, unknown>, 'workflow', toolCallId, signal, hooks, authorizationFingerprint)
     if (hookDecision.changed) throw new AuthorizationSettingsChangedError()
     if (hookDecision.decision === 'block') throw new DenyAbortError()
     if (hookDecision.approved) return
@@ -2229,7 +2253,7 @@ export class Agent {
       toolName: 'workflow', args, reason: 'workflow',
       riskDescription: 'This runs a generated coordination program and may start multiple agents.',
     } satisfies ToolPermissionRequest
-    const decision = await this.requestToolPermission(request, toolCallId)
+    const decision = await this.requestToolPermission(request, toolCallId, signal)
     if (refuses(decision)) throw new DenyAbortError()
     if (decision === 'always') {
       await approvals.approve(scriptHash)
@@ -4773,10 +4797,28 @@ export class Agent {
     return attempt
   }
 
-  private persistPrimaryTaskEffectAttempt(toolCallId: string, toolName: string, includeReadOnly = false, hooksMayHaveEffects = false): void {
+  private persistPrimaryTaskEffectAttempt(
+    toolCallId: string,
+    toolName: string,
+    includeReadOnly = false,
+    hooksMayHaveEffects = false,
+    parentToolCallId?: string,
+    effectArgs?: Record<string, unknown>,
+  ): void {
     if (!this.options.checkpointHistory || (!includeReadOnly && PRIMARY_READ_ONLY_TOOLS.has(toolName))) return
     const attempt = this.beginPrimaryTaskEffectAttempt(toolCallId, toolName)
     if (!attempt || attempt.attemptEvidenceId) return
+    const linkedParentId = parentToolCallId && parentToolCallId.length <= 256 && !parentToolCallId.includes('\0')
+      ? parentToolCallId
+      : undefined
+    let fileRequest: { requestedPath: string; argsDigest: string } | undefined
+    if (linkedParentId && FILE_WRITE_TOOLS.includes(toolName) && typeof effectArgs?.path === 'string') {
+      try {
+        const requestedPath = resolvePathForContext(effectArgs.path, this.orchestrator.toolContext({ workspacePath: this.workspacePath }))
+        const argsDigest = primaryFileArgsDigest(effectArgs)
+        if (requestedPath && Buffer.byteLength(requestedPath, 'utf8') <= 4_096 && argsDigest) fileRequest = { requestedPath, argsDigest }
+      } catch { /* Incomplete links stay unknown during recovery. */ }
+    }
     attempt.attemptEvidenceId = this.sessionEvidence.add('tool', `task-effect-attempt:${this.turnEffectTaskId}:${attempt.toolCallId}`, JSON.stringify({
       schema: 'primary_task_effect_attempt_v1',
       taskId: this.turnEffectTaskId,
@@ -4784,6 +4826,8 @@ export class Agent {
       toolName: attempt.toolName,
       state: 'unknown',
       manualReviewRequired: true,
+      ...(linkedParentId ? { parentToolCallId: linkedParentId } : {}),
+      ...(fileRequest ?? {}),
       ...(hooksMayHaveEffects ? { hooksMayHaveEffects: true } : {}),
     }))
     if (hooksMayHaveEffects) attempt.hooksMayHaveEffects = true
@@ -5017,7 +5061,16 @@ export class Agent {
         const callOrdinal = attemptOrdinalsByCall.get(attempt) ?? -1
         const matchingCalls = callGroups.get(callKey) ?? []
         const pairMatches = matchingCalls.length === (attemptCountsByCall.get(callKey) ?? 0)
-        const matchedCall = pairMatches ? matchingCalls[callOrdinal] : undefined
+        let matchedCall = pairMatches ? matchingCalls[callOrdinal] : undefined
+        if (attempt.parentToolCallId) {
+          const suffix = attempt.toolCallId.slice(attempt.parentToolCallId.length + 1)
+          const parentCalls = callGroups.get(`${attempt.parentToolCallId}\0code_mode`) ?? []
+          matchedCall = attempt.valid && matchingCalls.length === 0 && attemptCountsByCall.get(callKey) === 1 &&
+            attempt.toolCallId.startsWith(`${attempt.parentToolCallId}:`) && /^[1-9]\d*$/.test(suffix) &&
+            Number.isSafeInteger(Number(suffix)) && parentCalls.length === 1
+            ? parentCalls[0]
+            : undefined
+        }
         if (!attempt.valid || !matchedCall) {
           uncovered.add('Unmatched, stale, or malformed per-call evidence')
         } else if (attempt.hooksMayHaveEffects) {
@@ -5049,7 +5102,15 @@ export class Agent {
           } else if (FILE_WRITE_TOOLS.includes(attempt.toolName)) {
             const source = `file-effect-outcome:${attempt.toolCallId}`
             const candidates = laterEvidence.filter(entry => entry.source === source)
-            const request = matchingCalls.length === 1 ? parseInterruptedFileCall(matchingCalls[0]!, resolveRequestedPath) : undefined
+            let request: ReturnType<typeof parseInterruptedFileCall>
+            if (attempt.parentToolCallId && attempt.requestedPath && attempt.argsDigest) {
+              try {
+                const requestedPath = resolveRequestedPath(attempt.requestedPath)
+                if (requestedPath === attempt.requestedPath) request = { toolName: attempt.toolName, requestedPath, argsDigest: attempt.argsDigest }
+              } catch { /* Incomplete linked file requests remain unknown. */ }
+            } else if (!attempt.parentToolCallId && matchingCalls.length === 1) {
+              request = parseInterruptedFileCall(matchingCalls[0]!, resolveRequestedPath)
+            }
             const receipt = candidates.length === 1 && request
               ? parsePrimaryFileEffectReceipt(candidates[0]!.text, attempt.toolCallId, attempt.toolName, request.argsDigest, request.requestedPath)
               : undefined
@@ -5261,6 +5322,7 @@ export class Agent {
     cb: AgentCallbacks,
     batchSignal?: AbortSignal,
     internalPurpose?: 'model_description_search',
+    parentToolCallId?: string,
   ): Promise<{ tc: typeof tc; result: string }> {
     let calledArgs: object = parsedArgs
     let emittedCall = false
@@ -5282,7 +5344,7 @@ export class Agent {
     const hookSnapshot: PrimaryToolHookSnapshot = { attemptCheckpointed: !this.options.checkpointHistory }
 
     try {
-      const completed = await this.executeToolWithChecks(tc, parsedArgs, guardedCallbacks, lifecycle, batchSignal, hookSnapshot, internalPurpose)
+      const completed = await this.executeToolWithChecks(tc, parsedArgs, guardedCallbacks, lifecycle, batchSignal, hookSnapshot, internalPurpose, parentToolCallId)
       if (!['session_evidence', 'record_claim'].includes(tc.function.name)) {
         completed.result = redactSecrets(completed.result) as string
         const id = this.sessionEvidence.add('tool', `${tc.function.name}:${tc.id}`, completed.result)
@@ -5347,6 +5409,7 @@ export class Agent {
     batchSignal?: AbortSignal,
     hookSnapshot?: PrimaryToolHookSnapshot,
     internalPurpose?: 'model_description_search',
+    parentToolCallId?: string,
   ): Promise<{ tc: typeof tc; result: string }> {
     batchSignal?.throwIfAborted()
     const replayArgsDigest = toolReplayArgsDigest(parsedArgs)
@@ -5472,7 +5535,7 @@ export class Agent {
     const toolHookMayHaveEffects = hasPossiblePrimaryToolHookEffect(toolHooks, tc.function.name, effectiveArgs)
     if (hookSnapshot) hookSnapshot.attemptCheckpointed = !this.options.checkpointHistory || !toolHookMayHaveEffects
     if (this.options.checkpointHistory && toolHookMayHaveEffects) {
-      this.persistPrimaryTaskEffectAttempt(tc.id, tc.function.name, true, true)
+      this.persistPrimaryTaskEffectAttempt(tc.id, tc.function.name, true, true, parentToolCallId, parsedArgs)
       await this.options.checkpointHistory(this.getRawMessages())
       if (hookSnapshot) hookSnapshot.attemptCheckpointed = true
       batchSignal?.throwIfAborted()
@@ -5536,7 +5599,7 @@ export class Agent {
       effectiveArgs = { ...effectiveArgs, script: resolved.script, ...(resolved.name ? { name: resolved.name } : {}) }
       delete effectiveArgs.scriptPath
       try {
-        await this.authorizeWorkflow(resolved.script, effectiveArgs, tc.id, toolHooks, authorizedSettingsFingerprint)
+        await this.authorizeWorkflow(resolved.script, effectiveArgs, tc.id, toolHooks, authorizedSettingsFingerprint, batchSignal)
       } catch (error) {
         if (error instanceof AuthorizationSettingsChangedError) return authorizationChangedResult()
         throw error
@@ -5968,7 +6031,9 @@ export class Agent {
 
     const trackTaskEffect = this.options.checkpointHistory && !PRIMARY_READ_ONLY_TOOLS.has(tc.function.name) &&
       (tc.function.name !== 'git' || gitMutation) && !(tc.function.name === 'shell' && effectiveArgs.verification === true)
-    if (trackTaskEffect || toolHookMayHaveEffects) this.persistPrimaryTaskEffectAttempt(tc.id, tc.function.name, toolHookMayHaveEffects, toolHookMayHaveEffects)
+    if (trackTaskEffect || toolHookMayHaveEffects) this.persistPrimaryTaskEffectAttempt(
+      tc.id, tc.function.name, toolHookMayHaveEffects, toolHookMayHaveEffects, parentToolCallId, parsedArgs,
+    )
 
     // Persist the unresolved assistant call and unknown effect marker before any tool can produce an external effect.
     await this.options.checkpointHistory?.(this.getRawMessages())
@@ -6311,7 +6376,7 @@ export class Agent {
               id: `${toolCallId}:${request.callIndex}`,
               type: 'function',
               function: { name: request.tool, arguments: JSON.stringify(request.args) },
-            }, request.args, cb, request.signal)
+            }, request.args, cb, request.signal, undefined, toolCallId)
             const failure = codeModeCallFailure(settled.result)
             if (failure) {
               // Any permission-kind result is a host authorization block, regardless of its code.
@@ -6343,7 +6408,10 @@ export class Agent {
       : [])
 
     // A denial inside the script is the same stop as a denial at the top level: end the turn.
-    if (stopped !== undefined) throw stopped
+    if (stopped !== undefined) {
+      cb.onToolResult('code_mode', formatToolError('permission', 'CODE_MODE_STOPPED', 'Code Mode stopped because an inner tool call was denied or cancelled.'), redactSecrets(args) as Record<string, unknown>, toolCallId)
+      throw stopped
+    }
     if (batchSignal?.aborted && batchSignal.reason instanceof BatchDeniedAbortError) throw batchSignal.reason
     if (failure !== undefined) {
       const code = failure instanceof CodeModeError ? failure.code : 'CODE_MODE_FAILED'

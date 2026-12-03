@@ -1695,13 +1695,14 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             if (toolStatusClearTimerRef.current) {
               clearTimeout(toolStatusClearTimerRef.current)
             }
-            toolStatusClearTimerRef.current = setTimeout(() => {
-              setToolStatus(null)
-              toolStatusClearTimerRef.current = null
-              // A call still running takes the card back instead of vanishing with the finished one.
-              const next = toolCallsRef.current.next()
-              if (next) showActiveTool({ name: next.name, args: next.args, done: false, id: next.key })
-            }, 800)
+            const next = toolCallsRef.current.next()
+            if (next) showActiveTool({ name: next.name, args: next.args, done: false, id: next.key })
+            else {
+              toolStatusClearTimerRef.current = setTimeout(() => {
+                setToolStatus(null)
+                toolStatusClearTimerRef.current = null
+              }, 800)
+            }
           }
           if (name === 'shell') {
             const cmd = args?.command ?? ''

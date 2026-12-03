@@ -89,12 +89,17 @@ function byteLength(text: string): number {
 }
 
 function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  try {
+    if (error instanceof Error && typeof error.message === 'string') return error.message
+  } catch { /* Hostile error values cannot be allowed to strand the bridge. */ }
+  try { return String(error) } catch { return 'Tool call failed' }
 }
 
 function errorCodeOf(error: unknown): string | undefined {
-  const code = (error as { code?: unknown } | null)?.code
-  return typeof code === 'string' ? code : undefined
+  try {
+    const code = (error as { code?: unknown } | null)?.code
+    return typeof code === 'string' ? code : undefined
+  } catch { return undefined }
 }
 
 /** Rejects asynchronously so callers can always treat the handle the same way. */
@@ -192,6 +197,7 @@ export function executeCodeModeScript(options: CodeModeOptions): CodeModeExecuti
   // Host-side semaphore: the script may issue calls eagerly, but only this many run at once.
   let activeCalls = 0
   const waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = []
+  let cleanupQueued = false
   const acquire = () => new Promise<void>((resolve, reject) => {
     if (settled) {
       reject(new CodeModeError('Code Mode run already ended', 'CANCELLED'))
@@ -223,14 +229,24 @@ export function executeCodeModeScript(options: CodeModeOptions): CodeModeExecuti
   const cleanup = () => {
     if (timer) clearTimeout(timer)
     options.signal?.removeEventListener('abort', onAbort)
-    for (const deferred of deferreds) deferred.dispose()
+    if (cleanupQueued) return
+    cleanupQueued = true
+    const pendingDeferreds = [...deferreds]
     deferreds.clear()
-    resultHandle?.dispose()
+    const pendingResultHandle = resultHandle
     resultHandle = undefined
-    context?.dispose()
-    runtime?.dispose()
+    const pendingContext = context
+    const pendingRuntime = runtime
     context = undefined
     runtime = undefined
+    queueMicrotask(() => {
+      for (const deferred of pendingDeferreds) {
+        try { deferred.dispose() } catch (error) { logForDebugging(`[codemode] deferred cleanup failed: ${messageOf(error)}`) }
+      }
+      try { pendingResultHandle?.dispose() } catch (error) { logForDebugging(`[codemode] result cleanup failed: ${messageOf(error)}`) }
+      try { pendingContext?.dispose() } catch (error) { logForDebugging(`[codemode] context cleanup failed: ${messageOf(error)}`) }
+      try { pendingRuntime?.dispose() } catch (error) { logForDebugging(`[codemode] runtime cleanup failed: ${messageOf(error)}`) }
+    })
   }
 
   const fail = (error: Error) => {
@@ -247,7 +263,9 @@ export function executeCodeModeScript(options: CodeModeOptions): CodeModeExecuti
     if (settled) return
     settled = true
     // A tool call the script never awaited must not keep changing the workspace after the report.
-    runAbort.abort(new Error('Code Mode run completed'))
+    const error = new CodeModeError('Code Mode run completed', 'CANCELLED')
+    runAbort.abort(error)
+    for (const waiter of waiters.splice(0)) waiter.reject(error)
     cleanup()
     resolveResult({ value, script, calls, events, usage: { calls: calls.length, resultBytes: totalResultBytes, durationMs: Date.now() - startedAt } })
   }
@@ -316,6 +334,7 @@ export function executeCodeModeScript(options: CodeModeOptions): CodeModeExecuti
     try {
       if (settled || callAbort.signal.aborted) throw new CodeModeError('Code Mode run ended before this call started', 'CANCELLED')
       const raw = await options.onCall({ callIndex, tool, args, signal: callAbort.signal })
+      if (settled) return { ok: false, error: 'Code Mode run already ended', code: 'CANCELLED' }
       const value = normalizeToolValue(raw)
       let serialized: string
       try {
@@ -338,8 +357,9 @@ export function executeCodeModeScript(options: CodeModeOptions): CodeModeExecuti
       const durationMs = Date.now() - callStarted
       calls.push({ callIndex, tool, ok: true, resultBytes, durationMs })
       emit({ type: 'tool_result', callIndex, tool, ok: true, resultBytes, durationMs })
-      return { ok: true, value }
+      return { ok: true, value: JSON.parse(serialized) }
     } catch (error) {
+      if (settled) return { ok: false, error: 'Code Mode run already ended', code: 'CANCELLED' }
       const durationMs = Date.now() - callStarted
       const message = messageOf(error)
       const code = errorCodeOf(error) ?? (error instanceof CodeModeError ? error.code : undefined)
@@ -429,18 +449,31 @@ export function executeCodeModeScript(options: CodeModeOptions): CodeModeExecuti
           deferreds.delete(deferred)
           pumpJobs()
         })
-        void handleCall(context!.getString(payloadHandle)).then(payload => {
+        const bridgeCall = async () => {
+          let serialized: string
+          try {
+            const payload = await handleCall(context!.getString(payloadHandle))
+            serialized = JSON.stringify(payload)
+          } catch {
+            failSandbox(new CodeModeError('Code Mode tool bridge failed safely', 'SANDBOX_ERROR'))
+            return
+          }
           if (settled) return
+          if (typeof serialized !== 'string' || !context) {
+            failSandbox(new CodeModeError('Code Mode tool bridge returned an invalid payload', 'SANDBOX_ERROR'))
+            return
+          }
           let handle
           try {
-            handle = context!.newString(JSON.stringify(payload))
+            handle = context.newString(serialized)
             deferred.resolve(handle)
           } catch (error) {
             failSandbox(error)
           } finally {
             handle?.dispose()
           }
-        })
+        }
+        void bridgeCall().catch(() => failSandbox(new CodeModeError('Code Mode tool bridge failed safely', 'SANDBOX_ERROR')))
         return deferred.handle
       })
       callBridge.consume(handle => context!.setProp(context!.global, '__codeModeCall', handle))

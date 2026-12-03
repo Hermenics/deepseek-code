@@ -57,8 +57,8 @@ describe('Code Mode integration', () => {
   it('rejects a failed tool call so the script can catch it, and records the failure', async () => {
     await withAgent(async (_agent, internal) => {
       const script = [
-        "const failure = await tool('read_file', { path: 'missing.txt' }).then(() => 'unexpected', (error) => String(error.code ?? error.message))",
-        "return { failed: failure.length > 0, code: failure }",
+        "const outcome = await tool('read_file', { path: 'missing.txt' }).then(() => ({ rejected: false }), (error) => ({ rejected: true, code: String(error.code ?? error.message) }))",
+        'return outcome',
       ].join('\n')
       const call = { id: 'code-mode-failure', type: 'function' as const, function: { name: 'code_mode', arguments: JSON.stringify({ script }) } }
 
@@ -66,8 +66,8 @@ describe('Code Mode integration', () => {
       const payload = JSON.parse(result)
 
       expect(payload.status).toBe('ok')
-      expect(payload.value.failed).toBe(true)
-      expect(payload.value.code).toBeString()
+      expect(payload.value.rejected).toBe(true)
+      expect(payload.value.code).toBe('TOOL_ERROR')
       expect(payload.calls[0]).toMatchObject({ tool: 'read_file', ok: false })
       expect(payload.calls[0].error).toBeString()
     })
@@ -149,6 +149,29 @@ describe('Code Mode integration', () => {
       expect(payload.partial.calls.map((entry: { tool: string }) => entry.tool)).toEqual(['read_file'])
       expect(payload.partial.calls[0]).toMatchObject({ ok: false })
       expect(payload.error.message).toContain('fixture policy')
+    })
+  })
+
+  it('reports a terminal outer result before an inner permission denial stops the turn', async () => {
+    await withAgent(async (agent, internal) => {
+      internal.settings = { permissions: { allow: [], deny: [] }, risk: { enabled: false } }
+      internal.allowedTools = '*'
+      agent.interactionMode = 'build'
+      internal.toolPermissionHandler = async (request: { toolName: string }) => request.toolName === 'code_mode' ? 'once' : 'deny'
+      const script = [
+        "try { await tool('read_file', { path: '/etc/hostname' }) } catch (error) {}",
+        "await tool('read_folder', { path: '.' })",
+        "return 'unexpected'",
+      ].join('\n')
+      const call = { id: 'code-mode-user-deny', type: 'function' as const, function: { name: 'code_mode', arguments: JSON.stringify({ script }) } }
+      const outerResults: any[][] = []
+      const cb = { ...callbacks(), onToolResult: (...values: any[]) => outerResults.push(values) }
+
+      await expect(internal.checkAndExecuteTool(call, { script }, cb)).rejects.toThrow()
+
+      const terminalResult = outerResults.find(([name, _result, _args, id]) => name === 'code_mode' && id === call.id)?.[1]
+      expect(JSON.parse(terminalResult)).toMatchObject({ schemaVersion: 1, error: { kind: 'permission', code: 'CODE_MODE_STOPPED' } })
+      expect(outerResults.some(([name]) => name === 'read_folder')).toBe(false)
     })
   })
 

@@ -23,6 +23,27 @@ const callbacks = () => ({
 })
 
 describe('agent authorization', () => {
+  it('forwards the Code Mode signal to both workflow authorization gates', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'deepseek-workflow-abort-signal-'))
+    const agent = new Agent({ provider: 'local', localModel: 'test-model' }, { projectRoot: root, logFile: null, snapshotFile: null })
+    try {
+      await agent.readyPromise
+      const internal = agent as any
+      internal.settings = { permissions: { allow: [], deny: [] }, risk: { enabled: false }, workflows: { enabled: true } }
+      agent.interactionMode = 'build'
+      internal.toolPermissionHandler = async () => 'once'
+      const signal = new AbortController().signal
+      const hookDecision = spyOn(internal, 'permissionHookDecision').mockResolvedValue({ decision: 'pass' })
+      const permissionRequest = spyOn(internal, 'requestToolPermission').mockResolvedValue('once')
+
+      await internal.authorizeWorkflow('return 1', { label: 'fixture' }, 'workflow-call', undefined, undefined, signal)
+
+      expect(hookDecision).toHaveBeenCalledWith('workflow', { label: 'fixture' }, 'workflow', 'workflow-call', signal, undefined, undefined)
+      expect(permissionRequest.mock.calls[0]?.[1]).toBe('workflow-call')
+      expect(permissionRequest.mock.calls[0]?.[2]).toBe(signal)
+    } finally { await agent.shutdown(); await rm(root, { recursive: true, force: true }) }
+  })
+
   it('returns a typed mode denial for Git mutations in Plan mode', async () => {
     const root = await mkdtemp(join(tmpdir(), 'deepseek-mode-denied-git-'))
     await execa('git', ['init', root])

@@ -1,11 +1,13 @@
-import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtemp, rm } from 'fs/promises'
+import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { Agent } from '../src/agent/agent.js'
-import { isMcpTransportClosedError } from '../src/agent/mcp.js'
+import { approveMcpConfig, isMcpTransportClosedError, loadMcpTools } from '../src/agent/mcp.js'
 import type { Tool } from '../src/tools/types.js'
+import { sandboxAvailable } from '../src/utils/platform.js'
 
 const callbacks = () => ({
   onToken() {}, onThinking() {}, onToolCall() {}, onToolResult() {}, onDone() {}, onDenyAbort() {}, onAutoCompact() {},
@@ -13,7 +15,7 @@ const callbacks = () => ({
 
 const openRoots: string[] = []
 
-async function withAgent(run: (internal: any) => Promise<void>) {
+async function withAgent(run: (internal: any, root: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'deepseek-mcp-transport-'))
   openRoots.push(root)
   const agent = new Agent({ provider: 'local', localModel: 'test-model' }, { projectRoot: root, logFile: null, snapshotFile: null })
@@ -21,7 +23,7 @@ async function withAgent(run: (internal: any) => Promise<void>) {
     await agent.readyPromise
     const internal = agent as any
     internal.settings = { permissions: { allow: [], deny: [] }, risk: { enabled: false } }
-    await run(internal)
+    await run(internal, root)
   } finally {
     await agent.shutdown()
   }
@@ -107,34 +109,58 @@ describe('MCP transport recovery', () => {
     })
   })
 
-  it('revalidates and reconnects the next call even when the catalog is below the discovery threshold', async () => {
-    await withAgent(async (internal) => {
-      let executions = 0
-      const { generation, tool } = installProbe(internal, async () => { executions++; throw new Error('Not connected') })
-      // The premise: this catalog is small enough that MCP tools are offered eagerly.
+  it.skipIf(!sandboxAvailable())('revalidates through the real MCP loader after small-catalog transport closure without replay', async () => {
+    let connections = 0
+    let executions = 0
+    const connect = spyOn(Client.prototype, 'connect').mockImplementation(async () => { connections++ })
+    const listTools = spyOn(Client.prototype, 'listTools').mockResolvedValue({
+      tools: [{ name: 'probe', description: 'probe', inputSchema: { type: 'object' } }],
+    } as any)
+    const callTool = spyOn(Client.prototype, 'callTool').mockImplementation(async () => {
+      executions++
+      if (executions === 1) throw new Error('Connection closed')
+      return { content: [{ type: 'text', text: `call-${executions}` }] } as any
+    })
+    try {
+      await withAgent(async (internal, root) => {
+      const trustFile = join(root, 'trust.json')
+      const mcpDirectory = join(root, '.deepseek')
+      await mkdir(mcpDirectory, { recursive: true })
+      await writeFile(join(mcpDirectory, 'mcp.json'), JSON.stringify({
+        servers: { fixture: { transport: 'stdio', command: process.execPath, args: ['-e', ''] } },
+      }))
+
+      const options = { enabled: true, trustFile, initialTimeoutMs: 5_000 }
+      const pending = await loadMcpTools(root, options)
+      expect(pending.approval).toBeDefined()
+      await approveMcpConfig(root, pending.approval!, trustFile)
+      const originalMcpLoadOptions = internal.mcpLoadOptions.bind(internal)
+      internal.mcpLoadOptions = (enabled: boolean, eager = false, extra = {}) => originalMcpLoadOptions(enabled, eager, { ...extra, trustFile, initialTimeoutMs: 5_000 })
+      internal.settings = { permissions: { allow: [], deny: [] }, risk: { enabled: false }, mcp: { enabled: true } }
+      await internal.reloadMcpTools(root, true, true)
+
+      const firstTool = internal.toolMap.get('fixture__probe') as Tool
+      const firstGeneration = internal.mcpToolGenerations.get(firstTool)
+      expect(firstTool).toBeDefined()
+      expect(firstGeneration).toBeDefined()
       expect(internal.requiresMcpToolDiscovery()).toBe(false)
 
-      let validations = 0
-      const reconnected: Tool = { ...tool, execute: async () => 'reconnected' }
-      internal.validateMcpClientGeneration = async () => {
-        validations++
-        internal.toolMap.set(reconnected.name, reconnected)
-        internal.mcpToolGenerations.set(reconnected, generation)
-        generation.schemaValidatedServers.add('probe-server')
-        return { tool: reconnected }
-      }
-
-      const first = await internal.executeTool('probe_server__probe', {}, false, [], callbacks(), undefined, undefined, undefined, 'probe-call-1')
+      const first = await internal.executeTool(firstTool.name, {}, false, [], callbacks(), undefined, undefined, undefined, 'probe-call-1')
       expect(JSON.parse(first)).toMatchObject({ schemaVersion: 1, status: 'error' })
       expect(executions).toBe(1)
-      expect(generation.schemaValidatedServers.has('probe-server')).toBe(false)
-      expect(validations).toBe(0)
+      expect(firstGeneration.schemaValidatedServers.has('fixture')).toBe(false)
 
-      const second = await internal.executeTool('probe_server__probe', {}, false, [], callbacks(), undefined, undefined, undefined, 'probe-call-2')
-      // The dead client was revalidated before use and the ambiguous call was not replayed.
-      expect(validations).toBe(1)
-      expect(executions).toBe(1)
-      expect(second).toBe('reconnected')
-    })
+      const second = await internal.executeTool(firstTool.name, {}, false, [], callbacks(), undefined, undefined, undefined, 'probe-call-2')
+      const secondTool = internal.toolMap.get(firstTool.name) as Tool
+      expect(second).toBe('call-2')
+      expect(executions).toBe(2)
+      expect(connections).toBe(2)
+      expect(internal.mcpToolGenerations.get(secondTool)).not.toBe(firstGeneration)
+      })
+    } finally {
+      callTool.mockRestore()
+      listTools.mockRestore()
+      connect.mockRestore()
+    }
   })
 })

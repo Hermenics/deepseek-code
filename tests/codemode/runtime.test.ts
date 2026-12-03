@@ -55,6 +55,23 @@ describe('code mode runtime', () => {
     expect(result.usage.resultBytes).toBeGreaterThan(0)
   })
 
+  test('passes the exact JSON value whose representation passed the byte limit', async () => {
+    let serializations = 0
+    const execution = executeCodeModeScript({
+      config: enabled(),
+      script: `return await tool('changing-json', {})`,
+      onCall: async () => ({
+        toJSON() {
+          serializations += 1
+          return { generation: serializations }
+        },
+      }),
+    })
+
+    await expect(execution.result).resolves.toMatchObject({ value: { generation: 1 } })
+    expect(serializations).toBe(1)
+  })
+
   test('runs JavaScript without filesystem, network, process, Node or dynamic code', async () => {
     const execution = executeCodeModeScript({
       config: enabled(),
@@ -216,29 +233,48 @@ describe('code mode runtime', () => {
 
   test('propagates cancel() and an aborted signal into in-flight tool calls', async () => {
     const aborted: string[] = []
-    const stall = (name: string) => (request: { signal: AbortSignal }) => new Promise<never>((_resolve, reject) => {
-      request.signal.addEventListener('abort', () => {
-        aborted.push(name)
-        reject(new Error('tool call aborted'))
-      }, { once: true })
-    })
+    const stall = (name: string) => {
+      let markReady!: () => void
+      const ready = new Promise<void>(resolve => { markReady = resolve })
+      const onCall = (request: { signal: AbortSignal }) => new Promise<never>((_resolve, reject) => {
+        request.signal.addEventListener('abort', () => {
+          aborted.push(name)
+          reject(new Error('tool call aborted'))
+        }, { once: true })
+        markReady()
+      })
+      return { onCall, ready }
+    }
+    const waitForBroker = async (execution: ReturnType<typeof executeCodeModeScript>, ready: Promise<void>) => {
+      await Promise.race([
+        ready,
+        execution.result.then(
+          () => { throw new Error('Code Mode completed before its broker call became ready') },
+          error => { throw error },
+        ),
+      ])
+    }
 
+    const cancelStall = stall('cancel()')
     const cancelled = executeCodeModeScript({
       config: enabled(),
       script: `return await tool('slow', {});`,
-      onCall: stall('cancel()'),
+      onCall: cancelStall.onCall,
     })
-    setTimeout(() => cancelled.cancel('user stopped the run'), 20)
+    await waitForBroker(cancelled, cancelStall.ready)
+    cancelled.cancel('user stopped the run')
     await expect(cancelled.result).rejects.toMatchObject({ message: 'user stopped the run', code: 'CANCELLED' })
 
     const controller = new AbortController()
+    const signalStall = stall('signal')
     const abortedRun = executeCodeModeScript({
       config: enabled(),
       script: `return await tool('slow', {});`,
       signal: controller.signal,
-      onCall: stall('signal'),
+      onCall: signalStall.onCall,
     })
-    setTimeout(() => controller.abort(new Error('user pressed stop')), 20)
+    await waitForBroker(abortedRun, signalStall.ready)
+    controller.abort(new Error('user pressed stop'))
     await expect(abortedRun.result).rejects.toMatchObject({ message: 'user pressed stop', code: 'CANCELLED' })
 
     expect(aborted).toEqual(['cancel()', 'signal'])
