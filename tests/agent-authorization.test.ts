@@ -12,7 +12,7 @@ import { formatMcpToolResult } from '../src/agent/mcp.js'
 import { redactSecrets } from '../src/orchestration/events.js'
 import { WorkflowApprovalStore } from '../src/workflows/storage.js'
 import { browserService } from '../src/browser/service.js'
-import { printOutput } from './platform-commands.js'
+import { printOutput, runScript } from './platform-commands.js'
 import { sandboxAvailable } from '../src/utils/platform.js'
 
 
@@ -1117,7 +1117,7 @@ describe('agent authorization', () => {
       permissions: { allow: ['read_file'], deny: [] },
       hooks: { PreToolUse: [{ matcher: 'read_file', hooks: [{
         type: 'command',
-        command: printOutput(JSON.stringify({ modified_input: { path: 'normalized.txt' } })),
+        command: runScript('await Bun.stdin.text(); console.log(JSON.stringify({ modified_input: { path: "normalized.txt" } }))'),
       }] }] },
       risk: { enabled: false },
     }

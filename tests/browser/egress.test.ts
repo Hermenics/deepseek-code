@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BrowserEgress, createEgressCertificate, type EgressCertificate } from '../../src/browser/egress.js'
+import { CdpError } from '../../src/browser/cdp.js'
 import { EgressEngine } from '../../src/browser/egressEngine.js'
 import { BrowserService, contextKey } from '../../src/browser/service.js'
 import { findChromium } from '../../src/utils/platform.js'
@@ -107,7 +108,13 @@ describe.skipIf(process.platform === 'win32')('Codimium egress transport', () =>
       return response.result.value
     })
     try {
-      await service.withTab(context, async () => {})
+      const startBrowser = () => service.withTab(context, async () => {})
+      try { await startBrowser() }
+      catch (error) {
+        // Retry only the initial Chrome handshake, before any navigation or assertions.
+        if (!(error instanceof CdpError) || !/^Browser\.getBrowserCommandLine timed out after \d+ms$/.test(error.message)) throw error
+        await startBrowser()
+      }
       await service.withTab(context, async tab => {
         tab.cdp.on('Network.webSocketFrameError', params => trace.push({ socket: params }))
         tab.cdp.on('Fetch.authRequired', params => trace.push({ challenge: params.authChallenge }))
