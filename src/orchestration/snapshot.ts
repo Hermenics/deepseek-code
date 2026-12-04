@@ -14,6 +14,17 @@ const SNAPSHOT_SCHEMA = {
     projectRoot: { type: 'string', minLength: 1 }, savedAt: { type: 'string', minLength: 1 },
     tasks: { type: 'array', items: TASK_RECORD_SCHEMA },
     messages: { type: 'array', items: TASK_MESSAGE_SCHEMA },
+    aggregateBudgets: {
+      type: 'array', items: {
+        type: 'object', additionalProperties: false,
+        required: ['groupId', 'tokens', 'costUsd', 'unmeasuredTokens', 'unmeasuredCost', 'unavailable'],
+        properties: {
+          groupId: { type: 'string', minLength: 1 }, tokens: { type: 'integer', minimum: 0 },
+          costUsd: { type: 'number', minimum: 0 }, unmeasuredTokens: { type: 'boolean' },
+          unmeasuredCost: { type: 'boolean' }, unavailable: { type: 'boolean' },
+        },
+      },
+    },
   },
 } as const
 
@@ -47,6 +58,10 @@ function validateRecords(snapshot: TaskSessionSnapshotV1): void {
   for (const record of snapshot.tasks) {
     for (const dependency of record.dependencies ?? []) if (!ids.has(dependency)) throw new Error(`Snapshot task '${record.taskId}' has missing dependency '${dependency}'`)
   }
+  const groups = new Set(snapshot.tasks.map(record => record.budgetGroupId))
+  for (const { groupId } of snapshot.aggregateBudgets ?? []) {
+    if (!groups.delete(groupId)) throw new Error(`Snapshot contains a duplicate or unknown aggregate budget group '${groupId}'`)
+  }
   const visiting = new Set<string>()
   const visited = new Set<string>()
   const byId = new Map(snapshot.tasks.map(record => [record.taskId, record]))
@@ -77,9 +92,12 @@ export class TaskSnapshotStore {
   }
 
   /** Queue an atomic write (temp file + rename, mode 0600) of the redacted snapshot. Writes are serialized; a failure is stored in `lastError` instead of thrown. */
-  save(sessionId: string, projectRoot: string, tasks: TaskRecordV1[], messages: TaskMessageV1[]): void {
+  save(
+    sessionId: string, projectRoot: string, tasks: TaskRecordV1[], messages: TaskMessageV1[],
+    aggregateBudgets?: TaskSessionSnapshotV1['aggregateBudgets'],
+  ): void {
     const snapshot: TaskSessionSnapshotV1 = {
-      schemaVersion: 1, sessionId, projectRoot, savedAt: new Date().toISOString(), tasks, messages,
+      schemaVersion: 1, sessionId, projectRoot, savedAt: new Date().toISOString(), tasks, messages, aggregateBudgets,
     }
     const payload = `${JSON.stringify(redactSecrets(snapshot), null, 2)}\n`
     this.chain = this.chain.then(async () => {

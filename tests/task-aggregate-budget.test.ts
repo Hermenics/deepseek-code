@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'bun:test'
-import { OrchestratorSession, TaskRegistry } from '../src/orchestration/index.js'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { OrchestratorSession, TaskRegistry, TaskSnapshotStore, type AggregateBudgetUsage } from '../src/orchestration/index.js'
 import { runSubAgentLoop } from '../src/tools/SubAgent/executor.js'
 import { validateSettings } from '../src/settings/repository.js'
 import { estimateCost } from '../src/agent/cost.js'
@@ -185,6 +188,101 @@ describe('aggregate worker budgets', () => {
     expect(side.reportUsage({}).unavailable).toBe(false)
     side.release()
     expect(await verdict).toMatchObject({ code: 'AGGREGATE_BUDGET_UNAVAILABLE' })
+  })
+
+  it('restores incomplete usage by dimension before applying newly enabled limits', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'deepseek-aggregate-snapshot-'))
+    const snapshotFile = join(projectRoot, 'tasks.json')
+    const options = { sessionId: 'persisted-budget', projectRoot, snapshotFile, logFile: null }
+    const original = new OrchestratorSession(options)
+    try {
+      for (const [groupId, usage] of [
+        ['tokens-only', { tokens: 6 }], ['cost-only', { costUsd: 0.25 }],
+        ['unmeasured', {}], ['no-call', undefined], ['interrupted', undefined],
+      ] satisfies Array<[string, AggregateBudgetUsage | undefined]>) {
+        const task = original.spawn({ budgetGroupId: groupId }, async () => {
+          const lease = (await original.registry.acquireAggregateBudget(groupId))!
+          if (usage) {
+            lease.reserveRequestBytes(1)
+            expect(lease.reportUsage(usage).unavailable).toBe(false)
+          }
+          lease.release()
+          return 'done'
+        })
+        expect((await task.awaitResult()).status).toBe('done')
+      }
+      const interrupted = (await original.registry.acquireAggregateBudget('interrupted'))!
+      interrupted.reserveRequestBytes(1)
+      await original.flush()
+      expect((await TaskSnapshotStore.read(snapshotFile)).aggregateBudgets)
+        .toContainEqual({ groupId: 'interrupted', tokens: 0, costUsd: 0, unmeasuredTokens: true, unmeasuredCost: true, unavailable: false })
+      interrupted.release()
+      await original.flush()
+
+      const restored = await OrchestratorSession.restore(options)
+      restored.registry.updateLimits({ maxAggregateTokens: 10 })
+      const tokensOnly = (await restored.registry.acquireAggregateBudget('tokens-only'))!
+      expect(tokensOnly.maxTokens).toBe(4)
+      tokensOnly.release()
+      for (const groupId of ['cost-only', 'unmeasured', 'interrupted']) {
+        await expect(restored.registry.acquireAggregateBudget(groupId)).rejects.toMatchObject({ code: 'AGGREGATE_BUDGET_UNAVAILABLE' })
+      }
+      const noCall = (await restored.registry.acquireAggregateBudget('no-call'))!
+      expect(noCall.maxTokens).toBe(10)
+      noCall.release()
+      await restored.flush()
+
+      const resumed = new OrchestratorSession(options)
+      expect(await resumed.restorePersisted()).toBe(true)
+      resumed.registry.updateLimits({ maxAggregateCostUsd: 1 })
+      const costOnly = (await resumed.registry.acquireAggregateBudget('cost-only'))!
+      expect(costOnly.maxCostUsd).toBe(0.75)
+      costOnly.release()
+      for (const groupId of ['tokens-only', 'unmeasured', 'interrupted']) {
+        await expect(resumed.registry.acquireAggregateBudget(groupId)).rejects.toMatchObject({ code: 'AGGREGATE_BUDGET_UNAVAILABLE' })
+      }
+      const idle = (await resumed.registry.acquireAggregateBudget('no-call'))!
+      expect(idle.maxCostUsd).toBe(1)
+      idle.release()
+      await resumed.flush()
+    } finally {
+      await rm(projectRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('uses legacy worker metrics when a snapshot has no aggregate usage state', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'deepseek-aggregate-legacy-'))
+    const snapshotFile = join(projectRoot, 'tasks.json')
+    const sessionId = 'legacy-budget'
+    const original = new OrchestratorSession({ sessionId, projectRoot, logFile: null, snapshotFile: null })
+    try {
+      const client = { chat: { completions: { create: async () => ({
+        choices: [{ message: { content: 'done' } }], usage: { total_tokens: 6 },
+      }) } } } as any
+      const worker = original.spawn({ taskId: 'worker' }, context => runSubAgentLoop('system', 'task', 'worker', [], provider, 'fake', {
+        client,
+        context: original.toolContext({ taskId: context.taskId, signal: context.signal, budgetGroupId: context.budgetGroupId }),
+      }))
+      const noCall = original.spawn({ taskId: 'no-call' }, async () => 'done')
+      await Promise.all([worker.awaitResult(), noCall.awaitResult()])
+      const store = new TaskSnapshotStore(snapshotFile)
+      store.save(sessionId, projectRoot, original.registry.listTasks(), [])
+      await store.flush()
+
+      const restored = await OrchestratorSession.restore({ projectRoot, snapshotFile, logFile: null })
+      restored.registry.updateLimits({ maxAggregateTokens: 10 })
+      const workerLease = (await restored.registry.acquireAggregateBudget('worker'))!
+      expect(workerLease.maxTokens).toBe(4)
+      workerLease.release()
+      restored.registry.updateLimits({ maxAggregateCostUsd: 1 })
+      await expect(restored.registry.acquireAggregateBudget('worker')).rejects.toMatchObject({ code: 'AGGREGATE_BUDGET_UNAVAILABLE' })
+      const idle = (await restored.registry.acquireAggregateBudget('no-call'))!
+      expect(idle.maxCostUsd).toBe(1)
+      idle.release()
+      await restored.flush()
+    } finally {
+      await rm(projectRoot, { recursive: true, force: true })
+    }
   })
 
   it('removes an aborted waiter without stranding the group lock', async () => {
