@@ -53,6 +53,147 @@ describe('primary Agent response usage normalization', () => {
     return agent
   }
 
+  it('answers and cancels /btw during an open primary stream without changing it or overlapping background suggestions', async () => {
+    const primaryAgent = await createAgent(true, {
+      provider: 'deepseek', model: 'deepseek-flash', apiKey: 'fixture', baseURL: 'https://api.deepseek.com',
+    })
+    ;(primaryAgent as any).fetchBalance = async () => undefined
+    const primaryOpened = Promise.withResolvers<AbortSignal>()
+    const releasePrimary = Promise.withResolvers<void>()
+    const sideOpened = Promise.withResolvers<AbortSignal>()
+    const settleUnresponsiveSide = Promise.withResolvers<void>()
+    let primaryFinished = false
+    let backgroundStarted = false
+    let background: Promise<string> | undefined
+    const tokens: string[] = []
+    const create = mock(async (body: { stream?: boolean; tools?: unknown; messages: unknown[] }, { signal }: { signal: AbortSignal }) => {
+      if (body.stream) {
+        return (async function* () {
+          yield { choices: [{ delta: { content: 'Primary ' } }] }
+          primaryOpened.resolve(signal)
+          await releasePrimary.promise
+          yield { choices: [{ delta: { content: 'answer' }, finish_reason: 'stop' }] }
+          yield { choices: [], usage: { prompt_tokens: 2, completion_tokens: 2 } }
+        })()
+      }
+      const messages = JSON.stringify(body.messages)
+      expect(body.tools).toBeUndefined()
+      if (messages.includes('Background suggestion')) {
+        backgroundStarted = true
+        return { choices: [{ message: { content: 'Suggestion' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }
+      }
+      expect(messages).toContain('Main task')
+      expect(messages).not.toContain('Primary ')
+      if (messages.includes('Cancel side question')) {
+        sideOpened.resolve(signal)
+        await settleUnresponsiveSide.promise
+        return { choices: [{ message: { content: 'Discarded late answer' } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }
+      }
+      return { choices: [{ message: { content: 'Side answer' } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }
+    })
+    ;(primaryAgent as any).client = { chat: { completions: { create } } }
+    const turn = primaryAgent.run('Main task', {
+      ...callbacks(),
+      onToken: text => tokens.push(text),
+      onDone: () => { primaryFinished = true },
+    })
+    try {
+      const mainSignal = await Promise.race([primaryOpened.promise, turn.then(() => { throw new Error('Primary stream finished early') })])
+      background = primaryAgent.askBtw('Background suggestion', AbortSignal.timeout(4000), 'background')
+      await expect(primaryAgent.askBtw('Side question', AbortSignal.timeout(2000))).resolves.toBe('Side answer')
+      expect(backgroundStarted).toBe(false)
+      expect(primaryFinished).toBe(false)
+      const sideCost = estimateCost('deepseek-flash', { promptTokens: 3, completionTokens: 1, cachedTokens: 0 })
+      expect(primaryAgent.getAggregateBudgetUsageSnapshot()).toMatchObject({ tokens: 4, tokenUsageStatus: 'measured', costUsd: sideCost, costUsageStatus: 'measured' })
+
+      const controller = new AbortController()
+      const cancelled = primaryAgent.askBtw('Cancel side question', AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]))
+      const sideSignal = await Promise.race([sideOpened.promise, cancelled.then(() => { throw new Error('Side request did not wait for cancellation') })])
+      controller.abort(new Error('Cancelled just the side request'))
+      const outcome = await Promise.race([cancelled.catch(error => error), Bun.sleep(200).then(() => 'Side request still waiting')])
+      expect(outcome).toMatchObject({ message: 'Cancelled just the side request' })
+      expect(sideSignal.aborted).toBe(true)
+      expect(mainSignal.aborted).toBe(false)
+      expect(primaryFinished).toBe(false)
+      expect(backgroundStarted).toBe(false)
+    } finally {
+      releasePrimary.resolve()
+      await turn
+      try {
+        if (background) {
+          const result = await Promise.race([background.catch(error => error), Bun.sleep(300).then(() => 'Budget gate still held')])
+          expect(result).toBe('Suggestion')
+        }
+      } finally {
+        settleUnresponsiveSide.resolve()
+      }
+    }
+    expect(tokens.join('')).toBe('Primary answer')
+    await Bun.sleep(0)
+    expect(JSON.stringify(primaryAgent.getMessages())).not.toMatch(/Side (question|answer)|Background suggestion/)
+    expect(primaryAgent.getAggregateBudgetUsageSnapshot()).toMatchObject({ tokens: 10, tokenUsageStatus: 'partial', costUsageStatus: 'partial' })
+    expect(primaryAgent.getSessionStats()).toMatchObject({ tokenCount: 10, tokenUsageStatus: 'partial', contextUsage: 2 })
+  })
+
+  it('keeps the side question request parameters with its captured provider across a retry', async () => {
+    const primaryAgent = await createAgent(false, {
+      provider: 'deepseek', model: 'deepseek-flash', apiKey: 'fixture', baseURL: 'https://api.deepseek.com',
+    })
+    const retryStarted = Promise.withResolvers<void>()
+    const retryReady = Promise.withResolvers<void>()
+    const internal = primaryAgent as any
+    internal.waitForRetry = () => {
+      retryStarted.resolve()
+      return retryReady.promise
+    }
+    const create = mock(async (_body: unknown) => {
+      if (create.mock.calls.length === 1) throw Object.assign(new Error('Temporary fixture failure'), { status: 503 })
+      return { choices: [{ message: { content: 'Side answer' } }], usage: { prompt_tokens: 3, completion_tokens: 1 } }
+    })
+    internal.client = { chat: { completions: { create } } }
+    const side = primaryAgent.askBtw('Side question', AbortSignal.timeout(2000))
+    try {
+      await Promise.race([retryStarted.promise, side])
+      primaryAgent.setProviderConfig({ provider: 'local', localModel: 'new-provider-model' })
+    } finally {
+      retryReady.resolve()
+    }
+    await expect(side).resolves.toBe('Side answer')
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create.mock.calls[1]![0]).toEqual(create.mock.calls[0]![0])
+  })
+
+  it('keeps /btw behind a capped primary stream and rejects it if the stream exhausts the allowance', async () => {
+    const primaryAgent = await createAgent(true)
+    primaryAgent.orchestrator.registry.updateLimits({ maxAggregateTokens: 4 })
+    const primaryOpened = Promise.withResolvers<void>()
+    const releasePrimary = Promise.withResolvers<void>()
+    const create = mock(async (body: { stream?: boolean }) => {
+      if (!body.stream) throw new Error('The side request must never reach the provider')
+      return (async function* () {
+        yield { choices: [{ delta: { content: 'Primary ' } }] }
+        primaryOpened.resolve()
+        await releasePrimary.promise
+        yield { choices: [{ delta: { content: 'answer' }, finish_reason: 'stop' }] }
+        yield { choices: [], usage: { prompt_tokens: 2, completion_tokens: 2 } }
+      })()
+    })
+    ;(primaryAgent as any).client = { chat: { completions: { create } } }
+    const turn = primaryAgent.run('Main task', callbacks())
+    try {
+      await Promise.race([primaryOpened.promise, turn.then(() => { throw new Error('Primary stream finished early') })])
+      const verdict = primaryAgent.askBtw('Side question', AbortSignal.timeout(2000)).catch(error => error)
+      await Bun.sleep(0)
+      expect(create).toHaveBeenCalledTimes(1)
+      releasePrimary.resolve()
+      expect(await verdict).toMatchObject({ code: 'AGGREGATE_BUDGET_EXHAUSTED' })
+      expect(create).toHaveBeenCalledTimes(1)
+    } finally {
+      releasePrimary.resolve()
+      await turn
+    }
+  })
+
   it('derives streamed totals and reads cached prompt tokens from prompt details', async () => {
     const primaryAgent = await createAgent(true)
     primaryAgent.orchestrator.registry.updateLimits({ maxAggregateTokens: 8 })

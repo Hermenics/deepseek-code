@@ -75,7 +75,7 @@ console.log('Fixture job completed')
       if (cancelSideQuestion) {
         await sideReady
         controller.abort()
-        await expect(side).rejects.toThrow('Side question cancelled')
+        await expect(side).rejects.toBe(controller.signal.reason)
       } else await expect(side).resolves.toBe('The job is still running.')
       expect(mainSignal?.aborted).toBe(false)
       expect(completed).toBe(false)

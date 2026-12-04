@@ -3,7 +3,7 @@ import { OrchestratorSession, TaskRegistry } from '../src/orchestration/index.js
 import { runSubAgentLoop } from '../src/tools/SubAgent/executor.js'
 import { validateSettings } from '../src/settings/repository.js'
 import { estimateCost } from '../src/agent/cost.js'
-import { formatAggregateBudgetWarning } from '../src/orchestration/aggregateBudget.js'
+import { AGGREGATE_TURN_BYTES, formatAggregateBudgetWarning } from '../src/orchestration/aggregateBudget.js'
 
 const provider = { provider: 'local' as const, localModel: 'fake' }
 
@@ -115,6 +115,76 @@ describe('aggregate worker budgets', () => {
     expect(second.reportUsage({ tokens: 4, costUsd: 0.75 })).toEqual({ exceeded: false, exhausted: true, unavailable: false })
     second.release()
     await expect(registry.acquireAggregateBudget('turn')).rejects.toMatchObject({ code: 'AGGREGATE_BUDGET_EXHAUSTED' })
+  })
+
+  it('allows only one side question during an uncapped stream and charges the same byte pool', async () => {
+    const registry = new TaskRegistry({ projectRoot: process.cwd() })
+    const stream = (await registry.acquireAggregateBudget('turn', undefined, 'primary-stream'))!
+    const side = (await registry.acquireAggregateBudget('turn', undefined, 'side-question'))!
+    expect(stream.reserveRequestBytes(AGGREGATE_TURN_BYTES - 4)).toBe(4)
+    expect(() => side.reserveRequestBytes(5)).toThrow('Serialized provider requests exceed')
+    expect(side.reserveRequestBytes(3)).toBe(1)
+    expect(registry.recordAggregateOutputBytes('turn', 1)).toBe(true)
+
+    let ordinaryGranted = false
+    let nextSideGranted = false
+    const ordinary = registry.acquireAggregateBudget('turn').then(lease => {
+      ordinaryGranted = true
+      return lease!
+    })
+    const nextSide = registry.acquireAggregateBudget('turn', undefined, 'side-question').then(lease => {
+      nextSideGranted = true
+      return lease!
+    })
+    await Bun.sleep(0)
+    expect(nextSideGranted).toBe(false)
+    expect(ordinaryGranted).toBe(false)
+
+    side.release()
+    const next = await nextSide
+    expect(() => next.reserveRequestBytes(1)).toThrow('Serialized provider requests exceed')
+    stream.release()
+    await Bun.sleep(0)
+    expect(ordinaryGranted).toBe(false)
+    next.release()
+    ;(await ordinary).release()
+  })
+
+  for (const limits of [{ maxAggregateTokens: 10 }, { maxAggregateCostUsd: 1 }]) {
+    it(`serializes side questions under ${Object.keys(limits)[0]} and blocks after unmeasured usage`, async () => {
+      const registry = new TaskRegistry({ projectRoot: process.cwd(), limits })
+      const stream = (await registry.acquireAggregateBudget('turn', undefined, 'primary-stream'))!
+      let sideGranted = false
+      const pending = registry.acquireAggregateBudget('turn', undefined, 'side-question').then(lease => {
+        sideGranted = true
+        return lease!
+      })
+      await Bun.sleep(0)
+      expect(sideGranted).toBe(false)
+
+      stream.reportUsage({ tokens: 6, costUsd: 0.25 })
+      stream.release()
+      const side = await pending
+      expect(side.maxCompletionTokens).toBe(limits.maxAggregateTokens === undefined ? undefined : 4)
+      expect(side.maxCostUsd).toBe(limits.maxAggregateCostUsd === undefined ? undefined : 0.75)
+      expect(side.reportUsage({})).toEqual({ exceeded: false, exhausted: false, unavailable: true })
+      side.release()
+      await expect(registry.acquireAggregateBudget('turn')).rejects.toMatchObject({ code: 'AGGREGATE_BUDGET_UNAVAILABLE' })
+    })
+  }
+
+  it('applies limits enabled during an overlap and refuses to use an incomplete subtotal', async () => {
+    const registry = new TaskRegistry({ projectRoot: process.cwd() })
+    const stream = (await registry.acquireAggregateBudget('turn', undefined, 'primary-stream'))!
+    const side = (await registry.acquireAggregateBudget('turn', undefined, 'side-question'))!
+    const verdict = registry.acquireAggregateBudget('turn').catch(error => error)
+    registry.updateLimits({ maxAggregateTokens: 10 })
+
+    stream.reportUsage({ tokens: 4 })
+    stream.release()
+    expect(side.reportUsage({}).unavailable).toBe(false)
+    side.release()
+    expect(await verdict).toMatchObject({ code: 'AGGREGATE_BUDGET_UNAVAILABLE' })
   })
 
   it('removes an aborted waiter without stranding the group lock', async () => {

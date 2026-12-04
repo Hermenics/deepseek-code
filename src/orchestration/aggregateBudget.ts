@@ -115,26 +115,34 @@ export interface AggregateBudgetLease {
   release(): void
 }
 
+export type AggregateBudgetRequestKind = 'primary-stream' | 'side-question'
+
+function hasMeteredLimit(limits: AggregateBudgetLimits): boolean {
+  return limits.maxAggregateTokens !== undefined || limits.maxAggregateCostUsd !== undefined
+}
+
+interface RequestPermit {
+  limits: AggregateBudgetLimits
+  release(): void
+}
+
 interface Waiter {
-  resolve(release: () => void): void
-  reject(reason: unknown): void
+  getLimits: () => AggregateBudgetLimits
+  kind?: AggregateBudgetRequestKind
+  resolve(permit: RequestPermit): void
   signal?: AbortSignal
   onAbort?: () => void
 }
 
-class AsyncMutex {
-  private locked = false
+class AggregateRequestGate {
+  private activeRequests = 0
+  private shareableStream = false
   private readonly waiters: Waiter[] = []
 
-  acquire(signal?: AbortSignal): Promise<() => void> {
+  acquire(getLimits: Waiter['getLimits'], signal?: AbortSignal, kind?: AggregateBudgetRequestKind) {
     if (signal?.aborted) return Promise.reject(signal.reason ?? new TaskRuntimeError('CANCELLED', 'Budget request was cancelled'))
-    return new Promise((resolve, reject) => {
-      const waiter: Waiter = { resolve, reject, signal }
-      if (!this.locked) {
-        this.locked = true
-        this.grant(waiter)
-        return
-      }
+    return new Promise<RequestPermit>((resolve, reject) => {
+      const waiter: Waiter = { getLimits, kind, resolve, signal }
       if (signal) {
         waiter.onAbort = () => {
           const index = this.waiters.indexOf(waiter)
@@ -144,25 +152,44 @@ class AsyncMutex {
         signal.addEventListener('abort', waiter.onAbort, { once: true })
       }
       this.waiters.push(waiter)
+      this.drain()
     })
+  }
+
+  private drain(): void {
+    if (this.activeRequests === 0) {
+      const next = this.waiters.shift()
+      if (next) this.grant(next)
+    }
+    if (!this.shareableStream || this.activeRequests !== 1) return
+
+    // Prompt usage cannot be reserved before dispatch, so only an uncapped pair may overlap.
+    const index = this.waiters.findIndex(waiter => waiter.kind === 'side-question' && !hasMeteredLimit(waiter.getLimits()))
+    if (index !== -1) this.grant(this.waiters.splice(index, 1)[0]!)
   }
 
   private grant(waiter: Waiter): void {
     if (waiter.signal && waiter.onAbort) waiter.signal.removeEventListener('abort', waiter.onAbort)
+    const limits = waiter.getLimits()
+    const canShare = waiter.kind === 'primary-stream' && !hasMeteredLimit(limits)
+    if (canShare) this.shareableStream = true
+    this.activeRequests++
     let released = false
-    waiter.resolve(() => {
+    waiter.resolve({ limits, release: () => {
       if (released) return
       released = true
-      const next = this.waiters.shift()
-      if (next) this.grant(next)
-      else this.locked = false
-    })
+      this.activeRequests--
+      if (canShare) this.shareableStream = false
+      this.drain()
+    } })
   }
 }
 
-/** Serializes model requests in one task group and carries usage forward across sibling workers. */
+/** Carries usage forward across model requests in one task group. */
 export class TaskAggregateBudget {
-  private readonly mutex = new AsyncMutex()
+  private readonly gate = new AggregateRequestGate()
+  private unmeasuredTokens = false
+  private unmeasuredCost = false
 
   constructor(
     private usedTokens = 0,
@@ -182,11 +209,18 @@ export class TaskAggregateBudget {
     return true
   }
 
-  async acquire(limits: AggregateBudgetLimits, signal?: AbortSignal): Promise<AggregateBudgetLease> {
-    const unlock = await this.mutex.acquire(signal)
-    const release = () => unlock()
+  async acquire(settings: AggregateBudgetLimits | (() => AggregateBudgetLimits), signal?: AbortSignal, kind?: AggregateBudgetRequestKind): Promise<AggregateBudgetLease> {
+    const getLimits = typeof settings === 'function' ? settings : () => settings
+    const { limits, release } = await this.gate.acquire(getLimits, signal, kind)
+    if (signal?.aborted) {
+      release()
+      signal.throwIfAborted()
+    }
     const fail = (code: string, message: string): never => { release(); throw new TaskRuntimeError(code, message) }
-    if (this.unavailable) fail('AGGREGATE_BUDGET_UNAVAILABLE', 'Prior model usage in this task group could not be measured; no further model calls are allowed')
+    if (this.unavailable || (limits.maxAggregateTokens !== undefined && this.unmeasuredTokens) ||
+      (limits.maxAggregateCostUsd !== undefined && this.unmeasuredCost)) {
+      fail('AGGREGATE_BUDGET_UNAVAILABLE', 'Prior model usage in this task group could not be measured; no further model calls are allowed')
+    }
     if (limits.maxAggregateTokens !== undefined && this.usedTokens >= limits.maxAggregateTokens) {
       fail('AGGREGATE_BUDGET_EXHAUSTED', `Task group used ${this.usedTokens} tokens; aggregate limit is ${limits.maxAggregateTokens}`)
     }
@@ -221,10 +255,12 @@ export class TaskAggregateBudget {
         usageReported = true
         const validTokens = typeof usage.tokens === 'number' && Number.isSafeInteger(usage.tokens) && usage.tokens >= 0
         const validCost = typeof usage.costUsd === 'number' && Number.isFinite(usage.costUsd) && usage.costUsd >= 0
+        if (validTokens) this.usedTokens += usage.tokens!
+        else this.unmeasuredTokens = true
+        if (validCost) this.usedCostUsd += usage.costUsd!
+        else this.unmeasuredCost = true
         if (limits.maxAggregateTokens !== undefined && !validTokens) this.unavailable = true
         if (limits.maxAggregateCostUsd !== undefined && !validCost) this.unavailable = true
-        if (validTokens) this.usedTokens += usage.tokens!
-        if (validCost) this.usedCostUsd += usage.costUsd!
         return {
           unavailable: this.unavailable,
           exceeded: (limits.maxAggregateTokens !== undefined && this.usedTokens > limits.maxAggregateTokens)

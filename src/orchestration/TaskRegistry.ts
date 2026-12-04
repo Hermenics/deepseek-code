@@ -7,7 +7,7 @@ import { TaskMailbox } from './mailbox.js'
 import { canTransition, InvalidTaskTransitionError, normalizeTaskLimits, TaskRuntimeError, TERMINAL_TASK_STATES as TERMINAL } from './lifecycle.js'
 import { createFailureEnvelope, enforceTaskBudget, normalizeTaskResult, toTaskError } from './result.js'
 import { deferred, type TaskSlot } from './runtimeSlot.js'
-import { TaskAggregateBudget, type AggregateBudgetLease } from './aggregateBudget.js'
+import { TaskAggregateBudget, type AggregateBudgetLease, type AggregateBudgetRequestKind } from './aggregateBudget.js'
 import { validateRestoredTaskRecord } from './schema.js'
 import { signalProcessGroupId } from '../utils/processGroup.js'
 import { redactSecrets } from './events.js'
@@ -77,10 +77,10 @@ export class TaskRegistry {
     this.aggregateBudgets.set(groupId, budget)
     return budget
   }
-  /** Reserve one serialized model request in a shared worker budget group. */
-  async acquireAggregateBudget(groupId: string | undefined, signal?: AbortSignal): Promise<AggregateBudgetLease | undefined> {
+  /** Reserve a model request in its shared worker budget group. */
+  async acquireAggregateBudget(groupId: string | undefined, signal?: AbortSignal, kind?: AggregateBudgetRequestKind): Promise<AggregateBudgetLease | undefined> {
     if (!groupId) return undefined
-    return this.aggregateBudget(groupId).acquire(this.limits, signal)
+    return this.aggregateBudget(groupId).acquire(() => this.limits, signal, kind)
   }
   /** Charge observed output bytes in the same per-turn pool used for serialized provider requests. */
   recordAggregateOutputBytes(groupId: string | undefined, bytes: number): boolean {
