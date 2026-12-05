@@ -118,12 +118,13 @@ export class OrchestratorSession {
     this.snapshotStore = options.snapshotFile ? new TaskSnapshotStore(options.snapshotFile) : undefined
     this.registry = new TaskRegistry({
       sessionId: this.sessionId, projectRoot: this.projectRoot, limits: options.limits, events: this.events,
+      onAggregateUsageChanged: this.snapshotStore ? () => this.queueSnapshot() : undefined,
       persistEffectMarker: this.snapshotStore ? async () => {
-        this.snapshotStore!.save(this.sessionId, this.projectRoot, this.registry.listTasks(), this.registry.mailbox.list())
+        this.queueSnapshot()
         await this.snapshotStore!.flush()
       } : undefined,
       persistReconciliation: this.snapshotStore ? async () => {
-        this.snapshotStore!.save(this.sessionId, this.projectRoot, this.registry.listTasks(), this.registry.mailbox.list())
+        this.queueSnapshot()
         await this.snapshotStore!.flush()
       } : undefined,
     })
@@ -165,7 +166,7 @@ export class OrchestratorSession {
     if (options.sessionId && options.sessionId !== snapshot.sessionId) throw new Error('Snapshot sessionId does not match requested session')
     if (resolve(options.projectRoot) !== resolve(snapshot.projectRoot)) throw new Error('Snapshot projectRoot does not match requested project')
     const session = new OrchestratorSession({ ...options, sessionId: snapshot.sessionId, projectRoot: snapshot.projectRoot })
-    session.registry.restoreTasks(snapshot.tasks, options.runnerResolver)
+    session.registry.restoreTasks(snapshot.tasks, options.runnerResolver, snapshot.aggregateBudgets)
     session.registry.mailbox.restore(snapshot.messages)
     session.workspaces.restore(snapshot.tasks)
     await session.reconcileInterruptedShellWorkspaceObservations()
@@ -185,7 +186,7 @@ export class OrchestratorSession {
     }
     if (snapshot.sessionId !== this.sessionId) throw new Error('Persisted task session identity does not match')
     if (resolve(snapshot.projectRoot) !== resolve(this.projectRoot)) throw new Error('Persisted task project root does not match')
-    this.registry.restoreTasks(snapshot.tasks, runnerResolver)
+    this.registry.restoreTasks(snapshot.tasks, runnerResolver, snapshot.aggregateBudgets)
     this.registry.mailbox.restore(snapshot.messages)
     this.workspaces.restore(snapshot.tasks)
     await this.reconcileInterruptedShellWorkspaceObservations()
@@ -416,7 +417,10 @@ export class OrchestratorSession {
 
   /** Queue a snapshot of all tasks and messages; runs after every event and is a no-op without a snapshot file. */
   private queueSnapshot(): void {
-    this.snapshotStore?.save(this.sessionId, this.projectRoot, this.registry.listTasks(), this.registry.mailbox.list())
+    this.snapshotStore?.save(
+      this.sessionId, this.projectRoot, this.registry.listTasks(), this.registry.mailbox.list(),
+      this.registry.snapshotAggregateBudgets(),
+    )
   }
 
   /** Translate registry events into OrchestratorCallbacks for the UI; for ask_agent tasks, completion and errors are also posted as notes. */

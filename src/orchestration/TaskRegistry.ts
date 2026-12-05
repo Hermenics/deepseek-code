@@ -7,14 +7,14 @@ import { TaskMailbox } from './mailbox.js'
 import { canTransition, InvalidTaskTransitionError, normalizeTaskLimits, TaskRuntimeError, TERMINAL_TASK_STATES as TERMINAL } from './lifecycle.js'
 import { createFailureEnvelope, enforceTaskBudget, normalizeTaskResult, toTaskError } from './result.js'
 import { deferred, type TaskSlot } from './runtimeSlot.js'
-import { TaskAggregateBudget, type AggregateBudgetLease } from './aggregateBudget.js'
+import { TaskAggregateBudget, type AggregateBudgetLease, type AggregateBudgetRequestKind, type AggregateBudgetState } from './aggregateBudget.js'
 import { validateRestoredTaskRecord } from './schema.js'
 import { signalProcessGroupId } from '../utils/processGroup.js'
 import { redactSecrets } from './events.js'
 import {
   DEFAULT_TASK_LIMITS, type SpawnTaskInput, type TaskErrorV1, type TaskHandle, type TaskLimits,
   type TaskArtifactV1, type TaskEffectAggregateV1, type TaskEffectAttemptV1, type TaskEffectReconciliationV1, type TaskEffectResolution, type TaskMessageType, type TaskMessageV1, type TaskRecordV1, type TaskResultEnvelopeV1,
-  type TaskRunner, type TaskRunnerResolver, type TaskState, type TaskWorkspaceV1,
+  type TaskRunner, type TaskRunnerResolver, type TaskSessionSnapshotV1, type TaskState, type TaskWorkspaceV1,
 } from './types.js'
 
 const RETRY_CIRCUIT_BREAKER_THRESHOLD = 3
@@ -30,6 +30,7 @@ export interface TaskRegistryOptions {
   mailbox?: TaskMailbox
   persistEffectMarker?: () => Promise<void>
   persistReconciliation?: () => Promise<void>
+  onAggregateUsageChanged?: () => void
 }
 /** Owns task records and runs them: enforces task-count, depth and fan-out limits, schedules queued tasks up to the concurrency limit, and handles timeouts, retries with exponential backoff, dependencies and cancellation cascades. */
 export class TaskRegistry {
@@ -51,6 +52,7 @@ export class TaskRegistry {
   private effectPropagationPending = 0
   private readonly persistEffectMarker?: () => Promise<void>
   private readonly persistReconciliation?: () => Promise<void>
+  private readonly onAggregateUsageChanged?: () => void
   constructor(options: TaskRegistryOptions) {
     this.sessionId = options.sessionId ?? randomUUID()
     this.projectRoot = options.projectRoot
@@ -59,28 +61,48 @@ export class TaskRegistry {
     this.mailbox = options.mailbox ?? new TaskMailbox()
     this.persistEffectMarker = options.persistEffectMarker
     this.persistReconciliation = options.persistReconciliation
+    this.onAggregateUsageChanged = options.onAggregateUsageChanged
   }
   /** Merge new limits and reschedule so a raised concurrency takes effect immediately. */
   updateLimits(values: Partial<TaskLimits>): void { this.limits = normalizeTaskLimits({ ...this.limits, ...values }); this.scheduleDrain() }
   getLimits(): TaskLimits { return { ...this.limits } }
   private aggregateBudget(groupId: string): TaskAggregateBudget {
-    let budget = this.aggregateBudgets.get(groupId)
+    const budget = this.aggregateBudgets.get(groupId)
     if (budget) return budget
     const limits = this.limits
     const records = this.listTasks().filter(record => record.budgetGroupId === groupId)
-    budget = new TaskAggregateBudget(
-      records.reduce((total, record) => total + (record.metrics.tokens ?? 0), 0),
-      records.reduce((total, record) => total + (record.metrics.costUsd ?? 0), 0),
-      (limits.maxAggregateTokens !== undefined || limits.maxAggregateCostUsd !== undefined)
+    // Legacy records can identify missing usage only when they contain a model usage sample.
+    const samples = records.map(record => record.metrics)
+      .filter(metrics => metrics.tokens !== undefined || metrics.costUsd !== undefined)
+    return this.setAggregateBudget(groupId, {
+      tokens: samples.reduce((total, metrics) => total + (metrics.tokens ?? 0), 0),
+      costUsd: samples.reduce((total, metrics) => total + (metrics.costUsd ?? 0), 0),
+      unmeasuredTokens: samples.some(metrics => metrics.tokens === undefined || !metrics.usageAvailable),
+      unmeasuredCost: samples.some(metrics => metrics.costUsd === undefined || metrics.costAvailable === false),
+      unavailable: (limits.maxAggregateTokens !== undefined || limits.maxAggregateCostUsd !== undefined)
         && records.some(record => record.error?.code === 'AGGREGATE_BUDGET_UNAVAILABLE'),
-    )
+    })
+  }
+  private setAggregateBudget(groupId: string, usage: AggregateBudgetState): TaskAggregateBudget {
+    const budget = new TaskAggregateBudget(usage, () => {
+      if (this.onAggregateUsageChanged && [...this.tasks.values()].some(({ record }) => record.budgetGroupId === groupId)) {
+        this.onAggregateUsageChanged()
+      }
+    })
     this.aggregateBudgets.set(groupId, budget)
     return budget
   }
-  /** Reserve one serialized model request in a shared worker budget group. */
-  async acquireAggregateBudget(groupId: string | undefined, signal?: AbortSignal): Promise<AggregateBudgetLease | undefined> {
+  snapshotAggregateBudgets(): NonNullable<TaskSessionSnapshotV1['aggregateBudgets']> {
+    const groups = new Set([...this.tasks.values()].map(({ record }) => record.budgetGroupId))
+    return [...groups].flatMap(groupId => {
+      const budget = groupId && this.aggregateBudgets.get(groupId)
+      return budget ? [{ groupId, ...budget.snapshotUsage() }] : []
+    })
+  }
+  /** Reserve a model request in its shared worker budget group. */
+  async acquireAggregateBudget(groupId: string | undefined, signal?: AbortSignal, kind?: AggregateBudgetRequestKind): Promise<AggregateBudgetLease | undefined> {
     if (!groupId) return undefined
-    return this.aggregateBudget(groupId).acquire(this.limits, signal)
+    return this.aggregateBudget(groupId).acquire(() => this.limits, signal, kind)
   }
   /** Charge observed output bytes in the same per-turn pool used for serialized provider requests. */
   recordAggregateOutputBytes(groupId: string | undefined, bytes: number): boolean {
@@ -296,7 +318,7 @@ export class TaskRegistry {
   /** Queued tasks whose dependencies are all done. */
   listReady(): TaskRecordV1[] { return this.listTasks({ state: 'queued' }).filter(record => this.dependenciesDone(record)) }
   /** Load snapshot records into an empty registry. Eligible running background Shell tasks reattach through their resolver; other interrupted processes fail closed, queued tasks without a runner are blocked, and remaining work is re-evaluated. */
-  restoreTasks(records: TaskRecordV1[], resolver?: TaskRunnerResolver): void {
+  restoreTasks(records: TaskRecordV1[], resolver?: TaskRunnerResolver, budgets?: TaskSessionSnapshotV1['aggregateBudgets']): void {
     if (this.tasks.size > 0) throw new TaskRuntimeError('RESTORE_NOT_EMPTY', 'Tasks can only be restored into an empty registry')
     if (records.length > this.limits.maxTasks) throw new TaskRuntimeError('TASK_LIMIT', `Snapshot exceeds task limit ${this.limits.maxTasks}`)
     const recordsById = new Map(records.map(record => [record.taskId, record]))
@@ -366,6 +388,7 @@ export class TaskRegistry {
       }
       if (TERMINAL.has(record.state) && record.result) slot.completion.resolve(record.result)
     }
+    for (const { groupId, ...usage } of budgets ?? []) this.setAggregateBudget(groupId, usage)
     for (const slot of this.tasks.values()) {
       for (const dependency of slot.record.dependencies) this.slot(dependency).record.dependents.push(slot.record.taskId)
     }

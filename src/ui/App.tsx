@@ -1768,6 +1768,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
                 `Reply only with that message, without quotes, Markdown, or explanation. ` +
                 `If there is no natural next action, reply only with EMPTY. ` +
                 `User style: ${describeWritingStyle(style)}`,
+                undefined,
+                'background',
               )).then(reply => {
                 const clean = reply.trim()
                 if (clean && clean !== 'EMPTY' && !clean.startsWith('!') && !clean.startsWith('/') && suggestedReplyGenerationRef.current === suggestionGeneration) setSuggestedReply(clean)
@@ -1905,7 +1907,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
 
   const generateSessionTitle = useCallback(() => {
     if (!sessionId) return
-    void agent.askBtw('Create a concise title for this conversation. Return exactly one plain-text title, in the user language, with 3 to 7 words and no quotes, markdown, prefix, punctuation at the end, or explanation.')
+    void agent.askBtw('Create a concise title for this conversation. Return exactly one plain-text title, in the user language, with 3 to 7 words and no quotes, markdown, prefix, punctuation at the end, or explanation.', undefined, 'background')
       .then(raw => {
         const title = raw.split('\n').map(line => line.trim()).find(Boolean)
           ?.replace(/^[-*#`]+\s*/, '').replace(/^['"]|['"]$/g, '').replace(/[.!?]+$/, '').trim().slice(0, 80)

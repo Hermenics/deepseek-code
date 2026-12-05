@@ -3,6 +3,7 @@ import type { ProcessObservation } from './processIdentity.js'
 import type { ProviderConfig } from '../types/provider.js'
 import type { AskUserHandler } from '../tools/AskUserQuestions/types.js'
 import type { PromptImage } from '../types/input.js'
+import type { AggregateBudgetState } from './aggregateBudget.js'
 
 export const TASK_STATES = ['queued', 'running', 'blocked', 'done', 'failed', 'cancelled', 'timed_out'] as const
 export type TaskState = typeof TASK_STATES[number]
@@ -316,6 +317,7 @@ export interface TaskSessionSnapshotV1 {
   savedAt: string
   tasks: TaskRecordV1[]
   messages: TaskMessageV1[]
+  aggregateBudgets?: Array<AggregateBudgetState & { groupId: string }>
 }
 
 export type TaskEventType =

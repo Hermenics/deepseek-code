@@ -10,7 +10,7 @@ import { formatToolError, isToolErrorResult, normalizeToolException, normalizeTo
 import type { SubAgentCallbacks } from '../tools/SubAgent/SubAgent.js'
 import { approveMcpConfig, isMcpTransportClosedError, loadMcpTools, type McpApprovalRequest, type McpLoadOptions } from './mcp.js'
 import type { McpElicitationHandler } from './mcpElicitation.js'
-import type { ChatCompletionContentPart, ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions'
+import type { ChatCompletion, ChatCompletionContentPart, ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions'
 import type { Model } from '../commands.js'
 import { loadAgentRegistry, type AgentConfig } from './config.js'
 import type { Tool } from '../tools/types.js'
@@ -76,7 +76,7 @@ import { OrchestratorSession, DurableExecutionError, taskSnapshotFile, type Dura
 import { closeLspSession } from '../lsp.js'
 import { validateToolArguments as validateToolSchema } from '../orchestration/schema.js'
 import type { FileVersion, ShellExecutionReceiptV1, TaskEffectResolution, TaskLimits, ToolExecutionContext } from '../orchestration/types.js'
-import type { AggregateBudgetLease, AggregateBudgetUsage, AggregateBudgetUsageSnapshot, AggregateUsageStatus } from '../orchestration/aggregateBudget.js'
+import type { AggregateBudgetLease, AggregateBudgetRequestKind, AggregateBudgetUsage, AggregateBudgetUsageSnapshot, AggregateUsageStatus } from '../orchestration/aggregateBudget.js'
 import { atomicDeleteFile, atomicWriteFile, resolveExternalApprovalDirectory, resolvePathForContext, resolveSafePath } from '../tools/shared/pathSafety.js'
 import { isSafeMemoryEntry, normalizeMemoryEntry } from './memory.js'
 import { rankMemoryText } from './memorySearch.js'
@@ -129,6 +129,17 @@ interface RecoveredPrimaryTaskSummary {
   taskId: string
   state: PrimaryTaskEffectState
   uncoveredDomains: string[]
+}
+
+interface CompletionTarget {
+  client: OpenAI
+  config: ProviderConfig
+}
+
+interface CompletionBudget {
+  groupId?: string
+  kind?: AggregateBudgetRequestKind
+  target?: CompletionTarget
 }
 
 interface PrimaryResponseUsage {
@@ -2870,11 +2881,11 @@ export class Agent {
   // ── Cost ───────────────────────────────────────────────────────────────────
 
   /** Adds one response's tokens and prices it only when the provider/model rate is verified. */
-  private recordUsage(promptTokens?: number, completionTokens?: number, cachedTokens = 0, model = this.model): void {
+  private recordUsage(promptTokens?: number, completionTokens?: number, cachedTokens = 0, model = this.model, config = this.providerConfig): void {
     this.tokenUsage.promptTokens += promptTokens ?? 0
     this.tokenUsage.completionTokens += completionTokens ?? 0
     this.tokenUsage.cachedTokens += cachedTokens
-    if (!hasVerifiedDeepSeekPricing(this.providerConfig, model) || promptTokens === undefined || completionTokens === undefined) {
+    if (!hasVerifiedDeepSeekPricing(config, model) || promptTokens === undefined || completionTokens === undefined) {
       this.modelUsagePriceable = false
       return
     }
@@ -2934,7 +2945,7 @@ export class Agent {
   }
 
   /** Adds the usage of a side request (compaction, memory extraction) to the session totals. */
-  private recordResponseUsage(usage: PrimaryResponseUsage | undefined, model = this.model): NormalizedPrimaryResponseUsage | undefined {
+  private recordResponseUsage(usage: PrimaryResponseUsage | undefined, model = this.model, config = this.providerConfig): NormalizedPrimaryResponseUsage | undefined {
     const normalized = normalizePrimaryResponseUsage(usage)
     if (!normalized) {
       this.tokenUsageAvailable = false
@@ -2943,11 +2954,11 @@ export class Agent {
     }
 
     this.tokenCount += normalized.totalTokens
-    this.recordUsage(normalized.promptTokens, normalized.completionTokens, normalized.cachedTokens, model)
+    this.recordUsage(normalized.promptTokens, normalized.completionTokens, normalized.cachedTokens, model, config)
     if (normalized.tokenCountAvailable) this.tokenUsageObserved = true
     else this.tokenUsageAvailable = false
 
-    const costWasMeasured = hasVerifiedDeepSeekPricing(this.providerConfig, model)
+    const costWasMeasured = hasVerifiedDeepSeekPricing(config, model)
       && normalized.promptTokens !== undefined
       && normalized.completionTokens !== undefined
     if (costWasMeasured) this.costUsageObserved = true
@@ -3593,7 +3604,7 @@ export class Agent {
   private pendingAgentNotes: PendingAgentNote[] = []
 
   /** Runs a one-turn, tool-free question against a snapshot of this conversation. */
-  async askBtw(question: string, signal?: AbortSignal): Promise<string> {
+  async askBtw(question: string, signal?: AbortSignal, source: 'user' | 'background' = 'user'): Promise<string> {
     await this.readyPromise
     const trimmedQuestion = question.trim()
     if (!trimmedQuestion) throw new Error('Usage: /btw <question>')
@@ -3605,25 +3616,24 @@ export class Agent {
         content: `<system-reminder>This is a side question from the user. Answer it directly in one response. The main agent continues independently. Do not use tools, take actions, or promise future work. Answer only from the conversation context.</system-reminder>\n\n${trimmedQuestion}`,
       },
     ]
+    const model = this.model
+    const target = { client: this.client, config: this.providerConfig }
+    const groupId = this.turnBudgetGroupId
+    const kind = source === 'user' ? 'side-question' : undefined
     const requestSignal = signal
       ? AbortSignal.any([signal, AbortSignal.timeout(60_000)])
       : AbortSignal.timeout(60_000)
-    const response = await this.withRetry(() =>
-      this.createProviderCompletion({
-        model: this.model,
-        messages,
-        max_tokens: 2048,
-        stream: false,
-        ...this.getEffortApiParams(),
-      } as any, { signal: requestSignal }),
+    const body = { model, messages, max_tokens: 2048, stream: false, ...this.getEffortApiParams() }
+    const response = await this.withRetry<ChatCompletion>(() =>
+      this.createProviderCompletion(body, { signal: requestSignal }, { groupId, kind, target }),
       requestSignal,
     )
 
-    this.recordResponseUsage((response as any).usage)
+    if (!groupId || !kind) this.recordResponseUsage(response.usage, model, target.config)
 
-    const content = (response as any).choices?.[0]?.message?.content
+    const content = response.choices?.[0]?.message?.content
     if (!content) throw new Error('No response received')
-    const answer = this.provider === 'bedrock' && !modelSupportsChatCompletions(this.model)
+    const answer = target.config.provider === 'bedrock' && !modelSupportsChatCompletions(model)
       ? stripToolCalls(content)
       : content
     if (!answer) throw new Error('No response received')
@@ -4007,14 +4017,19 @@ export class Agent {
    * withRetry, so a request that never answers is retried; a stream that goes silent after it has
    * started fails the turn with StreamIdleError instead of re-sending text the UI already showed.
    */
-  private createProviderCompletion(body: Record<string, unknown>, options?: { signal?: AbortSignal }): any {
+  private createProviderCompletion(
+    body: Record<string, unknown>,
+    options?: { signal?: AbortSignal },
+    budget: CompletionBudget = { groupId: this.turnBudgetGroupId },
+  ): any {
     assertProviderRequestBudget(body)
-    if (!this.turnBudgetGroupId) return this.dispatchProviderCompletion(body, options)
-    return this.createAggregateBudgetedCompletion(body, options, this.turnBudgetGroupId)
+    const target = budget.target ?? { client: this.client, config: this.providerConfig }
+    if (!budget.groupId) return this.dispatchProviderCompletion(body, options, target.client)
+    return this.createAggregateBudgetedCompletion(body, options, budget.groupId, budget.kind, target)
   }
 
-  private dispatchProviderCompletion(body: Record<string, unknown>, options?: { signal?: AbortSignal }): any {
-    const completion = this.client.chat.completions.create(body as any, options as any)
+  private dispatchProviderCompletion(body: Record<string, unknown>, options: { signal?: AbortSignal } | undefined, client: OpenAI): any {
+    const completion = client.chat.completions.create(body as any, options as any)
     if (body.stream === true) return completion
     return Promise.resolve(completion).then((response: any) => {
       const choice = response?.choices?.[0]
@@ -4023,16 +4038,22 @@ export class Agent {
     })
   }
 
-  private async createAggregateBudgetedCompletion(body: Record<string, unknown>, options: { signal?: AbortSignal } | undefined, groupId: string): Promise<any> {
+  private async createAggregateBudgetedCompletion(
+    body: Record<string, unknown>,
+    options: { signal?: AbortSignal } | undefined,
+    groupId: string,
+    kind: AggregateBudgetRequestKind | undefined,
+    target: CompletionTarget,
+  ): Promise<any> {
     const signal = options?.signal ?? this.abortController?.signal
     let lease: AggregateBudgetLease | undefined
     try {
-      lease = await this.orchestrator.registry.acquireAggregateBudget(groupId, signal)
+      lease = await this.orchestrator.registry.acquireAggregateBudget(groupId, signal, kind)
     } catch (error) {
       if (error instanceof TaskRuntimeError && error.code.startsWith('AGGREGATE_BUDGET_')) this.markAggregateBudgetBlocked(groupId)
       throw error
     }
-    if (!lease) return this.dispatchProviderCompletion(body, options)
+    if (!lease) return this.dispatchProviderCompletion(body, options, target.client)
 
     const model = typeof body.model === 'string' ? body.model : this.model
     const pricedAt = new Date()
@@ -4043,8 +4064,9 @@ export class Agent {
       settled = true
       let result
       try {
-        const measuredUsage = aggregateUsage(usage, this.providerConfig, model, pricedAt)
+        const measuredUsage = aggregateUsage(usage, target.config, model, pricedAt)
         this.recordAggregateTurnUsage(measuredUsage, groupId)
+        if (kind === 'side-question') this.recordResponseUsage(usage, model, target.config)
         result = lease.reportUsage(measuredUsage)
       } finally {
         lease.release()
@@ -4056,6 +4078,7 @@ export class Agent {
     }
 
     try {
+      signal?.throwIfAborted()
       const requestedOutput = body.max_completion_tokens ?? body.max_tokens ?? this.getSamplingParams().max_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS
       if (!Number.isSafeInteger(requestedOutput) || (requestedOutput as number) < 1) {
         throw new TaskRuntimeError('AGGREGATE_BUDGET_UNAVAILABLE', 'A finite completion limit is required to reserve the aggregate budget before dispatch')
@@ -4063,7 +4086,7 @@ export class Agent {
       let maxOutputTokens = requestedOutput as number
       if (lease.maxCompletionTokens !== undefined) maxOutputTokens = Math.min(maxOutputTokens, lease.maxCompletionTokens)
       if (lease.maxCostUsd !== undefined) {
-        if (!hasVerifiedDeepSeekPricing(this.providerConfig, model)) {
+        if (!hasVerifiedDeepSeekPricing(target.config, model)) {
           throw new TaskRuntimeError('AGGREGATE_BUDGET_UNAVAILABLE', 'No verified provider/model price is available; the cost-limited request was not started')
         }
         const costPerOutputToken = estimateCost(model, { promptTokens: 0, completionTokens: 1, cachedTokens: 0 }, pricedAt)
@@ -4077,7 +4100,7 @@ export class Agent {
       lease.reserveRequestBytes(assertProviderRequestBudget(request))
 
       dispatched = true
-      const completion = this.client.chat.completions.create(request as any, options as any)
+      const completion = target.client.chat.completions.create(request as any, options as any)
       if (request.stream === true) {
         const stream = await completion as unknown as AsyncIterable<any>
         const signal = options?.signal
@@ -4113,7 +4136,8 @@ export class Agent {
         })()
       }
 
-      const response = await completion
+      // A provider that delays cancellation must not hold the side question's budget permit.
+      const response = kind === 'side-question' ? await awaitWithAbort(Promise.resolve(completion), signal) : await completion
       const choice = response?.choices?.[0]
       const hasToolCalls = Array.isArray(choice?.message?.tool_calls) && choice.message.tool_calls.length > 0
       settle(response?.usage as PrimaryResponseUsage | undefined, hasToolCalls)
@@ -4159,7 +4183,10 @@ export class Agent {
       arm()
       try {
         const stream = await Promise.race([
-          this.createProviderCompletion(body, { signal: attempt.signal }) as Promise<AsyncIterable<any>>,
+          this.createProviderCompletion(body, { signal: attempt.signal }, {
+            groupId: this.turnBudgetGroupId,
+            kind: 'primary-stream',
+          }) as Promise<AsyncIterable<any>>,
           aborted,
         ])
         const iterator = stream[Symbol.asyncIterator]()
