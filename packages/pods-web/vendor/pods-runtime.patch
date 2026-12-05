@@ -716,7 +716,7 @@ index 48936f3..60f459c 100644
            ? {
                provider: selectedModel.provider,
 diff --git a/src/renderer/src/features/web-client/WebWorkspace.tsx b/src/renderer/src/features/web-client/WebWorkspace.tsx
-index f4b9168..c8aa352 100644
+index f4b9168..ec3e054 100644
 --- a/src/renderer/src/features/web-client/WebWorkspace.tsx
 +++ b/src/renderer/src/features/web-client/WebWorkspace.tsx
 @@ -1,3 +1,4 @@
@@ -757,16 +757,21 @@ index f4b9168..c8aa352 100644
    const [messageFocusRequest, setMessageFocusRequest] = createSignal<{
      agentId: string;
      messageId: string;
-@@ -2801,7 +2799,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
-     const root = untrack(() =>
-       createRoot((dispose) => ({
-         dispose,
--        threads: createWebAgentThreads({ workspace, hostId, request: () => hostRequest(hostId) }),
-+        threads: createWebAgentThreads({ workspace, hostId, request: () => workspace.runtime.podsThreadRequest ?? hostRequest(hostId) }),
-       })),
-     );
-     onCleanup(root.dispose);
-@@ -3252,13 +3250,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+@@ -1096,7 +1094,12 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+     return admin;
+   }
+   function hostRequest(serverId?: string): TeamApiRequest {
+-    return hostAdmin(serverId).request;
++    return async (method, path, decode, input, upload) => {
++      const localThreads = workspace.runtime.podsThreadRequest;
++      if (localThreads && path.startsWith("/v1/agent-tasks/") && (!serverId || untrack(server)?.id === serverId))
++        return localThreads(method, path, decode, input, upload);
++      return hostAdmin(serverId).request(method, path, decode, input, upload);
++    };
+   }
+   const eventsEnabled = () =>
+     workspace.state.capabilities.includes(EVENTS_CAPABILITY) && canAdministerServer(workspace.state.host?.role);
+@@ -3252,13 +3255,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
            >
              <PageRail
                hidden={false}
@@ -782,7 +787,7 @@ index f4b9168..c8aa352 100644
                onAgents={showAgentsPage}
                onTasks={
                  tasksSupported()
-@@ -3783,13 +3782,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+@@ -3783,13 +3787,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                              members={workspace.state.presence?.members ?? []}
                              onOpenStorage={(serverId) => void openServerSettings(serverId, null, "storage")}
                            />
