@@ -36,6 +36,7 @@ import tasks from './tasks/index.js'
 import task from './task/index.js'
 import cwd from './cwd/index.js'
 import worktree from './worktree/index.js'
+import pods from './pods/index.js'
 import mobile from './mobile/index.js'
 import logout from './logout/index.js'
 import features from './features/index.js'
@@ -88,6 +89,7 @@ const commands: Command[] = [
   cwd,
   worktree,
   mobile,
+  pods,
   logout,
   goal,
   workflow,

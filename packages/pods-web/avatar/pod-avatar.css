@@ -1,0 +1,73 @@
+.pod-avatar-decorated {
+  position: relative;
+  isolation: isolate;
+  --pod-avatar-highlight: color-mix(in srgb, var(--pod-avatar-color), white 28%);
+  --pod-avatar-shadow: color-mix(in srgb, var(--pod-avatar-color), #241329 31%);
+  --pod-avatar-inner: color-mix(in srgb, var(--pod-avatar-color), #ffc4aa 60%);
+}
+/* Leave room for the larger silhouette while scaling the complete, assembled avatar. */
+.pod-avatar-decorated[data-pod-silhouette="pixel"] > .bloub-avatar-svg {
+  scale: .84;
+}
+.pod-avatar-dark { fill: #23202c; }
+.pod-avatar-blush { fill: #f495a5; opacity: .82; }
+.pod-avatar-ink,
+.pod-avatar-frames { fill: none; stroke-linecap: round; }
+.pod-avatar-ink { stroke: #383040; stroke-width: 4.5; }
+.pod-avatar-frames { stroke: #22202b; stroke-width: 7; }
+.pod-avatar-eyewear {
+  --pod-frame: #433248;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.pod-avatar-eyewear-temples { fill: none; stroke: var(--pod-frame); stroke-width: 4.8; }
+.pod-avatar-eyewear-rims { fill: #e7f5ff; fill-opacity: .09; stroke: var(--pod-frame); stroke-width: 4.8; }
+.pod-avatar-eyewear-rims[data-tinted] { fill: #322033; fill-opacity: .76; }
+.pod-avatar-eyewear-shield { fill: #477b90; fill-opacity: .42; stroke: #2a4355; stroke-width: 4.8; }
+.pod-avatar-eyewear-sheen { fill: none; stroke: #fff5e4; stroke-width: 2.5; opacity: .7; }
+[data-pod-style="flat"] .pod-avatar-eyewear-sheen { opacity: .38; }
+.pod-avatar-gold { fill: #f7cb67; stroke: #9d642b; stroke-width: 1.15; stroke-linejoin: round; }
+.avatar-editor:has(.pod-avatar-preview) { background: var(--ui-menu-bg); }
+.pod-avatar-preview {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-height: 106px;
+  margin: 9px 12px 4px;
+  border: 1px solid var(--openbot-border);
+  border-radius: var(--openbot-radius-lg);
+  background: var(--ui-menu-bg);
+}
+.pod-avatar-preview .agent-avatar { width: 85px; height: 85px; }
+.pod-avatar-controls {
+  display: grid;
+  padding: 7px 12px 12px;
+  gap: 5px;
+  color: var(--openbot-text-secondary);
+  font-size: var(--openbot-text-sm);
+}
+.pod-avatar-controls label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 33px;
+}
+.pod-avatar-controls select {
+  min-height: 30px;
+  border: 1px solid var(--openbot-border);
+  border-radius: var(--openbot-radius-md);
+  background: var(--openbot-hover);
+  color: var(--openbot-text-primary);
+}
+.pod-avatar-controls select { width: min(50%, 145px); padding: 4px; color-scheme: light dark; }
+.pod-avatar-controls select:focus-visible { outline: 2px solid var(--openbot-text-secondary); }
+.pod-first-avatar {
+  width: min(100%, 340px);
+  border: 1px solid var(--openbot-border);
+  border-radius: var(--openbot-radius-lg);
+}
+.pod-first-avatar summary { padding: 9px 12px; cursor: pointer; }

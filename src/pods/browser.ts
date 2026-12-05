@@ -20,7 +20,7 @@ export function installBotBrowserControl(store: BotStore, run: BotRun, owner: st
     const current = store.getRun(run.id)
     if (signal.aborted || current.owner !== owner || !['running', 'waiting'].includes(current.status) || (current.leaseUntil ?? 0) <= Date.now()) throw new Error('This browser run is no longer active')
   }
-  const status = () => ({ ...browserService.status(), held, runId: run.id, dialog: browserService.currentDialog(key) })
+  const status = () => ({ ...browserService.status(), held, runId: run.id, contextKey: key, dialog: browserService.currentDialog(key) })
   const operation = async (command: string, args: Record<string, unknown> = {}): Promise<unknown> => {
     assertLive()
     if (command === 'status') return status()

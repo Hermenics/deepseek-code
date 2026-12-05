@@ -1,0 +1,154 @@
+html, body, #root { height: 100%; margin: 0; }
+.pods-sign-in { min-height: 100dvh; display: grid; place-items: center; }
+.pods-sign-in form { display: grid; width: min(350px, 90vw); gap: 18px; }
+.pods-sign-in h1 { font-size: 24px; font-weight: 600; }
+.pods-sign-in label { display: grid; gap: 7px; }
+.pods-sign-in input { border: 1px solid currentColor; border-radius: 10px; padding: 10px 14px; }
+
+/* A zero-height anchor keeps the companion over the scrolling conversation. */
+.pod-float-anchor {
+  position: relative;
+  z-index: 3;
+  flex: 0 0 0;
+  min-height: 0;
+  pointer-events: none;
+}
+.pod-float-anchor::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 104px;
+  background: linear-gradient(to bottom, var(--openbot-bg-canvas), transparent);
+}
+.pod-chat-float {
+  position: absolute;
+  top: clamp(3px, 1.6vh, 16px);
+  left: 50%;
+  translate: -50% 0;
+  display: grid;
+  justify-items: center;
+  row-gap: 14px;
+  max-width: min(220px, 65%);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--openbot-text-primary);
+  cursor: pointer;
+  pointer-events: auto;
+}
+.pod-float-body {
+  display: grid;
+  place-items: center;
+  width: 74px;
+  height: 61px;
+  transform-origin: 50% 68%;
+}
+.pod-chat-float .agent-avatar {
+  --agent-avatar-optical-offset: 0px;
+  width: 65px;
+  height: 65px;
+  align-self: center;
+  grid-area: 1 / 1;
+}
+.pod-float-caption {
+  display: grid;
+  justify-items: center;
+  max-width: 100%;
+  padding: 4px 12px;
+  border: 1px solid var(--openbot-border);
+  border-radius: 16px;
+  background: var(--openbot-bg-canvas);
+  font-size: 15px;
+  line-height: 1.3;
+  font-weight: 500;
+}
+.pod-float-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pod-float-status { color: var(--openbot-text-muted); font-size: 13px; font-weight: 400; }
+.pod-chat-float:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 16px; }
+.conversation-panel:has(> .pod-float-anchor) .conversation-scroll { padding-block-start: 126px; scroll-padding-block-start: 126px; }
+@media (prefers-reduced-motion: no-preference) {
+  .pod-chat-float[data-gesture="hop"] .pod-float-body { animation: pod-chat-hop calc(var(--pod-gesture-duration) / 2) ease-in-out 2 alternate; }
+  .pod-chat-float[data-gesture="toss"] .pod-float-crown { animation: pod-crown-toss var(--pod-gesture-duration) both; transform-box: fill-box; transform-origin: center bottom; }
+  .pod-chat-float[data-gesture="land"] .pod-float-body { animation: pod-chat-settle var(--pod-gesture-duration) ease-out; }
+}
+@keyframes pod-chat-hop {
+  0% { transform: none; }
+  12% { transform: translateY(2px) scale(1.08,.9); }
+  38% { transform: translateY(-15px) rotate(-100deg); }
+  58% { transform: translateY(-17px) rotate(-244deg); }
+  84% { transform: translateY(1px) rotate(-360deg) scale(1.08,.92); }
+  100% { transform: rotate(-360deg); }
+}
+@keyframes pod-crown-toss {
+  0%, 100% { transform: none; }
+  13% { transform: translateY(4px) rotate(5deg); }
+  36% { transform: translateY(-58px) rotate(-15deg); animation-timing-function: ease-in; }
+  48% { transform: translateY(-60px) rotate(-12deg); }
+  75% { transform: translateY(1px) rotate(4deg); }
+  87% { transform: translateY(-9px) rotate(-3deg); }
+}
+@keyframes pod-chat-settle {
+  20% { transform: translateY(3px) scale(1.06,.93); }
+  48% { transform: translateY(-3px) rotate(-4deg); }
+  74% { transform: translateY(1px) rotate(2deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pod-chat-float[data-gesture="adjust"] .pod-glasses-adjust {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pod-glasses-adjust var(--pod-gesture-duration) ease-in-out;
+  }
+}
+@keyframes pod-glasses-adjust {
+  28%, 41% { transform: translateY(12px) rotate(7deg); }
+  57% { transform: translateY(-5px) rotate(-4deg); }
+  72% { transform: translateY(3px) rotate(3deg); }
+  87% { transform: translateY(-2px); }
+}
+/* Keep a newly opened menu off the trigger until its anchor position is measured. */
+[data-popper-positioner]:has(> .agent-threads-menu) { transform: translateY(-110vh); }
+
+.pod-visor-scan { opacity: 0; stroke: #d6fffa; stroke-width: 10; }
+@media (prefers-reduced-motion: no-preference) {
+  .pod-chat-float[data-gesture="peek"] .pod-glasses-adjust {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pod-peek var(--pod-gesture-duration) ease-in-out;
+  }
+  .pod-chat-float[data-gesture="scan"] .pod-visor-scan { animation: pod-scan calc(var(--pod-gesture-duration) / 2) ease-in-out 2 alternate; }
+  .pod-chat-float[data-gesture="listen"] .pod-float-body { animation: pod-nod calc(var(--pod-gesture-duration) / 8) ease-in-out 8; }
+  .pod-chat-float[data-gesture="listen"] .pod-headset {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: pod-beat calc(var(--pod-gesture-duration) / 8) ease-out 8;
+  }
+  .pod-chat-float[data-gesture="straighten"] .pod-bow { animation: pod-straighten var(--pod-gesture-duration) ease-in-out; }
+  .pod-chat-float[data-gesture="flutter"] .pod-scarf-tail { animation: pod-flutter calc(var(--pod-gesture-duration) / 3) ease-in-out 3; }
+}
+@keyframes pod-peek {
+  27%, 40% { transform: translateY(20px) rotate(-7deg); }
+  60%, 70% { transform: translate(3px,17px) rotate(3deg); }
+  85% { transform: translateY(-3px); }
+}
+@keyframes pod-scan {
+  6% { opacity: 0; }
+  18%, 74% { opacity: .9; }
+  95%, 100% { opacity: 0; transform: translateX(140px); }
+}
+@keyframes pod-nod { 40% { transform: translateY(3px) rotate(-8deg); } }
+@keyframes pod-beat { 45% { transform: translateY(-5px) scale(1.05,.97); } }
+@keyframes pod-straighten {
+  25% { transform: rotate(-23deg); }
+  57% { transform: rotate(13deg); }
+  79% { transform: rotate(-5deg); }
+}
+@keyframes pod-flutter {
+  28% { transform: rotate(-63deg); }
+  54% { transform: rotate(17deg); }
+  75% { transform: rotate(-28deg); }
+}

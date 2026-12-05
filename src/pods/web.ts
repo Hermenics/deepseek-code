@@ -4,9 +4,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { redactSecrets } from '../orchestration/events.js'
 import { BotEventQueueFullError, BotEventRateLimitError, BotStore, isSqliteBusy } from './store.js'
-import { BOT_PANEL_HTML } from './panel.js'
-import { POD_LOGO } from './pod-logo.js'
-import { POD_FONT } from './pod-font.js'
+import { servePodPanel } from './panel.js'
 import type { PodAppearance } from './types.js'
 import type { BotBrowserControl } from './browser.js'
 import { procedureSkill } from './procedures.js'
@@ -59,15 +57,7 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
     // Host validation also prevents a malicious domain rebinding to this loopback listener.
     const host = new URL(`${origin!.protocol}//${request.headers.get('host') ?? url.host}`)
     if (host.host !== origin!.host || host.username || host.password || host.pathname !== '/' || host.search || host.hash) return json({ error: 'Unexpected panel host' }, 403)
-    if (method === 'GET' && url.pathname === '/geist.woff2') return new Response(POD_FONT, { headers: { 'content-type': 'font/woff2', 'cache-control': 'public, max-age=86400' } })
-    if (method === 'GET' && url.pathname === '/logo.png') return new Response(POD_LOGO, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } })
-    if (method === 'GET' && url.pathname === '/') {
-      const nonce = randomBytes(18).toString('base64')
-      return new Response(BOT_PANEL_HTML.replaceAll('__NONCE__', nonce), { headers: {
-        'content-type': 'text/html; charset=utf-8',
-        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`,
-      } })
-    }
+    if (method === 'GET' && (url.pathname === '/' || url.pathname.startsWith('/pods-web/'))) return servePodPanel(url.pathname)
     if (!url.pathname.startsWith('/api/')) return json({ error: 'Not found' }, 404)
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
     if (parts[1] === 'pods') parts[1] = 'bots'
@@ -114,6 +104,7 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
       if (key) sessions.delete(key)
       return json({ ok: true }, 200, { 'set-cookie': cookie('', 0) })
     }
+    if (method === 'GET' && url.pathname === '/api/workspace') return json({ projectRoot: process.cwd() })
     if (method === 'GET' && url.pathname === '/api/directories') {
       const requested = url.searchParams.get('path') ?? homedir()
       if (requested.length > 4096 || !isAbsolute(requested)) throw new Error('Folder path must be absolute and no longer than 4096 characters')
@@ -137,11 +128,11 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
       return json({ conversations: matches.slice(0, 50), hasMore: matches.length > 50 })
     }
     if (parts[1] === 'groups') {
-      if (parts.length === 2 && method === 'GET') return json({ groups: store.listGroups() })
+      if (parts.length === 2 && method === 'GET') return json({ groups: store.listGroups().map(group => url.searchParams.has('preview') ? { ...group, lastMessage: store.groupMessages(group.id, 1)[0] ?? null } : group) })
       if (parts.length === 2 && method === 'POST') {
         const input = await body(request)
-        if (Object.keys(input).some(key => !['name', 'botIds', 'shareBrowser'].includes(key)) || !Array.isArray(input.botIds) || input.botIds.some(id => typeof id !== 'string') || input.shareBrowser !== undefined && typeof input.shareBrowser !== 'boolean') throw new Error('Group creation accepts name, botIds and an optional boolean shareBrowser')
-        return json(store.createGroup({ name: string(input, 'name'), botIds: input.botIds as string[], shareBrowser: input.shareBrowser as boolean | undefined }), 201)
+        if (Object.keys(input).some(key => !['id', 'name', 'botIds', 'shareBrowser'].includes(key)) || !Array.isArray(input.botIds) || input.botIds.some(id => typeof id !== 'string') || input.shareBrowser !== undefined && typeof input.shareBrowser !== 'boolean') throw new Error('Group creation accepts name, botIds and an optional boolean shareBrowser')
+        return json(store.createGroup({ id: input.id === undefined ? undefined : string(input, 'id'), name: string(input, 'name'), botIds: input.botIds as string[], shareBrowser: input.shareBrowser as boolean | undefined }), 201)
       }
       // Allow retries after filesystem cleanup failed and the group is marked
       // deleting; getGroup intentionally hides groups in that intermediate state.
@@ -215,7 +206,7 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
       }
       if (method === 'POST') {
         const input = await body(request)
-        return json(store.createBot({ name: string(input, 'name'), projectRoot: string(input, 'projectRoot'), instructions: string(input, 'instructions'), appearance: input.appearance as PodAppearance | undefined, agentConfig: input.agentConfig === undefined ? undefined : string(input, 'agentConfig'), reviewerModel: input.reviewerModel === undefined || input.reviewerModel === null || input.reviewerModel === '' ? undefined : string(input, 'reviewerModel') }), 201)
+        return json(store.createBot({ name: string(input, 'name'), projectRoot: string(input, 'projectRoot'), instructions: string(input, 'instructions'), appearance: input.appearance as PodAppearance | undefined, openbotAvatar: input.openbotAvatar, agentConfig: input.agentConfig === undefined ? undefined : string(input, 'agentConfig'), reviewerModel: input.reviewerModel === undefined || input.reviewerModel === null || input.reviewerModel === '' ? undefined : string(input, 'reviewerModel') }), 201)
       }
     }
     if (parts[1] === 'bots' && parts[2]) {
@@ -225,6 +216,11 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
         return json(await store.deleteBot(parts[2], string(input, 'confirmation')))
       }
       const bot = store.getBot(parts[2])
+      if (method === 'POST' && parts.length === 4 && parts[3] === 'profile') {
+        const input = await body(request)
+        if (Object.keys(input).some(key => !['agentId', 'name', 'title', 'description', 'avatarHue', 'avatarSeed', 'avatarColor'].includes(key))) throw new Error('This profile change is unavailable on the Pods server')
+        return json(store.setOpenBotProfile(bot.id, input))
+      }
       if (parts[3] === 'settings' && parts.length === 4) {
         const level = (url.searchParams.get('level') ?? 'user') as SettingsLevel
         if (!['user', 'project', 'local'].includes(level)) throw new Error('Settings level must be user, project or local')
@@ -248,6 +244,8 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
           return json({ level, fields: podSettingsView(await repository.reload(), level) })
         }
       }
+      if (method === 'GET' && parts[3] === 'conversations' && parts.length === 6 && parts[5] === 'runs')
+        return json(store.conversationRunPage(bot.id, parts[4] === 'direct' ? null : parts[4]!, url.searchParams.get('before')))
       if (parts[3] === 'conversations' && parts.length === 4 && method === 'POST') {
         const input = await body(request)
         if (Object.keys(input).some(key => key !== 'title')) throw new Error('Conversation creation accepts only an optional title')
@@ -337,7 +335,7 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
       if (parts[3] === 'browser' && parts.length === 4) {
         if (!browserControl) return json({ error: 'Browser control is available through the bot supervisor' }, 409)
         if (method === 'GET') {
-          const run = store.listRuns(bot.id).find(r => ['running', 'waiting'].includes(r.status))
+          const run = store.browserRun(bot.id)
           if (!run) return json({ running: false, held: false, runId: null, contexts: [] })
           if (run.testMode) return json({ error: 'Codimium is unavailable during a safe routine test' }, 409)
           return json(await browserControl(bot.id, run.id, 'status'))
@@ -350,7 +348,14 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
           return json(await browserControl(bot.id, runId, command, args as Record<string, unknown> | undefined))
         }
       }
-      if (method === 'GET' && parts.length === 3) return json({ bot, ...store.conversation(bot.id), unreconciledRuns: store.unreconciledRuns(bot.id) })
+      if (method === 'GET' && parts.length === 3) {
+        const data = store.conversation(bot.id)
+        const decisions = data.decisions.map(item => {
+          const run = store.getRun(item.runId)
+          return { ...item, conversationId: run.conversationId, groupId: run.groupId }
+        })
+        return json({ bot, ...data, decisions, unreconciledRuns: store.unreconciledRuns(bot.id) })
+      }
       if (method === 'GET' && parts.length === 4 && parts[3] === 'history') {
         const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 10
         return json(store.searchHistory(bot.id, url.searchParams.get('query') ?? '', limit))

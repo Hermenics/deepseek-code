@@ -634,12 +634,13 @@ export async function loadModelCatalog(
 }
 
 /** Root TUI component for an interactive session: owns the conversation, agent loop, input, interaction mode, permission/plan/question prompts, subagent and workflow activity, and its overlay screens (config, model picker, workflow monitor, diff dialog). */
-export function App({ initialAgent, initialMessage, theme: initialTheme, providerConfig, onThemeChange, onLogout, onExit, language, enchant, sessionId, initialSession, headerProvider, headerAgent, initialSettings, alternateScreen = false, workspaceTrusted = false, onSwitchSession }: {
+export function App({ initialAgent, initialMessage, theme: initialTheme, providerConfig, onThemeChange, onLogout, onExit, language, enchant, sessionId, initialSession, headerProvider, headerAgent, initialSettings, alternateScreen = false, workspaceTrusted = false, onSwitchSession, openPods }: {
   initialAgent?: LoadedAgent | null
   initialMessage?: string | null
   theme: ThemeName
   providerConfig?: ProviderConfig | null
   onThemeChange?: (t: ThemeName) => void
+  openPods?: (requestSignal: AbortSignal) => Promise<string>
   onLogout?: () => void
   onExit?: () => void
   language?: string | null
@@ -659,6 +660,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
 }) {
   const { internal_eventEmitter } = useStdin()
   const mcpElicitationInputRef = useRef<McpElicitationInputHandler | null>(null)
+  const [podsRequest] = useState(() => new AbortController())
+  useEffect(() => () => podsRequest.abort(), [podsRequest])
   const transcriptRef = useRef<ScrollBoxHandle | null>(null)
   const selection = useSelection()
   useEffect(() => {
@@ -1780,7 +1783,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           setTokenCount(agent.tokenCount)
           finishAggregateBudgetGroup()
           setSubagentTick((t) => t + 1)
-          void refreshCustomCommands(agent.getWorkingDirectory())
+          void refreshCustomCommands(agent.getWorkingDirectory()).catch((error: unknown) => {
+            const reason = error instanceof Error ? error.message : String(error)
+            setMessages((messages) => [...messages, { role: 'assistant', content: `Could not refresh custom commands: ${reason}` }])
+          })
           drainQueuedMessagesRef.current()
           const pct = agent.contextLimit > 0 ? Math.round((agent.contextUsage / agent.contextLimit) * 100) : 0
           setContextPct(pct)
@@ -2305,6 +2311,16 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         case 'cost': {
           const summary = await agent.getCostReport()
           setMessages((m) => [...m, { role: 'assistant', content: summary }])
+          return
+        }
+        case 'pods': {
+          try {
+            if (!openPods) throw new Error('Use deepseek pods serve --web to open this workspace.')
+            const url = await openPods(podsRequest.signal)
+            setMessages(m => [...m, { role: 'assistant', content: 'Opened DeepSeek Pods in your browser at ' + url }])
+          } catch (error) {
+            setMessages(m => [...m, { role: 'assistant', content: error instanceof Error ? error.message : 'Could not open Pods.' }])
+          }
           return
         }
         case 'mobile': {

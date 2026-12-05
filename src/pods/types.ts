@@ -11,19 +11,52 @@ export interface BotProcedure {
 
 export interface BotRuntimeState { goal: Goal | null; todos: TodoItem[] }
 
+const POD_TONES = [
+  'blue', 'violet', 'teal', 'amber', 'rose', 'coral', 'mint', 'cream', 'lilac', 'graphite', 'orange', 'red',
+  'peach', 'lemon', 'sage', 'ocean', 'plum', 'cocoa',
+] as const
 export const POD_APPEARANCE_OPTIONS = {
-  shape: ['cloud', 'circle', 'square', 'clover', 'star', 'heart', 'diamond', 'capsule', 'pear', 'bean', 'droplet', 'triangle', 'flower'],
-  tone: ['blue', 'violet', 'teal', 'amber', 'rose', 'coral', 'mint', 'cream', 'lilac', 'graphite', 'orange', 'red'],
-  eyes: ['round', 'curious', 'happy'],
-  accessory: ['none', 'glasses', 'headphones', 'cap', 'sunglasses', 'bowtie', 'scarf', 'bucket-hat', 'antenna', 'crown'],
+  shape: [
+    'cloud', 'circle', 'square', 'clover', 'star', 'heart', 'diamond', 'capsule', 'pear', 'bean', 'droplet', 'triangle', 'flower',
+    'cat', 'rabbit', 'bear', 'frog', 'duck', 'axolotl', 'sprout', 'mushroom', 'ghost', 'rocket', 'voxel', 'mug', 'book',
+  ],
+  tone: POD_TONES,
+  eyes: ['round', 'curious', 'happy', 'sleepy', 'wink', 'sparkle', 'button', 'determined'],
+  accessory: [
+    'none', 'glasses', 'headphones', 'cap', 'sunglasses', 'bowtie', 'scarf', 'bucket-hat', 'antenna', 'crown',
+    'beanie', 'flower-pin', 'bandana', 'halo', 'monocle', 'backpack',
+  ],
+  mouth: ['smile', 'grin', 'ooh', 'smirk', 'flat', 'none'],
+  finish: ['felt', 'clay', 'ceramic', 'jelly', 'metallic'],
+  marking: ['none', 'blush', 'freckles', 'patch', 'stripes'],
+  accessoryTone: ['auto', ...POD_TONES],
 } as const
-export type PodAppearance = { [K in keyof typeof POD_APPEARANCE_OPTIONS]: typeof POD_APPEARANCE_OPTIONS[K][number] }
+
+type PodAppearanceValues = { [K in keyof typeof POD_APPEARANCE_OPTIONS]: typeof POD_APPEARANCE_OPTIONS[K][number] }
+export const POD_APPEARANCE_DEFAULTS = {
+  mouth: 'smile',
+  finish: 'felt',
+  marking: 'none',
+  accessoryTone: 'auto',
+} as const satisfies Partial<PodAppearanceValues>
+
+type PodAppearanceDefaultedField = keyof typeof POD_APPEARANCE_DEFAULTS
+export type PodAppearance = Omit<PodAppearanceValues, PodAppearanceDefaultedField> & Partial<Pick<PodAppearanceValues, PodAppearanceDefaultedField>> & {
+  bodyColor?: string
+  faceColor?: string
+}
+
 export const POD_TONE_COLORS: Record<PodAppearance['tone'], string> = {
   blue: '#70acec', violet: '#ab83dc', teal: '#73cbaa', amber: '#f0bd53', rose: '#e98ba9',
   coral: '#ed927b', mint: '#b7d9b2', cream: '#e8d9b6', lilac: '#c6b7e3', graphite: '#737a88', orange: '#eaa15b', red: '#c96565',
+  peach: '#f1ae91', lemon: '#e8d36c', sage: '#96ac89', ocean: '#577ea9', plum: '#956ba2', cocoa: '#a47760',
 }
 
+export interface OpenBotAvatar { seed: string; hue: number | null; color: string | null }
+
 export interface Bot {
+  title?: string
+  openbotAvatar?: OpenBotAvatar
   id: string
   name: string
   projectRoot: string

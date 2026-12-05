@@ -17,7 +17,7 @@ import { validateWebhookTarget } from './delivery.js'
 import type { Resolver } from '../browser/policy.js'
 import type { Bot, BotConversation, BotConversationThread, BotDecision, BotDeliveryJob, BotDeliveryRecord, BotDeliveryTarget, BotDeliveryTopic, BotGroup, BotGroupArtifact, BotGroupMessage, BotNote, BotRoutine, BotRun, BotRunMessage, BotRuntimeState, BotProcedure, ProcedureStep, DecisionKind, RunStatus, Schedule } from './types.js'
 import type { MessageOrBoundary } from '../agent/compactBoundary.js'
-import { POD_APPEARANCE_OPTIONS, type PodAppearance } from './types.js'
+import { POD_APPEARANCE_DEFAULTS, POD_APPEARANCE_OPTIONS, type PodAppearance } from './types.js'
 
 export function isSqliteBusy(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code
@@ -31,6 +31,13 @@ export class BotEventQueueFullError extends Error {
 export class BotEventRateLimitError extends Error {
   readonly code = 'bot_event_rate_limited'
   constructor(readonly retryAfterSeconds: number) { super('Webhook event rate limit reached; retry after the current window') }
+}
+
+const ROOM_ID = /^[a-zA-Z0-9_-]{1,128}$/
+function roomDirectoryName(id: string): string {
+  if (!ROOM_ID.test(id)) throw new Error('Invalid room ID')
+  // Preserve existing UUID profiles. Encode custom IDs so case and Windows device names cannot alias.
+  return /^[0-9a-f-]{36}$/.test(id) ? id : 'room-' + createHash('sha256').update(id).digest('hex')
 }
 
 const BOT_MIGRATION: Migration = {
@@ -304,14 +311,39 @@ const BOT_CONVERSATION_RECENCY_MIGRATION: Migration = {
   version: 34, name: 'bot-conversation-recency-index', up: `CREATE INDEX bot_conversation_recent ON bot_conversations(updated_at DESC,created_at DESC) WHERE deleting=0;`,
 }
 
+const OPENBOT_AVATAR_MIGRATION: Migration = {
+  version: 35, name: 'openbot-avatar', up: 'ALTER TABLE bot_instances ADD COLUMN openbot_avatar TEXT; ALTER TABLE bot_instances ADD COLUMN profile_title TEXT;',
+}
+function openbotAvatar(value: unknown): NonNullable<Bot['openbotAvatar']> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid avatar')
+  const { seed, hue = null, color = null } = value as Record<string, unknown>
+  if (typeof seed !== 'string' || !/^[a-z0-9:-]{1,128}$/.test(seed)) throw new Error('Invalid avatar seed')
+  if (hue !== null && (typeof hue !== 'number' || ![0,30,55,100,150,185,215,245,280,320].includes(hue))) throw new Error('Invalid avatar hue')
+  if (color !== null && (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color))) throw new Error('Invalid avatar color')
+  return { seed, hue, color }
+}
+
 function validatePodAppearance(value: unknown): PodAppearance {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Appearance must be an object')
-  const fields = value as Record<string, unknown>
-  if (Object.keys(fields).length !== Object.keys(POD_APPEARANCE_OPTIONS).length) throw new Error('Appearance requires shape, tone, eyes and accessory')
-  for (const [key, choices] of Object.entries(POD_APPEARANCE_OPTIONS)) {
-    if (!choices.includes(fields[key] as never)) throw new Error(`Invalid appearance ${key}`)
+  const fields: Record<string, unknown> = { ...value }
+  const appearance: Record<string, string> = {}
+  for (const [key, options] of Object.entries(POD_APPEARANCE_OPTIONS)) {
+    if (!Object.hasOwn(fields, key)) {
+      if (Object.hasOwn(POD_APPEARANCE_DEFAULTS, key)) continue
+      throw new Error('Appearance requires shape, tone, eyes and accessory')
+    }
+    const choice = fields[key]
+    const choices: readonly string[] = options
+    if (typeof choice !== 'string' || !choices.includes(choice)) throw new Error(`Invalid appearance ${key}`)
+    appearance[key] = choice
   }
-  return { shape: fields.shape, tone: fields.tone, eyes: fields.eyes, accessory: fields.accessory } as PodAppearance
+  for (const [key, color] of Object.entries(fields)) {
+    if (Object.hasOwn(POD_APPEARANCE_OPTIONS, key)) continue
+    if (key !== 'bodyColor' && key !== 'faceColor') throw new Error('Appearance contains an unknown field')
+    if (typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) throw new Error(`Invalid appearance ${key}. Use a six-digit hexadecimal color.`)
+    appearance[key] = color.toLowerCase()
+  }
+  return appearance as PodAppearance
 }
 
 const WEBHOOK_ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex')
@@ -343,11 +375,19 @@ function text(value: unknown, field: string, max = 100_000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${field} must be nonempty text of at most ${max} characters`)
   return value.trim()
 }
+function podName(input: unknown): string {
+  const name = text(input, 'name', 80)
+  if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _'-]*$/u.test(name)) throw new Error('Choose a Pod name with letters, numbers, spaces, apostrophes, underscores or hyphens.')
+  return name
+}
 function bot(row: Row): Bot {
+  let avatar: Bot['openbotAvatar']
+  try { if (typeof row.openbot_avatar === 'string') avatar = openbotAvatar(JSON.parse(row.openbot_avatar)) }
+  catch { /* An unreadable optional avatar falls back to the agent seed. */ }
   let appearance: PodAppearance | undefined
   try { if (typeof row.appearance === 'string') appearance = validatePodAppearance(JSON.parse(row.appearance)) }
   catch { /* Missing or invalid legacy appearances use the panel default. */ }
-  return { id: String(row.id), name: String(row.name), projectRoot: String(row.project_root), instructions: String(row.instructions), agentConfig: row.agent_config ? String(row.agent_config) : undefined, ...(typeof row.reviewer_model === 'string' ? { reviewerModel: row.reviewer_model } : {}), ...(appearance ? { appearance } : {}), enabled: row.enabled === 1, deleting: row.deleting === 1, retentionDays: row.retention_days === null ? null : Number(row.retention_days), createdAt: String(row.created_at), updatedAt: String(row.updated_at) }
+  return { ...(avatar ? {openbotAvatar: avatar} : {}), ...(typeof row.profile_title === 'string' ? {title:row.profile_title} : {}), id: String(row.id), name: String(row.name), projectRoot: String(row.project_root), instructions: String(row.instructions), agentConfig: row.agent_config ? String(row.agent_config) : undefined, ...(typeof row.reviewer_model === 'string' ? { reviewerModel: row.reviewer_model } : {}), ...(appearance ? { appearance } : {}), enabled: row.enabled === 1, deleting: row.deleting === 1, retentionDays: row.retention_days === null ? null : Number(row.retention_days), createdAt: String(row.created_at), updatedAt: String(row.updated_at) }
 }
 function run(row: Row): BotRun {
   return { id: String(row.id), botId: String(row.bot_id), conversationId: row.conversation_id as string | null, prompt: String(row.prompt), source: String(row.source), occurrenceId: String(row.occurrence_id), status: row.status as RunStatus, attempt: Number(row.attempt), owner: row.owner as string | null, leaseUntil: row.lease_until as number | null, output: String(row.output), error: row.error as string | null, createdAt: String(row.created_at), updatedAt: String(row.updated_at), procedureId: row.procedure_id as string | null, procedureInputs: JSON.parse(String(row.procedure_inputs)), procedureCursor: Number(row.procedure_cursor), browserStepCount: JSON.parse(String(row.browser_steps)).length, steeringCursor: Number(row.steering_cursor), acceptingMessages: row.accepting_messages === 1, testMode: row.test_mode === 1, retentionPending: row.retention_pending === 1, parentRunId: row.parent_run_id as string | null, handoffMessageId: row.handoff_message_id as string | null, groupId: row.group_id as string | null, groupMessageId: row.group_message_id as string | null }
@@ -464,7 +504,7 @@ export class BotStore {
     }
     this.store = new Store({ ...options, path })
     try {
-      this.store.migrate([...MIGRATIONS, BOT_MIGRATION, BOT_EXECUTION_MIGRATION, BOT_RUNTIME_MIGRATION, BOT_ROUTINE_MIGRATION, BOT_PROCEDURE_MIGRATION, BOT_RUN_RUNTIME_MIGRATION, BOT_HUMAN_RECORDING_MIGRATION, BOT_NOTE_SOURCE_MIGRATION, BOT_STEERING_MIGRATION, BOT_NOTE_VERSION_MIGRATION, BOT_DECISION_MEMORY_MIGRATION, BOT_EVENT_RECEIPT_MIGRATION, BOT_WEBHOOK_CREDENTIAL_MIGRATION, BOT_ROUTINE_VERSION_MIGRATION, BOT_WEBHOOK_RATE_MIGRATION, BOT_RUN_TRANSCRIPT_MIGRATION, BOT_DATA_LIFECYCLE_MIGRATION, BOT_ROUTINE_TEST_MIGRATION, BOT_RETENTION_MIGRATION, BOT_HANDOFF_ROUTING_MIGRATION, BOT_OUTBOUND_DELIVERY_MIGRATION, BOT_GROUP_COLLABORATION_MIGRATION, BOT_RUN_HISTORY_INDEX_MIGRATION, BOT_REVIEWER_MODEL_MIGRATION, BOT_APPEARANCE_MIGRATION, BOT_CONVERSATION_MIGRATION, BOT_CONVERSATION_DELETION_MIGRATION, BOT_RECENT_RUN_INDEX_MIGRATION, BOT_CONVERSATION_RECENCY_MIGRATION])
+      this.store.migrate([...MIGRATIONS, BOT_MIGRATION, BOT_EXECUTION_MIGRATION, BOT_RUNTIME_MIGRATION, BOT_ROUTINE_MIGRATION, BOT_PROCEDURE_MIGRATION, BOT_RUN_RUNTIME_MIGRATION, BOT_HUMAN_RECORDING_MIGRATION, BOT_NOTE_SOURCE_MIGRATION, BOT_STEERING_MIGRATION, BOT_NOTE_VERSION_MIGRATION, BOT_DECISION_MEMORY_MIGRATION, BOT_EVENT_RECEIPT_MIGRATION, BOT_WEBHOOK_CREDENTIAL_MIGRATION, BOT_ROUTINE_VERSION_MIGRATION, BOT_WEBHOOK_RATE_MIGRATION, BOT_RUN_TRANSCRIPT_MIGRATION, BOT_DATA_LIFECYCLE_MIGRATION, BOT_ROUTINE_TEST_MIGRATION, BOT_RETENTION_MIGRATION, BOT_HANDOFF_ROUTING_MIGRATION, BOT_OUTBOUND_DELIVERY_MIGRATION, BOT_GROUP_COLLABORATION_MIGRATION, BOT_RUN_HISTORY_INDEX_MIGRATION, BOT_REVIEWER_MODEL_MIGRATION, BOT_APPEARANCE_MIGRATION, BOT_CONVERSATION_MIGRATION, BOT_CONVERSATION_DELETION_MIGRATION, BOT_RECENT_RUN_INDEX_MIGRATION, BOT_CONVERSATION_RECENCY_MIGRATION, OPENBOT_AVATAR_MIGRATION])
       if (!options.memory) {
         for (const file of [path, `${path}-wal`, `${path}-shm`]) {
           try { chmodSync(file, 0o600) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
@@ -515,7 +555,7 @@ export class BotStore {
     if (!allowDeleting && row.deleting === 1) throw new Error(`Group '${groupId}' is being deleted; retry deletion to finish cleanup`)
     return row
   }
-  createGroup(input: { name: string; botIds: string[]; shareBrowser?: boolean }): BotGroup {
+  createGroup(input: { id?: string; name: string; botIds: string[]; shareBrowser?: boolean }): BotGroup {
     return this.transaction(() => {
       if (input.shareBrowser !== undefined && typeof input.shareBrowser !== 'boolean') throw new Error('shareBrowser must be true or false')
       if (input.shareBrowser && this.store.path === ':memory:') throw new Error('Shared browser profiles require a file-backed bot database')
@@ -524,7 +564,13 @@ export class BotStore {
       if (!Array.isArray(input.botIds)) throw new Error('Select the bots that will join this group')
       const botIds = [...new Set(input.botIds.map(id => this.getBot(id).id))]
       if (botIds.length < 2 || botIds.length > 16 || botIds.length !== input.botIds.length) throw new Error('A group needs 2 to 16 distinct bots')
-      const id = randomUUID(), time = now()
+      const id = input.id ?? randomUUID(), time = now()
+      if (!ROOM_ID.test(id)) throw new Error('Invalid room ID')
+      const existing = this.listGroups().find(group => group.id === id)
+      if (existing) {
+        if (existing.name !== name || existing.shareBrowser !== Boolean(input.shareBrowser) || existing.members.length !== botIds.length || existing.members.some(member => !botIds.includes(member.botId))) throw new Error('Room ID already exists')
+        return existing
+      }
       this.store.run('INSERT INTO bot_groups (id,name,share_browser,created_at,updated_at) VALUES (?,?,?,?,?)', id, name, input.shareBrowser ? 1 : 0, time, time)
       for (const botId of botIds) this.store.run('INSERT INTO bot_group_members (group_id,bot_id,joined_at) VALUES (?,?,?)', id, botId, time)
       const result = this.groupFromRow(this.groupRow(id))
@@ -564,8 +610,8 @@ export class BotStore {
   groupBrowserDirectory(groupId: string): string {
     const group = this.getGroup(groupId)
     if (!group.shareBrowser) throw new Error('This group does not share a browser profile')
-    if (this.store.path === ':memory:' || !/^[0-9a-f-]{36}$/i.test(group.id)) throw new Error('Invalid shared browser profile path')
-    const root = resolve(dirname(this.store.path), 'groups'), directory = resolve(root, group.id), profile = resolve(directory, 'codimium')
+    if (this.store.path === ':memory:') throw new Error('Invalid shared browser profile path')
+    const root = resolve(dirname(this.store.path), 'groups'), directory = resolve(root, roomDirectoryName(group.id)), profile = resolve(directory, 'codimium')
     if (dirname(directory) !== root || dirname(profile) !== directory) throw new Error('Invalid shared browser profile path')
     for (const path of [root, directory, profile]) {
       try {
@@ -595,7 +641,7 @@ export class BotStore {
       return value
     })
     if (this.store.path !== ':memory:') {
-      const root = resolve(dirname(this.store.path), 'groups'), directory = resolve(root, group.id)
+      const root = resolve(dirname(this.store.path), 'groups'), directory = resolve(root, roomDirectoryName(group.id))
       if (dirname(directory) !== root) throw new Error('Invalid group data path')
       for (const path of [root, directory]) {
         try { const info = lstatSync(path); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Refusing group cleanup through a redirected directory') }
@@ -964,10 +1010,9 @@ export class BotStore {
       transcript='[]',browser_steps='[]',procedure_inputs='{}',procedure_cursor=0,retention_pending=0,updated_at=? WHERE id=? AND bot_id=? AND retention_pending=1`, now(), runId, botId)
     else this.store.run('DELETE FROM bot_runs WHERE id=? AND bot_id=? AND retention_pending=1', runId, botId)
   }
-  createBot(input: { name: string; projectRoot: string; instructions: string; agentConfig?: string; reviewerModel?: string; appearance?: PodAppearance }): Bot {
+  createBot(input: { name: string; projectRoot: string; instructions: string; agentConfig?: string; reviewerModel?: string; appearance?: PodAppearance; openbotAvatar?: unknown }): Bot {
     return this.transaction(() => {
-      const name = text(input.name, 'name', 64)
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) throw new Error('Bot name must contain letters, numbers, underscores or hyphens')
+      const name = podName(input.name)
       const root = resolve(text(input.projectRoot, 'projectRoot', 4096))
       if (!lstatSync(root).isDirectory()) throw new Error('projectRoot must be a directory')
       const id = randomUUID(), time = now(), instructions = text(input.instructions, 'instructions')
@@ -975,8 +1020,24 @@ export class BotStore {
       const reviewerModel = input.reviewerModel === undefined ? null : this.validateReviewerModel(input.reviewerModel)
       const appearance = input.appearance === undefined ? null : JSON.stringify(validatePodAppearance(input.appearance))
       if (redactSecrets(instructions) !== instructions) throw new Error('Instructions cannot contain credentials')
-      this.store.run('INSERT INTO bot_instances (id,name,project_root,instructions,agent_config,reviewer_model,appearance,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', id, name, root, instructions, input.agentConfig ?? null, reviewerModel, appearance, time, time)
+      this.store.run('INSERT INTO bot_instances (id,name,project_root,instructions,agent_config,reviewer_model,appearance,openbot_avatar,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)', id, name, root, instructions, input.agentConfig ?? null, reviewerModel, appearance, input.openbotAvatar === undefined ? null : JSON.stringify(openbotAvatar(input.openbotAvatar)), time, time)
       this.events(id).emit('BotCreated', { name, projectRoot: root, reviewerModel })
+      return this.getBot(id)
+    })
+  }
+  setOpenBotProfile(id: string, input: Record<string, unknown>): Bot {
+    return this.transaction(() => {
+      const pod = this.getBot(id)
+      const name = input.name === undefined ? pod.name : podName(input.name)
+      const title = input.title === undefined ? pod.title ?? null : input.title === '' || input.title === null ? '' : text(input.title, 'title', 160)
+      const instructions = input.description === undefined ? pod.instructions : text(input.description, 'description')
+      if (redactSecrets(instructions) !== instructions) throw new Error('Instructions cannot contain credentials')
+      const avatar = openbotAvatar({
+        seed: input.avatarSeed ?? pod.openbotAvatar?.seed ?? pod.id,
+        hue: input.avatarHue === undefined ? pod.openbotAvatar?.hue : input.avatarHue,
+        color: input.avatarColor === undefined ? pod.openbotAvatar?.color : input.avatarColor,
+      })
+      this.store.run('UPDATE bot_instances SET name=?, profile_title=?, instructions=?, openbot_avatar=?, updated_at=? WHERE id=?', name, title, instructions, JSON.stringify(avatar), now(), pod.id)
       return this.getBot(id)
     })
   }
@@ -1184,6 +1245,25 @@ export class BotStore {
   }
   listRuns(botId: string, limit = 100): BotRun[] {
     return this.store.query<Row>("SELECT * FROM bot_runs WHERE bot_id = ? AND source<>'conversation-deleted' ORDER BY created_at DESC,rowid DESC LIMIT ?", this.getBot(botId).id, limit).map(run)
+  }
+  browserRun(botId: string): BotRun | null {
+    const row = this.store.query<Row>("SELECT * FROM bot_runs WHERE bot_id=? AND status IN ('running','waiting') ORDER BY rowid LIMIT 1", botId)[0]
+    return row ? run(row) : null
+  }
+  conversationRunPage(botId: string, threadId: string | null, before: string | null) {
+    const scope = "bot_id=? AND conversation_id IS ? AND group_id IS NULL AND retention_pending=0 AND source<>'conversation-deleted'"
+    const thread = threadId === null ? { updated_at: this.getBot(botId).updatedAt } : this.store.query<Row>('SELECT updated_at FROM bot_conversations WHERE bot_id=? AND id=? AND deleting=0', botId, threadId)[0]
+    if (!thread) throw new Error('Unknown conversation')
+    const cursor = before ? this.store.query<Row>(`SELECT rowid AS sequence FROM bot_runs WHERE ${scope} AND id=?`, botId, threadId, before)[0] : null
+    if (before && !cursor) throw new Error('Invalid conversation cursor')
+    const args = cursor ? [botId, threadId, Number(cursor.sequence)] : [botId, threadId]
+    const rows = this.store.query<Row>(`SELECT * FROM bot_runs WHERE ${scope} ${cursor ? 'AND rowid < ?' : ''} ORDER BY rowid DESC LIMIT 51`, ...args)
+    const runs = rows.slice(0, 50).map(run)
+    const active = this.store.query<Row>(`SELECT id FROM bot_runs WHERE ${scope} AND status IN ('running','waiting','queued')
+      ORDER BY CASE WHEN status='queued' THEN 1 ELSE 0 END,rowid LIMIT 1`, botId, threadId)[0]
+    const latest = this.store.query<Row>(`SELECT MAX(updated_at) AS updated FROM bot_runs WHERE ${scope}`, botId, threadId)[0]
+    return { runs, guidance: runs.flatMap(item => this.steeringMessages(item.id)), activeTurnId: active ? String(active.id) : null,
+      revision: Date.parse(String(latest?.updated ?? thread.updated_at)), olderCursor: rows.length > 50 ? runs.at(-1)!.id : null }
   }
   listRecentRuns(limit = 8): DashboardRun[] {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw new Error('Recent task limit must be from 1 to 20')

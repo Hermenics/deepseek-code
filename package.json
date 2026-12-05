@@ -1,6 +1,6 @@
 {
   "name": "@hermenics/deepseek-code",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "A DeepSeek-powered coding assistant that lives in your terminal",
   "keywords": [
     "ai",
@@ -10,7 +10,7 @@
     "terminal",
     "tui"
   ],
-  "license": "Apache-2.0",
+  "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "bin": {
     "deepseek": "dist/deepseek.mjs"
@@ -39,7 +39,7 @@
     "start": "NODE_ENV=development bun src/index.tsx",
     "dev": "NODE_ENV=development bun --watch src/index.tsx",
     "build": "bun run build.ts",
-    "build:pods-avatar": "bun scripts/build-pod-avatar.ts",
+    "build:pods-web": "bun scripts/build-pods-web.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test tests --parallel=1 --max-concurrency=1 --timeout=15000",
     "test:coverage": "bun test tests --parallel=1 --max-concurrency=1 --timeout=15000 --coverage --coverage-reporter=lcov --coverage-dir=coverage",
@@ -96,10 +96,8 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.2.0",
     "@types/stack-utils": "^2.0.3",
-    "@types/three": "0.184.0",
     "quickjs-emscripten": "0.32.0",
     "react-devtools-core": "^7.0.1",
-    "three": "0.184.0",
     "typescript": "^5.9.3",
     "typescript-language-server": "4.4.1"
   }
