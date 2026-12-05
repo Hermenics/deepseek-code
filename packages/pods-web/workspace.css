@@ -183,3 +183,13 @@
 @media (max-width: 720px) {
   .pods-workspace .sidebar:not(.sidebar-compact) .sidebar-filter-button { position: static; transform: none; }
 }
+
+.pod-computer-trigger { pointer-events: auto; position: absolute; inset: 8px 12px auto auto; color: var(--pods-muted); background: var(--pods-sidebar); border: 1px solid var(--pods-line); border-radius: 8px; padding: 5px 9px; font: inherit; cursor: pointer; }
+.pod-computer { margin: auto; max-height: 88dvh; width: min(690px,94vw); overflow: auto; background: var(--pods-ink); color: var(--pods-text); border: 1px solid var(--pods-line); border-radius: 16px; padding: 18px; pointer-events: auto; }
+.pod-computer[data-expanded="true"] { width: 96vw; max-height: 96dvh; }
+.pod-computer::backdrop { background: #06101ac0; }
+.pod-computer header,.pod-computer fieldset,.pod-computer form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.pod-computer header { justify-content: space-between; }
+.pod-computer fieldset { margin: 8px 0; padding: 0; border: 0; }
+.pod-computer img { display: block; width: 100%; height: auto; }
+.pod-computer button,.pod-computer input { background: var(--pods-panel); color: var(--pods-text); padding: 5px 10px; border: 1px solid var(--pods-line); border-radius: 7px; }

@@ -33,6 +33,13 @@ export class BotEventRateLimitError extends Error {
   constructor(readonly retryAfterSeconds: number) { super('Webhook event rate limit reached; retry after the current window') }
 }
 
+const ROOM_ID = /^[a-zA-Z0-9_-]{1,128}$/
+function roomDirectoryName(id: string): string {
+  if (!ROOM_ID.test(id)) throw new Error('Invalid room ID')
+  // Preserve existing UUID profiles. Encode custom IDs so case and Windows device names cannot alias.
+  return /^[0-9a-f-]{36}$/.test(id) ? id : 'room-' + createHash('sha256').update(id).digest('hex')
+}
+
 const BOT_MIGRATION: Migration = {
   version: 6, name: 'persistent-bots', up: `
     CREATE TABLE bot_instances (
@@ -558,7 +565,7 @@ export class BotStore {
       const botIds = [...new Set(input.botIds.map(id => this.getBot(id).id))]
       if (botIds.length < 2 || botIds.length > 16 || botIds.length !== input.botIds.length) throw new Error('A group needs 2 to 16 distinct bots')
       const id = input.id ?? randomUUID(), time = now()
-      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new Error('Invalid room ID')
+      if (!ROOM_ID.test(id)) throw new Error('Invalid room ID')
       const existing = this.listGroups().find(group => group.id === id)
       if (existing) {
         if (existing.name !== name || existing.shareBrowser !== Boolean(input.shareBrowser) || existing.members.length !== botIds.length || existing.members.some(member => !botIds.includes(member.botId))) throw new Error('Room ID already exists')
@@ -603,8 +610,8 @@ export class BotStore {
   groupBrowserDirectory(groupId: string): string {
     const group = this.getGroup(groupId)
     if (!group.shareBrowser) throw new Error('This group does not share a browser profile')
-    if (this.store.path === ':memory:' || !/^[0-9a-f-]{36}$/i.test(group.id)) throw new Error('Invalid shared browser profile path')
-    const root = resolve(dirname(this.store.path), 'groups'), directory = resolve(root, group.id), profile = resolve(directory, 'codimium')
+    if (this.store.path === ':memory:') throw new Error('Invalid shared browser profile path')
+    const root = resolve(dirname(this.store.path), 'groups'), directory = resolve(root, roomDirectoryName(group.id)), profile = resolve(directory, 'codimium')
     if (dirname(directory) !== root || dirname(profile) !== directory) throw new Error('Invalid shared browser profile path')
     for (const path of [root, directory, profile]) {
       try {
@@ -634,7 +641,7 @@ export class BotStore {
       return value
     })
     if (this.store.path !== ':memory:') {
-      const root = resolve(dirname(this.store.path), 'groups'), directory = resolve(root, group.id)
+      const root = resolve(dirname(this.store.path), 'groups'), directory = resolve(root, roomDirectoryName(group.id))
       if (dirname(directory) !== root) throw new Error('Invalid group data path')
       for (const path of [root, directory]) {
         try { const info = lstatSync(path); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Refusing group cleanup through a redirected directory') }
@@ -1238,6 +1245,25 @@ export class BotStore {
   }
   listRuns(botId: string, limit = 100): BotRun[] {
     return this.store.query<Row>("SELECT * FROM bot_runs WHERE bot_id = ? AND source<>'conversation-deleted' ORDER BY created_at DESC,rowid DESC LIMIT ?", this.getBot(botId).id, limit).map(run)
+  }
+  browserRun(botId: string): BotRun | null {
+    const row = this.store.query<Row>("SELECT * FROM bot_runs WHERE bot_id=? AND status IN ('running','waiting') ORDER BY rowid LIMIT 1", botId)[0]
+    return row ? run(row) : null
+  }
+  conversationRunPage(botId: string, threadId: string | null, before: string | null) {
+    const scope = "bot_id=? AND conversation_id IS ? AND group_id IS NULL AND retention_pending=0 AND source<>'conversation-deleted'"
+    const thread = threadId === null ? { updated_at: this.getBot(botId).updatedAt } : this.store.query<Row>('SELECT updated_at FROM bot_conversations WHERE bot_id=? AND id=? AND deleting=0', botId, threadId)[0]
+    if (!thread) throw new Error('Unknown conversation')
+    const cursor = before ? this.store.query<Row>(`SELECT rowid AS sequence FROM bot_runs WHERE ${scope} AND id=?`, botId, threadId, before)[0] : null
+    if (before && !cursor) throw new Error('Invalid conversation cursor')
+    const args = cursor ? [botId, threadId, Number(cursor.sequence)] : [botId, threadId]
+    const rows = this.store.query<Row>(`SELECT * FROM bot_runs WHERE ${scope} ${cursor ? 'AND rowid < ?' : ''} ORDER BY rowid DESC LIMIT 51`, ...args)
+    const runs = rows.slice(0, 50).map(run)
+    const active = this.store.query<Row>(`SELECT id FROM bot_runs WHERE ${scope} AND status IN ('running','waiting','queued')
+      ORDER BY CASE WHEN status='queued' THEN 1 ELSE 0 END,rowid LIMIT 1`, botId, threadId)[0]
+    const latest = this.store.query<Row>(`SELECT MAX(updated_at) AS updated FROM bot_runs WHERE ${scope}`, botId, threadId)[0]
+    return { runs, guidance: runs.flatMap(item => this.steeringMessages(item.id)), activeTurnId: active ? String(active.id) : null,
+      revision: Date.parse(String(latest?.updated ?? thread.updated_at)), olderCursor: rows.length > 50 ? runs.at(-1)!.id : null }
   }
   listRecentRuns(limit = 8): DashboardRun[] {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw new Error('Recent task limit must be from 1 to 20')

@@ -1,8 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { BotStore } from './store.js'
-import { startBotWebServer } from './web.js'
 import { serveBots } from './service.js'
 
 const exec = promisify(execFile)
@@ -17,20 +15,25 @@ export async function openPodBrowser(url: string, token: string): Promise<void> 
 export function createPodWorkspace(signal: AbortSignal) {
   let ready: Promise<string> | undefined
   const token = process.env.DEEPSEEK_BOTS_TOKEN || randomBytes(32).toString('hex')
-  return async () => {
-    ready ??= (async () => {
-      const store = await BotStore.open({}, signal)
-      let panel
-      try { signal.throwIfAborted(); panel = startBotWebServer(store, { hostname: '127.0.0.1', port: 0, token }) }
-      catch (error) { store.close(); throw error }
-      signal.addEventListener('abort', () => { panel.server.stop(true); store.close() }, { once: true })
-      // The service lease elects a single worker supervisor, including when one is already running.
-      void serveBots({ signal }).catch(error => {
-        if (!signal.aborted) console.error('Pods supervisor:', error instanceof Error ? error.message : error)
-      })
-      return panel.url
-    })().catch(error => { ready = undefined; throw error })
+  return async (requestSignal?: AbortSignal) => {
+    requestSignal?.throwIfAborted()
+    signal.throwIfAborted()
+    ready ??= new Promise<string>((resolve, reject) => {
+      const startup = new AbortController()
+      const timeout = setTimeout(() => startup.abort(new Error('The Pods supervisor is busy. Open its existing web panel or stop it and try /pods again.')), 10_000)
+      const lifetime = AbortSignal.any([signal, startup.signal])
+      void serveBots({
+        signal: lifetime,
+        web: { hostname: '127.0.0.1', port: 0, token },
+        onWebListening(url) { clearTimeout(timeout); resolve(url) },
+      }).then(() => reject(lifetime.reason ?? new Error('The Pods supervisor stopped.')), error => {
+        if (!lifetime.aborted) console.error('Pods supervisor:', error instanceof Error ? error.message : error)
+        reject(error)
+      }).finally(() => { clearTimeout(timeout); ready = undefined })
+    })
     const url = await ready
+    requestSignal?.throwIfAborted()
+    signal.throwIfAborted()
     await openPodBrowser(url, token)
     return url
   }

@@ -5,6 +5,7 @@ import type { AgentProfile } from "../../data";
 import { useAmbientMotion } from "../../ambient-motion";
 import { documentFocused } from "../../document-focus";
 import { documentStillFaces } from "../../document-rendering";
+import { PodComputer } from "../../../../../pods-web/PodComputer";
 import { AgentAvatar } from "./AgentAvatar";
 
 const startled: BotExpression = { ...EXPRESSION_BY_ID.get("effraye")!, gaze: { yaw: 0, pitch: 34, roll: -4 } };
@@ -87,5 +88,6 @@ export function PodChatAvatar(props: {
         <Show when={props.status}><span class="pod-float-status">{props.status}</span></Show>
       </span>
     </button>
+    <PodComputer agent={props.agent} />
   </div>;
 }

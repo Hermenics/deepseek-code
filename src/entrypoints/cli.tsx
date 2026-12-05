@@ -277,6 +277,16 @@ if (!ARGV.update) {
   }
 }
 
+const podsLifetime = new AbortController()
+let openWorkspace: ((requestSignal: AbortSignal) => Promise<string>) | undefined
+async function openPods(requestSignal: AbortSignal) {
+  const { createPodWorkspace } = await import('../pods/launch.js')
+  requestSignal.throwIfAborted()
+  podsLifetime.signal.throwIfAborted()
+  openWorkspace ??= createPodWorkspace(podsLifetime.signal)
+  return openWorkspace(requestSignal)
+}
+
 /** Top-level TUI component: loads config and settings, resolves resume/agent options, then shows the resume picker, API key setup or the main `App`. */
 function Root() {
   const [ready, setReady] = useState(false)
@@ -423,6 +433,7 @@ function Root() {
       initialSettings={initialSettings}
       alternateScreen={alternateScreen}
       workspaceTrusted={workspaceTrusted}
+      openPods={openPods}
       onExit={() => cleanExit(0)}
     />
   )
@@ -444,6 +455,7 @@ function cleanExit(code = 0): void {
   if (exiting) return
   exiting = true
   try {
+    podsLifetime.abort()
     root.unmount()
     // Sync write is intentional: process.exit must not interrupt the banner.
     // Ink already restored the alternate screen during unmount; sending a
@@ -471,6 +483,7 @@ function crashExit(error: unknown): void {
   const detail = describeError(error)
   if (!exiting) {
     exiting = true
+    podsLifetime.abort()
     try { root.unmount() } catch { /* terminal may be gone */ }
     try { writeSync(2, `\nDeepSeek Code crashed: ${detail}\n`) } catch { /* terminal may be gone */ }
   }

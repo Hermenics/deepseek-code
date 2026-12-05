@@ -83,7 +83,7 @@ describe('persistent bot collaboration groups', () => {
 
   it('rejects deletion with active work and safely retries an interrupted cleanup', async () => {
     const { store, directory } = database(), alpha = create(store, 'alpha'), beta = create(store, 'beta')
-    const group = store.createGroup({ name: 'Ops room', botIds: [alpha.id, beta.id], shareBrowser: true })
+    const group = store.createGroup({ id: 'room-1', name: 'Ops room', botIds: [alpha.id, beta.id], shareBrowser: true })
     const profile = store.groupBrowserDirectory(group.id)
     store.sendGroupMessage(group.id, 'Check operations.', 'ops-task')
     await expect(store.deleteGroup(group.id, group.name)).rejects.toThrow('Finish or cancel')

@@ -62,7 +62,8 @@ export default function Pods() {
           <h2><span className="anchor">#</span>Give a Pod its first task</h2>
           <p>
             Run <code className="inline">deepseek pods serve --web</code> to open a Pod conversation. If this is a
-            new workspace, create a Pod, choose its project, describe what it should handle, and send a task.
+            new workspace, describe what the Pod should handle and send a task. Browser-created Pods use the directory
+            where the service started. To choose another directory, use the CLI with <code className="inline">--project</code>.
             The same workflow is available in the terminal.
           </p>
           <CodeBlock lang="bash">{`# Create a named agent for this project
@@ -118,8 +119,7 @@ deepseek pods list`}</CodeBlock>
         <section id="routines">
           <h2><span className="anchor">#</span>Schedule routines</h2>
           <p>
-            Start with a one-time task and review the result. Use <b>Make a routine</b> on the completed task
-            to open a draft with the original prompt. You can save a successful browser procedure as a skill
+            Start with a one-time task and review the result. Use the CLI command below to schedule the prompt you tested. You can save a successful browser procedure as a skill
             and attach it to a routine. The routine's schedule sets when it runs. This example runs on weekdays
             at 9:00 in São Paulo time.
           </p>
@@ -141,8 +141,7 @@ deepseek pods test-routine release-watch ROUTINE_ID`}</CodeBlock>
         <section id="panel">
           <h2><span className="anchor">#</span>Web panel and event delivery</h2>
           <p>
-            The browser workspace is where you message Pods, coordinate in groups, follow their work, review approvals,
-            and manage routines. This command opens your default browser already signed in.
+            The browser workspace is where you message Pods, coordinate in groups, follow their work, and review approvals. This command opens your default browser already signed in.
           </p>
           <CodeBlock lang="bash">{`deepseek pods serve --web`}</CodeBlock>
           <p>

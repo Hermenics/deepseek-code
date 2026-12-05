@@ -291,7 +291,7 @@ File a [GitHub issue](https://github.com/Hermenics/deepseek-code/issues) with st
 
 ## License
 
-[Apache 2.0](./LICENSE)
+DeepSeek Code is licensed under [Apache 2.0](./LICENSE). The bundled Pods workspace includes OpenBot code distributed under [PolyForm Noncommercial 1.0.0](./packages/pods-web/vendor/LICENSE-OpenBot). Its [third-party notices](./packages/pods-web/vendor/NOTICE-OpenBot) travel with the package. Commercial use of that component requires separate permission from its rights holder.
 
 ---
 

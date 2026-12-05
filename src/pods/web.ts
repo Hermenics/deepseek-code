@@ -244,6 +244,8 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
           return json({ level, fields: podSettingsView(await repository.reload(), level) })
         }
       }
+      if (method === 'GET' && parts[3] === 'conversations' && parts.length === 6 && parts[5] === 'runs')
+        return json(store.conversationRunPage(bot.id, parts[4] === 'direct' ? null : parts[4]!, url.searchParams.get('before')))
       if (parts[3] === 'conversations' && parts.length === 4 && method === 'POST') {
         const input = await body(request)
         if (Object.keys(input).some(key => key !== 'title')) throw new Error('Conversation creation accepts only an optional title')
@@ -333,7 +335,7 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
       if (parts[3] === 'browser' && parts.length === 4) {
         if (!browserControl) return json({ error: 'Browser control is available through the bot supervisor' }, 409)
         if (method === 'GET') {
-          const run = store.listRuns(bot.id).find(r => ['running', 'waiting'].includes(r.status))
+          const run = store.browserRun(bot.id)
           if (!run) return json({ running: false, held: false, runId: null, contexts: [] })
           if (run.testMode) return json({ error: 'Codimium is unavailable during a safe routine test' }, 409)
           return json(await browserControl(bot.id, run.id, 'status'))
@@ -346,7 +348,14 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
           return json(await browserControl(bot.id, runId, command, args as Record<string, unknown> | undefined))
         }
       }
-      if (method === 'GET' && parts.length === 3) return json({ bot, ...store.conversation(bot.id), unreconciledRuns: store.unreconciledRuns(bot.id) })
+      if (method === 'GET' && parts.length === 3) {
+        const data = store.conversation(bot.id)
+        const decisions = data.decisions.map(item => {
+          const run = store.getRun(item.runId)
+          return { ...item, conversationId: run.conversationId, groupId: run.groupId }
+        })
+        return json({ bot, ...data, decisions, unreconciledRuns: store.unreconciledRuns(bot.id) })
+      }
       if (method === 'GET' && parts.length === 4 && parts[3] === 'history') {
         const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : 10
         return json(store.searchHistory(bot.id, url.searchParams.get('query') ?? '', limit))

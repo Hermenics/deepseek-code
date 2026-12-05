@@ -493,16 +493,19 @@ index 0ead1ed..62d70db 100644
    );
  }
 diff --git a/packages/ui/src/features/conversation/threads/ThreadHeader.tsx b/packages/ui/src/features/conversation/threads/ThreadHeader.tsx
-index 22660d5..9cda644 100644
+index 22660d5..d1551b7 100644
 --- a/packages/ui/src/features/conversation/threads/ThreadHeader.tsx
 +++ b/packages/ui/src/features/conversation/threads/ThreadHeader.tsx
-@@ -129,7 +129,8 @@ function ThreadRow(props: ThreadHeaderProps) {
+@@ -129,7 +129,11 @@ function ThreadRow(props: ThreadHeaderProps) {
    );
  }
  
 -export function ThreadHeader(props: ThreadHeaderProps) {
 +export function ThreadHeader(props: ThreadHeaderProps & { menuOnly?: boolean }) {
-+  if (props.menuOnly) return <ThreadMenu {...props} mode="minimal" />;
++  return <Show when={!props.menuOnly} fallback={<ThreadMenu {...props} mode="minimal" />}><FullThreadHeader {...props} /></Show>;
++}
++
++function FullThreadHeader(props: ThreadHeaderProps) {
    const single = () => props.tabs.length === 0 && props.threads.length === 0 && props.archived.length === 0;
    return (
      <Show when={!single()} fallback={<NewThreadButton disabled={!props.canStartNew} onNew={props.onNew} />}>
@@ -716,7 +719,7 @@ index 48936f3..60f459c 100644
            ? {
                provider: selectedModel.provider,
 diff --git a/src/renderer/src/features/web-client/WebWorkspace.tsx b/src/renderer/src/features/web-client/WebWorkspace.tsx
-index f4b9168..ec3e054 100644
+index f4b9168..cec014b 100644
 --- a/src/renderer/src/features/web-client/WebWorkspace.tsx
 +++ b/src/renderer/src/features/web-client/WebWorkspace.tsx
 @@ -1,3 +1,4 @@
@@ -771,7 +774,18 @@ index f4b9168..ec3e054 100644
    }
    const eventsEnabled = () =>
      workspace.state.capabilities.includes(EVENTS_CAPABILITY) && canAdministerServer(workspace.state.host?.role);
-@@ -3252,13 +3255,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+@@ -2910,6 +2913,10 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+     });
+   });
+   const openThreadId = () => threads()?.open?.threadId;
++  createEffect(
++    () => !pageCovered() && !channelOpen() && openThreadId() ? { agent: workspace.state.selectedId, task: openThreadId() } : null,
++    (target) => target?.agent && target.task ? workspace.runtime.watchPodThread?.(target.agent, target.task) : undefined,
++  );
+   const browserTakeover = createMemo(() => {
+     const agent = workspace.selected();
+     if (!agent) return undefined;
+@@ -3252,13 +3259,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
            >
              <PageRail
                hidden={false}
@@ -787,7 +801,7 @@ index f4b9168..ec3e054 100644
                onAgents={showAgentsPage}
                onTasks={
                  tasksSupported()
-@@ -3783,13 +3787,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+@@ -3783,13 +3791,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                              members={workspace.state.presence?.members ?? []}
                              onOpenStorage={(serverId) => void openServerSettings(serverId, null, "storage")}
                            />
@@ -801,6 +815,15 @@ index f4b9168..ec3e054 100644
                          </>
                        }
                        emptyAction={
+@@ -4133,6 +4134,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+                       hostName={target().name}
+                       onBack={closeHostPage}
+                       source={tasksSource}
++                      watchThread={workspace.runtime.watchPodThread}
++                      archiveAvailable={!workspace.runtime.podsThreadRequest}
+                       failureText={remoteAgentError}
+                       responseStyle={responseStyle()}
+                       mediaSource={runtime.attachmentMedia}
 diff --git a/src/renderer/src/features/web-client/web-client-context.tsx b/src/renderer/src/features/web-client/web-client-context.tsx
 index f441069..07ca728 100644
 --- a/src/renderer/src/features/web-client/web-client-context.tsx
@@ -815,14 +838,15 @@ index f441069..07ca728 100644
        return withAgentVoiceChange(
          { ...shown, ...(color ? { avatarColor: color } : {}), ...(chatColor ? { chatColor } : {}) },
 diff --git a/src/renderer/src/features/web-client/web-runtime.ts b/src/renderer/src/features/web-client/web-runtime.ts
-index ce218d0..7d072b9 100644
+index ce218d0..5d52da4 100644
 --- a/src/renderer/src/features/web-client/web-runtime.ts
 +++ b/src/renderer/src/features/web-client/web-runtime.ts
-@@ -392,6 +392,7 @@ interface WebOwnerTransfers {
+@@ -392,6 +392,8 @@ interface WebOwnerTransfers {
  }
  
  export interface WebWorkspaceRuntime {
 +  podsThreadRequest?: TeamApiRequest;
++  watchPodThread?: (agentId: string, taskId: string) => () => void;
    admin?: WebAdminRuntime;
    hosts?: WebHostConnections;
    browser: BrowserViewRuntime;
@@ -940,3 +964,67 @@ index 581c861..51d32c4 100644
    "sidebar.section.layoutUnsupported": "This server does not support sidebar layout changes.",
    "sidebar.section.actions": "Folder actions",
    "sidebar.section.moveUp": "Move up",
+diff --git a/packages/ui/src/features/tasks/TaskPanel.tsx b/packages/ui/src/features/tasks/TaskPanel.tsx
+index dfcbb9e..ed72aab 100644
+--- a/packages/ui/src/features/tasks/TaskPanel.tsx
++++ b/packages/ui/src/features/tasks/TaskPanel.tsx
+@@ -11,6 +11,7 @@ interface TaskPanelProps {
+   task: AgentTask | null;
+   title: string;
+   wait?: AgentTaskWait;
++  archiveAvailable?: boolean | undefined;
+   onArchive: () => void;
+   onRestore: () => void;
+   onOpenInChat?: (() => void) | undefined;
+@@ -29,7 +30,7 @@ export function TaskPanel(props: TaskPanelProps) {
+         <Show when={props.task}>
+           {(task) => (
+             <>
+-              <Show
++              <Show when={props.archiveAvailable !== false}><Show
+                 when={task().state === "closed"}
+                 fallback={
+                   <Button
+@@ -56,6 +57,7 @@ export function TaskPanel(props: TaskPanelProps) {
+                   <ArchiveRestore class="browser-toolbar-icon" aria-hidden="true" />
+                 </Button>
+               </Show>
++              </Show>
+               <Show when={props.onOpenInChat}>
+                 {(open) => (
+                   <Button
+diff --git a/src/renderer/src/features/tasks/TasksView.tsx b/src/renderer/src/features/tasks/TasksView.tsx
+index 8186772..c7b1e81 100644
+--- a/src/renderer/src/features/tasks/TasksView.tsx
++++ b/src/renderer/src/features/tasks/TasksView.tsx
+@@ -94,6 +94,8 @@ interface TasksViewProps {
+   failureText?: ((error: string) => string) | undefined;
+   onBack?: (() => void) | undefined;
+   source: TasksSource;
++  watchThread?: ((agentId: string, taskId: string) => () => void) | undefined;
++  archiveAvailable?: boolean;
+   agents: AgentProfile[];
+   voice?: ((controls: TasksVoiceControls) => TasksVoiceAdapter) | undefined;
+   onOpenLink: (url: string) => void;
+@@ -686,9 +688,11 @@ export function TasksView(props: TasksViewProps) {
+     },
+     (taskId) => {
+       if (!taskId) return;
+-      untrack(() => {
++      return untrack(() => {
+         const task = taskOf(taskId);
+-        if (task) readTask(task);
++        if (!task) return;
++        readTask(task);
++        return props.watchThread?.(task.agentId, taskId);
+       });
+     },
+   );
+@@ -783,6 +787,7 @@ export function TasksView(props: TasksViewProps) {
+             task={hosted()}
+             title={task()?.title ?? ""}
+             wait={wait()}
++            archiveAvailable={props.archiveAvailable}
+             onArchive={() => {
+               const target = input();
+               if (target)

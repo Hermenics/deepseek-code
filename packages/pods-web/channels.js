@@ -49,9 +49,10 @@ export function podChannels(api, changed) {
         case 'read': break
         case 'save': {
           const botIds = input.draft.members.map(member=>member.agentId)
+          if (input.draft.title || input.draft.instructions) throw new Error('Room titles and instructions are unavailable on this host.')
           if (!input.update) return channel(await api('/api/groups', {id:input.channelId,name:input.draft.name,botIds}))
           const {group} = await api(path)
-          if (input.draft.name !== group.name || input.draft.instructions || input.draft.title)
+          if (input.draft.name !== group.name)
             throw new Error('Only room membership can be edited on this host.')
           return channel((await api(path+'/members',{botIds})).group)
         }

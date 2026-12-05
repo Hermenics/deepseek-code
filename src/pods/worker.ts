@@ -376,6 +376,7 @@ export async function runBotWorker(path: string, botId: string): Promise<void> {
   const controller = new AbortController()
   const stop = () => controller.abort()
   process.on('SIGTERM', stop); process.on('SIGINT', stop)
+  if (process.connected) process.once('disconnect', stop)
   let lease: Awaited<ReturnType<typeof acquireFileLease>> | undefined, store: BotStore | undefined
   const owner = `${process.pid}:${randomUUID()}`
   try {
@@ -408,6 +409,7 @@ export async function runBotWorker(path: string, botId: string): Promise<void> {
       try { await lease?.release() }
       finally {
         process.off('SIGTERM', stop); process.off('SIGINT', stop)
+        process.off('disconnect', stop)
         if (process.connected) process.disconnect?.()
       }
     }

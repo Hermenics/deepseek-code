@@ -44,11 +44,12 @@ export function podsRuntime(_accountId, events) {
     const data = await api(agentPath(agentId))
     const threadId = taskId ?? threads.get(agentId) ?? data.conversations.find(t => !t.deleting)?.id ?? null
     if (!taskId) threads.set(agentId, threadId)
-    const runs = data.runs.filter(run => run.conversationId === threadId && !run.groupId)
+    const pagePath = agentPath(agentId) + '/conversations/' + encodeURIComponent(threadId ?? 'direct') + '/runs'
+    const page = await api(pagePath + (before ? '?before=' + encodeURIComponent(before) : ''))
     for (const item of data.decisions) {
-      const job = runs.find(run => run.id === item.runId)
-      if (!job || item.status !== 'pending' || decisions.has(item.id)) continue
-      const meta = {requestId:item.id, agentId, threadId, turnId:job.id}
+      if (item.status !== 'pending' || decisions.has(item.id)) continue
+      if (item.groupId ? taskId : item.conversationId !== threadId) continue
+      const meta = {requestId:item.id, agentId, threadId, turnId:item.runId}
       if (item.kind === 'permission') {
         const approval = {...meta, kind:'command', command:JSON.stringify(item.request, null, 2),
           cwd:data.bot.projectRoot, reason:item.request.riskDescription || item.request.message || null, grantRoot:null, permissions:null}
@@ -66,18 +67,32 @@ export function podsRuntime(_accountId, events) {
       decisions.delete(id)
       events.event(host.hostId,{type:'agent-input-resolved',agentId,requestId:id,kind:previous.kind==='question'?'prompt':'approval'})
     }
+    const watch = taskId && watchedTask?.agentId === agentId && watchedTask.taskId === taskId ? watchedTask : null
+    const signature = watch && JSON.stringify([page.revision, page.activeTurnId, page.olderCursor, page.guidance.at(-1)?.id, page.runs.length])
+    if (watch?.snapshot && watch.signature === signature) return watch.snapshot
+    // The standalone Threads view consumes full snapshots. Main chat requests its older pages on scroll.
+    if (taskId) {
+      while (page.olderCursor) {
+        const older = await api(pagePath + '?before=' + encodeURIComponent(page.olderCursor))
+        page.runs.push(...older.runs)
+        page.guidance.push(...older.guidance)
+        page.olderCursor = older.olderCursor
+      }
+    }
     const messages = []
-    for (const run of runs) {
+    for (const run of page.runs) {
       messages.push({id: run.id + '-prompt', turnId:run.id, author:'user', text:run.prompt, createdAt:run.createdAt, status:'completed'})
-      for (const item of data.guidance.filter(item => item.runId === run.id))
+      for (const item of page.guidance.filter(item => item.runId === run.id))
         messages.push({id:item.id, turnId:run.id, author:'user', text:item.content, createdAt:item.createdAt, status:'completed'})
       if (run.output || run.error) messages.push({id:run.id + '-reply', turnId:run.id, author:'assistant',
         text: [run.output, run.error].filter(Boolean).join('\n'), createdAt:run.updatedAt,
         status:run.status === 'failed' ? 'failed' : busy(run) ? 'streaming' : 'completed'})
     }
     messages.sort((a,b) => a.createdAt.localeCompare(b.createdAt))
-    return {agentId, threadId, revision: Date.parse(messages.at(-1)?.createdAt || data.bot.updatedAt), activeTurnId:runs.find(busy)?.id || null,
-      messages, references:{}, pageInfo:{hasOlder:false,olderCursor:null}, readState:reads.get(agentId) || emptyRead}
+    const snapshot = {agentId, threadId, revision: page.revision, activeTurnId:page.activeTurnId,
+      messages, references:{}, pageInfo:{hasOlder:!!page.olderCursor,olderCursor:page.olderCursor}, readState:reads.get(agentId) || emptyRead}
+    if (watch) { watch.signature = signature; watch.snapshot = snapshot }
+    return snapshot
   }
   async function poll() {
     if (checking || document.hidden) return
@@ -85,20 +100,21 @@ export function podsRuntime(_accountId, events) {
     const id = selected
     try {
       await channels.refresh()
-      if (!id || selected !== id) return
-      const page = await conversation(id)
-      const main = JSON.stringify([id, page.threadId, page.revision, page.activeTurnId, page.messages.length])
-      if (selected === id && main !== lastMain) {
-        lastMain = main
-        events.event(host.hostId, {type:'conversation-page', page})
+      if (id && selected === id) {
+        const page = await conversation(id)
+        const main = JSON.stringify([id, page.threadId, page.revision, page.activeTurnId, page.messages.length])
+        if (selected === id && main !== lastMain) {
+          lastMain = main
+          events.event(host.hostId, {type:'conversation-page', page})
+        }
       }
-      const taskId = watchedTask
-      if (!taskId || selected !== id) return
-      const snapshot = await conversation(id, undefined, taskId)
-      const version = JSON.stringify([taskId, snapshot.revision, snapshot.activeTurnId, snapshot.messages.length])
-      if (selected === id && watchedTask === taskId && version !== lastTask) {
+      const watch = watchedTask
+      if (!watch) return
+      const snapshot = await conversation(watch.agentId, undefined, watch.taskId)
+      const version = JSON.stringify([snapshot.revision, snapshot.activeTurnId, snapshot.messages.length])
+      if (watchedTask === watch && version !== lastTask) {
         lastTask = version
-        events.event(host.hostId, {type:'agent-task-conversation', taskId, snapshot})
+        events.event(host.hostId, {type:'agent-task-conversation', taskId:watch.taskId, snapshot})
       }
     } catch (error) { if (error.status !== 401) console.warn('Could not refresh the Pod conversation', error.message) }
     finally { checking = false }
@@ -117,37 +133,43 @@ export function podsRuntime(_accountId, events) {
     decisions.delete(requestId)
   }
   const unsupported = async () => { throw new Error('This action is unavailable on the local Pods server.') }
-  const stop = () => { clearInterval(timer); selected = null }
+  const stop = () => { clearInterval(timer); selected = null; watchedTask = null }
   return {
     channels,
+    watchPodThread(agentId, taskId) {
+      const watch = {agentId, taskId}
+      watchedTask = watch
+      lastTask = null
+      return () => { if (watchedTask === watch) watchedTask = null }
+    },
     async podsThreadRequest(_method, path, decode, input) {
       const base = agentPath(input.agentId)
       const data = await api(base)
-      const asTask = thread => {
-        const latest = data.runs.find(run => run.conversationId === thread.id)
-        const active = latest && busy(latest)
+      const asTask = (thread, runs) => {
+        const candidates = runs.filter(run => run.conversationId === thread.id && !run.groupId)
+        const active = candidates.find(run => ['running','waiting'].includes(run.status)) || candidates.find(run => run.status === 'queued')
         return {id:thread.id, agentId:input.agentId,threadId:thread.id,origin:'user',title:thread.title,
-          state:active ? 'running' : 'idle',outcome:null,hold:null,activeTurnId:active ? latest.id : null,
+          state:active ? 'running' : 'idle',outcome:null,hold:null,activeTurnId:active?.id ?? null,
           progress:null,error:null,queuedMessages:[],createdAt:thread.createdAt,updatedAt:thread.updatedAt,closedAt:null}
       }
       switch (path) {
-        case '/v1/agent-tasks/list': return decode({agentId:input.agentId, tasks:data.conversations.filter(t=>t.id!==threads.get(input.agentId) && !t.deleting).map(asTask),limit:16})
+        case '/v1/agent-tasks/list': return decode({agentId:input.agentId, tasks:data.conversations.filter(t=>t.id!==threads.get(input.agentId) && !t.deleting).map(t=>asTask(t,data.runs)),limit:16})
         case '/v1/agent-tasks/read': {
-          if (selected === input.agentId) watchedTask = input.taskId
           return decode(await conversation(input.agentId, undefined, input.taskId))
         }
         case '/v1/agent-tasks/start': {
           const run = await api(base+'/messages',{message:input.text,occurrenceId:input.clientMessageId || crypto.randomUUID()})
-          const thread = (await api(base)).conversations.find(t=>t.id===run.conversationId)
-          return decode(asTask(thread))
+          const refreshed = await api(base)
+          const thread = refreshed.conversations.find(t=>t.id===run.conversationId)
+          return decode(asTask(thread, refreshed.runs))
         }
         case '/v1/agent-tasks/send': {
           const run = await api(base+'/messages',{message:input.text,occurrenceId:input.clientMessageId || crypto.randomUUID(),conversationId:input.taskId})
           return decode({messageId:run.id+'-prompt',deliveries:[{id:run.id,recipientAgentId:input.agentId,status:run.status,position:null}]})
         }
         case '/v1/agent-tasks/stop': {
-          const job = data.runs.find(r=>r.conversationId===input.taskId && busy(r))
-          if (job) await api('/api/runs/'+encodeURIComponent(job.id)+'/cancel',{})
+          const page = await api(base+'/conversations/'+encodeURIComponent(input.taskId)+'/runs')
+          if (page.activeTurnId) await api('/api/runs/'+encodeURIComponent(page.activeTurnId)+'/cancel',{})
           return decode(undefined)
         }
         default: return unsupported()
@@ -165,7 +187,7 @@ export function podsRuntime(_accountId, events) {
     status: async () => ({phase:'ready',cliVersion:null,auth:{kind:'unknown'},capabilities:{chat:'ready',browser:'unavailable',computerUse:'unavailable'},message:null,fullAccess:true}),
     models: async () => profile ? [{id:profile.model || profile.id, provider:'deepseek',name:profile.model || profile.name, description:profile.name, defaultReasoningEffort:'medium', supportedReasoningEfforts:['medium']}] : [],
     focusSync: id => {
-      if (selected !== id) { selected = id; watchedTask = null; lastMain = lastTask = null }
+      if (selected !== id) { selected = id; lastMain = null }
     }, conversation, send,
     queue: async agentId => {
       const {runs} = await api(agentPath(agentId))
