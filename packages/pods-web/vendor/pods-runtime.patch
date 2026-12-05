@@ -507,7 +507,7 @@ index 22660d5..9cda644 100644
    return (
      <Show when={!single()} fallback={<NewThreadButton disabled={!props.canStartNew} onNew={props.onNew} />}>
 diff --git a/packages/ui/src/features/window/PageRail.tsx b/packages/ui/src/features/window/PageRail.tsx
-index 41af4fd..66cab3c 100644
+index 41af4fd..9179b4d 100644
 --- a/packages/ui/src/features/window/PageRail.tsx
 +++ b/packages/ui/src/features/window/PageRail.tsx
 @@ -21,6 +21,7 @@ import {
@@ -518,6 +518,24 @@ index 41af4fd..66cab3c 100644
    Settings,
    Sparkles,
    Store,
+@@ -129,7 +130,7 @@ function RailButton(props: {
+     <Show
+       when={props.card}
+       fallback={
+-        <MotionTooltip content={props.label} suppressed={menuOpen()}>
++        <MotionTooltip placement="bottom" content={props.label} suppressed={menuOpen()}>
+           {button()}
+         </MotionTooltip>
+       }
+@@ -138,7 +139,7 @@ function RailButton(props: {
+         <MotionTooltip
+           content={card()()}
+           class="ui-popover-menu-surface account-usage-popover window-rail-usage-card"
+-          placement="right-end"
++          placement="bottom-end"
+           openDelay={250}
+           closeDelay={75}
+         >
 @@ -535,6 +536,7 @@ export interface PageRailProps {
    mediaCredits?: readonly MediaCreditsRailRow[] | undefined;
    onMediaCredits?: ((provider: MediaCreditsRailRow["provider"]) => void) | undefined;
@@ -535,6 +553,21 @@ index 41af4fd..66cab3c 100644
  }
  
  interface RailPage {
+@@ -594,12 +596,12 @@ function RailMoreMenu(props: {
+   const currentInMenu = () => props.pages.some((page) => page.id === props.current && !pinned(page.id));
+   return (
+     <DropdownMenu.Root
+-      placement="right-start"
++      placement="bottom-start"
+       gutter={10}
+       onOpenChange={changeOpen}
+       getAnchorRect={(element?: HTMLElement) => anchor ?? element?.getBoundingClientRect()}
+     >
+-      <MotionTooltip content={t("app.rail.more")} suppressed={open()}>
++      <MotionTooltip placement="bottom" content={t("app.rail.more")} suppressed={open()}>
+         <DropdownMenu.Trigger
+           ref={(element: HTMLElement) => {
+             trigger = element;
 @@ -681,21 +683,27 @@ function RailItemsMenu(props: {
    );
  }
@@ -551,7 +584,7 @@ index 41af4fd..66cab3c 100644
 +      <Show when={props.href} fallback={mark()}>
          {(href) => (
 -          <MotionTooltip content={t("app.rail.website")}>
-+          <MotionTooltip content={props.image?.label ?? t("app.rail.website")}>
++          <MotionTooltip placement="bottom" content={props.image?.label ?? t("app.rail.website")}>
              <a
                class="window-rail-logo-link"
                href={href()}
