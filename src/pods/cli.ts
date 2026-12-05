@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { execFile } from 'node:child_process'
+import { openPodBrowser } from './launch.js'
 import { resolve } from 'node:path'
 import { cliStyle as ink } from '../utils/cli-style.js'
 import { BotStore } from './store.js'
@@ -70,19 +70,21 @@ host install deploys to a Debian/Ubuntu server you already own over SSH; it does
 const heading = (text: string) => ink.bold.cyan(text)
 
 export function podsHelp(topic?: string): string {
-  const title = heading('DeepSeek Pods') + ink.dim('  ·  Your persistent AI team')
+  const title = heading('DeepSeek Pods') + ink.dim('  ·  Your persistent AI teammates')
   if (!topic) return `${title}
+
+  Message a Pod, schedule recurring work, or bring teammates into a group.
 
   ${ink.bold('Start here')}
   ${ink.cyan('deepseek pods serve --web')}       Open your dashboard, already signed in
   ${ink.cyan('deepseek pods list')}              See your Pods
-  ${ink.cyan('deepseek pods show NAME')}         See a Pod’s work
-  ${ink.cyan('deepseek pods send NAME "Task"')}  Give it something to do
+  ${ink.cyan('deepseek pods show NAME')}         Follow progress and see pending decisions
+  ${ink.cyan('deepseek pods send NAME "Task"')}  Send a Pod a task
 
   ${ink.bold('Need more?')}
   deepseek pods help create        Create a Pod from the terminal
-  deepseek pods help routines      Scheduled tasks
-  deepseek pods help group         Team conversations
+  deepseek pods help routines      Schedule and test recurring tasks
+  deepseek pods help group         Coordinate Pods in a shared conversation
   deepseek pods help all           Complete command reference
 
 ${ink.dim('Development: bun run start pods serve --web')}`
@@ -161,11 +163,7 @@ export async function runPodsCli(args: string[]): Promise<void> {
       onWebListening: url => {
         console.log('  ' + ink.dim('Dashboard') + '  ' + ink.cyan(url) + '\n')
         if (options.has('no-open')) return
-        const link = url + '/#token=' + encodeURIComponent(token!)
-        const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'rundll32' : 'xdg-open'
-        execFile(command, process.platform === 'win32' ? ['url.dll,FileProtocolHandler', link] : [link], { timeout: 10_000 }, error => {
-          if (error) console.error('Could not open the browser. Open the panel URL and sign in with DEEPSEEK_BOTS_TOKEN; use --no-open on a headless host.')
-        }).unref()
+        void openPodBrowser(url, token!).catch(error => console.error(error.message))
       },
     }) }
     finally { process.off('SIGINT', stop); process.off('SIGTERM', stop) }

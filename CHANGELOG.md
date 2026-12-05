@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Changed: Pods now opens the OpenBot web client, backed by the DeepSeek supervisor. Use `/pods` inside the terminal interface or `deepseek pods serve --web`.
+
 ## 0.13.6
 
 - Changed: The Pods workspace uses a Harness-style centered task composer and compact desktop navigation, with direct Pod creation and settings access; settings can be filtered by category, and mobile retains bottom navigation. Overview task drafts survive reloads.

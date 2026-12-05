@@ -1,0 +1,34 @@
+.pod-ocean-loading {
+  position: fixed;
+  inset: 0;
+  z-index: var(--openbot-layer-dialog, 100);
+  isolation: isolate;
+  overflow: hidden;
+  background: #081224;
+  color: #d5e8f8;
+  transition: opacity 240ms ease-out;
+}
+.pod-ocean-loading[data-leaving] { opacity: 0; pointer-events: none; }
+.pod-ocean-stage {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 52% 52%, #17314b, transparent 66%), linear-gradient(#071020, #0f2035 50%, #0b1b32);
+}
+.pod-ocean-stage:not([data-rendered]) {
+  background: #0b1b32 url("./sea.webp") center / cover no-repeat;
+}
+@media (orientation: portrait) {
+  .pod-ocean-stage:not([data-rendered]) { background-image: url("./sea-portrait.webp"); }
+}
+.pod-ocean-stage canvas[hidden] { display: none; }
+.pod-ocean-stage canvas { display: block; width: 100%; height: 100%; }
+.pod-ocean-status {
+  position: absolute;
+  inset: auto 20px 76%;
+  display: grid;
+  gap: 6px;
+  text-align: center;
+  font: 500 clamp(14px, 1.4vw, 18px)/1.45 var(--openbot-font-sans, system-ui);
+}
+.pod-ocean-status small { font-size: .8em; color: #a0c5db; }
+@media (prefers-reduced-motion: reduce) { .pod-ocean-loading { transition: none; } }

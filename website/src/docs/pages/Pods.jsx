@@ -2,7 +2,7 @@ import { CodeBlock, Note, Toc } from "../Layout";
 
 const TOC = [
   { id: "model", label: "What a Pod is" },
-  { id: "quickstart", label: "Create and run one" },
+  { id: "quickstart", label: "Give a Pod its first task" },
   { id: "manage", label: "Manage runs and state" },
   { id: "routines", label: "Schedule routines" },
   { id: "panel", label: "Web panel and event delivery" },
@@ -28,20 +28,24 @@ export default function Pods() {
         </nav>
 
         <div className="hero">
-          <h1>Persistent Pods</h1>
+          <h1>DeepSeek Pods</h1>
           <p className="tagline">
-            Run named agents as durable workers. Pods keep their queue, conversations, notes and routines
-            between CLI sessions, with a supervisor that starts and recovers worker processes.
+            Give work to a persistent AI teammate. Message a Pod, bring several Pods into a shared group,
+            or set up a routine for work that repeats.
           </p>
         </div>
 
         <section id="model">
           <h2><span className="anchor">#</span>What a Pod is</h2>
           <p>
-            A Pod has a name, project directory and instructions. Sending it a message creates queued work;
-            <code className="inline">deepseek pods serve</code> runs the supervisor that dispatches that queue,
-            starts workers, recovers interrupted work and dispatches due routines. The default concurrency is
-            two workers; set <code className="inline">--concurrency</code> from 1 to 16 to change it.
+            A Pod has a name, a project directory and a standing responsibility. It keeps conversations, notes
+            and a browser profile on the host. Send new work in a message, follow progress, and respond when a
+            Pod asks for a decision or approval.
+          </p>
+          <p>
+            <code className="inline">deepseek pods serve</code> starts the service that runs queued tasks, recovers
+            interrupted work and dispatches routines. It runs two workers by default. Use{" "}
+            <code className="inline">--concurrency</code> to allow 1 to 16 workers.
           </p>
           <p>
             Pods use the provider configuration available to the service process. Configure and test a provider
@@ -49,14 +53,18 @@ export default function Pods() {
             saved DeepSeek API profile.
           </p>
           <Note>
-            Pods are separate from interactive saved sessions and from sub-agents. A Pod service must be running
-            to execute queued work and schedules; a one-off <code className="inline">deepseek pods</code> command
-            can still inspect and manage the saved state while the service is stopped.
+            Pods keep working after you close the browser while their service and host are running. You can
+            inspect or manage saved state with <code className="inline">deepseek pods</code> while the service is stopped.
           </Note>
         </section>
 
         <section id="quickstart">
-          <h2><span className="anchor">#</span>Create and run one</h2>
+          <h2><span className="anchor">#</span>Give a Pod its first task</h2>
+          <p>
+            Run <code className="inline">deepseek pods serve --web</code> to open a Pod conversation. If this is a
+            new workspace, create a Pod, choose its project, describe what it should handle, and send a task.
+            The same workflow is available in the terminal.
+          </p>
           <CodeBlock lang="bash">{`# Create a named agent for this project
 deepseek pods create release-watch \\
   --project "$PWD" \\
@@ -110,8 +118,10 @@ deepseek pods list`}</CodeBlock>
         <section id="routines">
           <h2><span className="anchor">#</span>Schedule routines</h2>
           <p>
-            Routines use explicit schedule data; their timing is not inferred from prompt wording. This example
-            runs on weekdays at 9:00 in São Paulo time:
+            Start with a one-time task and review the result. Use <b>Make a routine</b> on the completed task
+            to open a draft with the original prompt. You can save a successful browser procedure as a skill
+            and attach it to a routine. The routine's schedule sets when it runs. This example runs on weekdays
+            at 9:00 in São Paulo time.
           </p>
           <CodeBlock lang="bash">{`deepseek pods routine release-watch \\
   --name weekday-review \\
@@ -131,8 +141,8 @@ deepseek pods test-routine release-watch ROUTINE_ID`}</CodeBlock>
         <section id="panel">
           <h2><span className="anchor">#</span>Web panel and event delivery</h2>
           <p>
-            The optional panel lets you inspect conversations and runs, respond to decisions, and control Pods
-            from a browser. This command opens your default browser already signed in:
+            The browser workspace is where you message Pods, coordinate in groups, follow their work, review approvals,
+            and manage routines. This command opens your default browser already signed in.
           </p>
           <CodeBlock lang="bash">{`deepseek pods serve --web`}</CodeBlock>
           <p>
@@ -146,59 +156,17 @@ deepseek pods test-routine release-watch ROUTINE_ID`}</CodeBlock>
             of at least 32 characters; open the printed URL and sign in manually.
           </p>
           <p>
-            Find Pods by name or responsibility in the sidebar. Each Pod has a conversation list and a New conversation button;
-            the button opens a blank welcome screen, and saves the thread only after its first message. Delete removes a conversation
-            and its saved task history after active work and uncertain effects are resolved; learned browser skills stay available. Messages in one
-            thread reuse only that thread&apos;s transcript. Conversation shows the selected thread in chronological order;
-            Activity contains approvals, history search and tool events; Scheduled contains routines and learned
-            browser skills and their next execution; Library collects completed results and source links with text downloads;
-            Profile contains appearance, memory, completion review, delivery and data controls.
-            New requests for approval open Activity automatically. New activity is marked in the roster until you open
-            that Pod; read markers stay in this browser without storing credentials or result content.
-          </p>
-          <p>
-            Pod answers can include validated cards, tables, metric summaries, bar charts and interactive controls when those formats help.
-            Answers stream as they are produced: prose appears live while the Pod works, a finished interactive view renders as soon as its block completes, and an open view block shows a building indicator instead of raw JSON. Controls only update the current browser view; they do not send follow-up work, and their values persist across panel refreshes until the page reloads.
-          </p>
-          <p>
-            While a task runs, each conversation turn shows a live work log of the steps the agent is taking — tool calls with a short argument digest and expandable tool results — and collapses into a closed work log when the task finishes. The raw event log stays in the Activity view.
-          </p>
-          <p>
-            Settings opens the same user, project and local settings used by DeepSeek Code, with supported values validated before saving.
-            It can switch among provider profiles already configured in DeepSeek Code and change a profile&apos;s model; provider credentials stay on the worker host, and changes apply to new tasks.
-            Type <code className="inline">/</code> in the composer for command suggestions. <code className="inline">/clear</code> and <code className="inline">/new</code> open a blank draft; they keep older threads and do not save a thread until you send a message. Pods supports <code className="inline">/help</code>, <code className="inline">/config</code>,
-            <code className="inline">/settings</code>, <code className="inline">/clear</code>, <code className="inline">/new</code>, <code className="inline">/model</code>,
-            <code className="inline">/plan</code>, <code className="inline">/review</code>, <code className="inline">/verify</code>, <code className="inline">/test</code>,
-            <code className="inline">/retry</code>, <code className="inline">/sessions</code> and <code className="inline">/steer</code>.
-          </p>
-          <p>
-            Choose from 13 body shapes, 12 colors and 10 accessory options when creating a Pod, or use Profile → Customize Pod later.
-            Visual thumbnails and color swatches update the live 3D preview; keyboard navigation works through each choice group.
-            The creation editor stays open while the dashboard refreshes, preserving your draft until you create or cancel.
-            The same plush character appears in the roster, conversation and welcome screen. Its body, eyes and accessories
-            are real 3D geometry, rendered locally with soft lighting. Drag with a mouse or touch, or use arrow keys,
-            to inspect it from different angles in the editor. Home and Reset view restore the front view.
-            Outside the editor, movement and blinks follow task states. Reduced-motion preferences stop automatic animation.
-            WebGL 2 is needed for the preview; appearance controls remain usable without it. Appearance is saved in the
-            Pod database and included in exports. The Light/Dark button changes the theme for the current page.
-            Enter sends a task; Shift + Enter inserts a new line.
-          </p>
-          <p>
-            The default listener is loopback-only. For remote access, put it behind an HTTPS reverse proxy and
-            pass its origin with <code className="inline">--public-url</code>; do not expose the panel over plain
-            HTTP. The panel token is an administrative credential. See
-            <a href="/docs/env-vars#pods">DEEPSEEK_BOTS_TOKEN</a>.
+            Type <code className="inline">/pods</code> in DeepSeek Code to open the OpenBot web workspace.
+            Select a teammate or room in the sidebar and send a message. On a phone, switch between Chat and Workspace.
+            The browser uses the local Pods queue, stored conversations and the provider configured in DeepSeek Code.
+            Use the CLI to manage routines, delivery targets, and browser procedures.
           </p>
           <p>
             Pods can send run-completion and failure events to HTTPS webhook receivers. Delivery requests are
             signed with Ed25519; verify the signature at the receiver before trusting the payload. The CLI can
             add, disable, retry and inspect delivery targets.
           </p>
-          <p>
-            Groups open in the main conversation with individual Pod avatars and recipient controls. Their Library
-            lets you read and download shared text artifacts. Browser sharing is disabled unless you
-            explicitly create a group with <code className="inline">--share-browser</code>.
-          </p>
+
         </section>
 
         <section id="host">

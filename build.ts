@@ -3,8 +3,6 @@ import { chmodSync, copyFileSync, writeFileSync } from 'fs'
 import { createRequire } from 'node:module'
 import { BUN_RUNNER_SOURCE, LAUNCHER_SOURCE } from './scripts/launcher.js'
 
-await import('./scripts/build-pod-avatar.js')
-
 const result = await Bun.build({
   entrypoints: ['src/index.tsx'],
   outdir: 'dist',
@@ -28,6 +26,9 @@ if (!result.success) {
   process.exit(1)
 }
 
+copyFileSync('src/pods/pods-web.tar.gz', 'dist/pods-web.tar.gz')
+copyFileSync('packages/pods-web/vendor/LICENSE-OpenBot', 'dist/LICENSE-OpenBot')
+copyFileSync('packages/pods-web/vendor/NOTICE-OpenBot', 'dist/NOTICE-OpenBot')
 chmodSync('dist/cli.mjs', 0o755)
 
 const shellSupervisor = await Bun.build({ entrypoints: ['src/tools/Shell/supervisorEntrypoint.ts'], outdir: 'dist', naming: 'shell-supervisor.mjs', target: 'bun', minify: true })

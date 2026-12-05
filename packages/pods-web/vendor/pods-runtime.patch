@@ -1,0 +1,737 @@
+diff --git a/packages/brand/src/bloub-avatar.ts b/packages/brand/src/bloub-avatar.ts
+index dc9a845..d46c637 100644
+--- a/packages/brand/src/bloub-avatar.ts
++++ b/packages/brand/src/bloub-avatar.ts
+@@ -1,3 +1,4 @@
++import { baseAvatarSeed } from "./pod-avatar-parts";
+ import {
+   COLOR_BY_ID,
+   type ColorId,
+@@ -163,6 +164,7 @@ export function bloubAvatarProfile(
+   hue: AvatarHue | null,
+   color: AvatarColor | null = null,
+ ): BloubAvatarProfile {
++  seed = baseAvatarSeed(seed);
+   const silhouette = namedSilhouette(seed) ?? seededSilhouette(seed);
+   const expression = seededExpression(seed);
+ 
+@@ -237,7 +239,7 @@ const STYLE_SEED_SEGMENT: Readonly<Record<AvatarStyle, string>> = { plush: "face
+ const FLAT_SEED_PATTERN = /:flat:\d+$/;
+ 
+ export function avatarStyleForSeed(seed: string): AvatarStyle {
+-  return FLAT_SEED_PATTERN.test(seed) ? "flat" : "plush";
++  return FLAT_SEED_PATTERN.test(baseAvatarSeed(seed)) ? "flat" : "plush";
+ }
+ 
+ export function avatarDefaultSeed(agentId: string, style: AvatarStyle): string {
+diff --git a/packages/ui/src/features/agents/AgentAvatar.tsx b/packages/ui/src/features/agents/AgentAvatar.tsx
+index 8442a5e..90f6133 100644
+--- a/packages/ui/src/features/agents/AgentAvatar.tsx
++++ b/packages/ui/src/features/agents/AgentAvatar.tsx
+@@ -1,4 +1,6 @@
+-import { BloubBot, type ExpressionId, POSES } from "@norbert_bodziony/bloub";
++import { PodAvatarFaceDetails, PodAvatarSilhouette, type AvatarContour, type AvatarEyes } from "./PodAvatarDetails";
++import { avatarParts, baseAvatarSeed } from "@openbot/brand/pod-avatar-parts";
++import { BloubBot, type BotExpression, type ExpressionId, POSES } from "@norbert_bodziony/bloub";
+ import { PlushBot, type PlushState, type PlushTransition } from "@norbert_bodziony/bloub/plush";
+ import { type AvatarMood, avatarMoodPresentation, type ShapeSafeStateId } from "@openbot/brand/bloub-avatar-motion";
+ import type { AgentStepActivity, AvatarColor, AvatarHue } from "@openbot/contracts/ipc";
+@@ -88,8 +90,9 @@ interface AgentAvatarProps {
+   mood?: AvatarMood;
+   animationOffset?: number;
+   shape?: SupportedAvatarSilhouetteId;
+-  expression?: ExpressionId;
++  expression?: ExpressionId | BotExpression;
+   transition?: PlushTransition;
++  still?: boolean;
+   followPointer?: boolean;
+   workingFaces?: boolean;
+   activity?: AgentStepActivity | null | undefined;
+@@ -135,6 +138,7 @@ export function AgentAvatar(props: AgentAvatarProps) {
+           shape={props.shape}
+           expression={props.expression}
+           transition={props.transition ?? "pop"}
++          still={props.still === true}
+           followPointer={props.followPointer === true}
+           workingFaces={props.workingFaces === true}
+           activity={props.activity ?? null}
+@@ -170,8 +174,9 @@ function GeneratedAvatar(props: {
+   mood: AvatarMood;
+   animationOffset?: number | undefined;
+   shape?: SupportedAvatarSilhouetteId | undefined;
+-  expression?: ExpressionId | undefined;
++  expression?: ExpressionId | BotExpression | undefined;
+   transition: PlushTransition;
++  still: boolean;
+   followPointer: boolean;
+   workingFaces: boolean;
+   activity: AgentStepActivity | null;
+@@ -183,7 +188,7 @@ function GeneratedAvatar(props: {
+   const [interacting, setInteracting] = createSignal(false);
+   const [prefersReduced, setPrefersReduced] = createSignal(prefersReducedMotion());
+   const [onScreen, setOnScreen] = createSignal(true);
+-  const reducedMotion = () => prefersReduced() || documentStillFaces();
++  const reducedMotion = () => props.still || prefersReduced() || documentStillFaces();
+   const ambientMotion = useAmbientMotion();
+   const cyclesFaces = () => props.workingFaces && props.mood === "working";
+   const [workingFace, setWorkingFace] = createSignal<ExpressionId>(nextWorkingFace(null));
+@@ -237,13 +242,27 @@ function GeneratedAvatar(props: {
+     },
+     { equals: sameAppearance },
+   );
++  const parts = createMemo(() => avatarParts(props.seed));
++  const decorated = () => Object.values(parts()).some((part) => part !== "none");
++  const podLayers = {
++    rear: (contour: AvatarContour) => <Show when={parts().silhouette !== "none"}>
++      <PodAvatarSilhouette seed={props.seed} color={profile().color} flat={flat()} contour={contour} />
++    </Show>,
++    front: (contour: AvatarContour, eyes: AvatarEyes) => <Show when={parts().marking !== "none" || parts().accessory !== "none"}>
++      <PodAvatarFaceDetails seed={props.seed} contour={contour} eyes={eyes} />
++    </Show>,
++  };
+   const flatBreathe = () => {
+     const amount = flat() && ambientMotion() ? avatarMoodPresentation(props.mood).breathe : 0;
+     return amount > 0 ? String(amount) : undefined;
+   };
+   const spanStyle = () => {
+     const amount = flatBreathe();
+-    return amount ? { ...props.style, "--agent-avatar-breathe": amount } : props.style;
++    return {
++      ...props.style,
++      ...(amount ? { "--agent-avatar-breathe": amount } : {}),
++      ...(decorated() ? { "--pod-avatar-color": profile().color } : {}),
++    };
+   };
+   const animated = () =>
+     (props.followPointer && documentFocused() && onScreen()) ||
+@@ -282,7 +301,7 @@ function GeneratedAvatar(props: {
+     const group = element?.closest<HTMLElement>(`${HOVER_GROUP}, [tabindex]`);
+     const interactionTarget = group?.matches(HOVER_GROUP) ? group : element;
+     const startInteraction = () => {
+-      if (!interacting()) setHoverFace((previous) => randomHoverFace(previous, restingExpression()));
++      if (!interacting()) setHoverFace((previous) => randomHoverFace(previous, profile().expression));
+       setInteracting(true);
+     };
+     const stopInteraction = () => setInteracting(false);
+@@ -311,6 +330,7 @@ function GeneratedAvatar(props: {
+ 
+   const avatar = () => (
+     <PlushBot
++      {...{ podLayers: decorated() ? podLayers : undefined }}
+       size={100}
+       shape={appearance().shape}
+       color={appearance().color}
+@@ -320,7 +340,7 @@ function GeneratedAvatar(props: {
+       paused={!animated()}
+       fps={frameRate()}
+       autoPause
+-      initialPhase={props.animationOffset ?? avatarAnimationPhase(props.seed)}
++      initialPhase={props.animationOffset ?? avatarAnimationPhase(baseAvatarSeed(props.seed))}
+       follow={props.followPointer}
+       eyeScale={props.eyeScale ?? 1}
+       ariaLabel=""
+@@ -331,6 +351,7 @@ function GeneratedAvatar(props: {
+ 
+   const flatAvatar = () => (
+     <BloubBot
++      {...{ podLayers: decorated() ? podLayers : undefined }}
+       size={100}
+       shape={flatAppearance().shape}
+       color={flatAppearance().color}
+@@ -339,7 +360,7 @@ function GeneratedAvatar(props: {
+       paused={!animated()}
+       fps={frameRate()}
+       autoPause
+-      initialPhase={props.animationOffset ?? avatarAnimationPhase(props.seed)}
++      initialPhase={props.animationOffset ?? avatarAnimationPhase(baseAvatarSeed(props.seed))}
+       follow={props.followPointer}
+       ariaLabel=""
+       class="bloub-avatar-svg"
+@@ -353,6 +374,7 @@ function GeneratedAvatar(props: {
+         <Show when={appearance()} keyed>
+           {(frozen) => (
+             <PlushBot
++              {...{ podLayers: decorated() ? podLayers : undefined }}
+               size={100}
+               shape={frozen.shape}
+               color={frozen.color}
+@@ -375,7 +397,11 @@ function GeneratedAvatar(props: {
+   return (
+     <span
+       ref={element}
+-      class={`${props.class} agent-avatar-bloub`}
++      class={`${props.class} agent-avatar-bloub${decorated() ? " pod-avatar-decorated" : ""}`}
++      data-pod-silhouette={decorated() ? parts().silhouette : undefined}
++      data-pod-marking={decorated() ? parts().marking : undefined}
++      data-pod-accessory={decorated() ? parts().accessory : undefined}
++      data-pod-style={decorated() ? (flat() ? "flat" : "plush") : undefined}
+       style={spanStyle()}
+       data-avatar="generated"
+       data-mood={props.mood}
+@@ -389,6 +415,7 @@ function GeneratedAvatar(props: {
+             <Show when={flatAppearance()} keyed>
+               {(frozen) => (
+                 <BloubBot
++                  {...{ podLayers: decorated() ? podLayers : undefined }}
+                   size={100}
+                   shape={frozen.shape}
+                   color={frozen.color}
+diff --git a/packages/ui/src/features/agents/FirstAgentSetup.tsx b/packages/ui/src/features/agents/FirstAgentSetup.tsx
+index e61831a..9ebfa37 100644
+--- a/packages/ui/src/features/agents/FirstAgentSetup.tsx
++++ b/packages/ui/src/features/agents/FirstAgentSetup.tsx
+@@ -1,3 +1,5 @@
++import { PodAvatarControls } from "./PodAvatarControls";
++import { avatarParts, expressionLabels, nativeShapeLabels, withAvatarParts } from "@openbot/brand/pod-avatar-parts";
+ import type { ExpressionId } from "@norbert_bodziony/bloub";
+ import { agentProviderDescriptor } from "@openbot/contracts/agent-providers";
+ import { INPUT_LIMITS } from "@openbot/contracts/input-limits";
+@@ -20,6 +22,11 @@ import { createSignal, For, onSettled, Show } from "solid-js";
+ import {
+   AVATAR_COLOR_CHOICES,
+   avatarHeadColor,
++  avatarStyleForSeed,
++  bloubAvatarProfile,
++  SUPPORTED_AVATAR_SILHOUETTES,
++  AVATAR_EXPRESSIONS,
++  type AvatarStyle,
+   avatarSeedForFace,
+   isAvatarColorChoice,
+   type SupportedAvatarSilhouetteId,
+@@ -92,6 +99,8 @@ const FIRST_AGENT_FACES: ReadonlyArray<{ shape: SupportedAvatarSilhouetteId; exp
+   { shape: "cercle", expression: "curieux" },
+ ];
+ 
++const FACE_CHOICE_EYE_SCALE = 1.25;
++
+ export const FIRST_AGENT_AVATAR_SEEDS = FIRST_AGENT_FACES.map((face) => avatarSeedForFace("first-bot", face));
+ 
+ const SUGGESTION_MOMENTUM_FRICTION = 0.88;
+@@ -99,7 +108,6 @@ const SUGGESTION_MOMENTUM_MINIMUM = 0.01;
+ const SUGGESTION_MOMENTUM_MAXIMUM = 1.75;
+ const SUGGESTION_DRAG_THRESHOLD = 8;
+ const MOTION_FRAME_DURATION = 1000 / 60;
+-const FACE_CHOICE_EYE_SCALE = 1.25;
+ 
+ export function createFirstAgentDraft(random: () => number = Math.random): FirstAgentDraft {
+   const index = Math.min(FIRST_AGENT_AVATAR_SEEDS.length - 1, Math.floor(random() * FIRST_AGENT_AVATAR_SEEDS.length));
+@@ -350,6 +358,17 @@ export function FirstAgentSetup(props: FirstAgentSetupProps) {
+     });
+   }
+ 
++  const face = () => bloubAvatarProfile(props.value.avatarSeed, props.value.avatarHue, props.value.avatarColor);
++  const style = () => avatarStyleForSeed(props.value.avatarSeed);
++  function customizeFace(change: Partial<ReturnType<typeof face>> & { style?: AvatarStyle }) {
++    const look = { ...face(), ...change };
++    const seed = avatarSeedForFace("first-bot", look, change.style ?? style());
++    const color = props.value.avatarHue === null && !props.value.avatarColor
++      ? look.color as AvatarColor
++      : props.value.avatarColor;
++    updateDraft({ avatarSeed: withAvatarParts(seed, avatarParts(props.value.avatarSeed)), avatarColor: color });
++  }
++
+   const modelOption = (provider: AgentProviderId, model: AgentModelId) =>
+     props.modelOptions?.find((option) => option.provider === provider && option.id === model);
+   const reasoningEffort = () =>
+@@ -424,6 +443,7 @@ export function FirstAgentSetup(props: FirstAgentSetupProps) {
+               color={props.value.avatarColor ?? null}
+               motion="idle"
+               animationOffset={0.4}
++              followPointer
+             />
+           </div>
+ 
+@@ -477,9 +497,12 @@ export function FirstAgentSetup(props: FirstAgentSetupProps) {
+                     size="sm"
+                     class="first-agent-face-choice"
+                     aria-label={t("agent.setup.faceOption", { number: index() + 1 })}
+-                    aria-pressed={props.value.avatarSeed === seed ? "true" : "false"}
++                    aria-pressed={face().shape === bloubAvatarProfile(seed, null).shape && face().expression === bloubAvatarProfile(seed, null).expression ? "true" : "false"}
+                     data-cuelume-tap="select"
+-                    onClick={() => updateDraft({ avatarSeed: seed })}
++                    onClick={() => {
++                      const preset = bloubAvatarProfile(seed, props.value.avatarHue, props.value.avatarColor);
++                      customizeFace(preset);
++                    }}
+                   >
+                     <AgentAvatar
+                       seed={seed}
+@@ -495,6 +518,29 @@ export function FirstAgentSetup(props: FirstAgentSetupProps) {
+             </div>
+           </fieldset>
+ 
++          <details class="first-agent-avatar-fieldset pod-first-avatar">
++            <summary>Customize avatar</summary>
++            <fieldset disabled={props.submitting}>
++              <div class="pod-avatar-controls">
++                <label><span>Style</span><select value={style()} onChange={(event) => customizeFace({ style: event.currentTarget.value as AvatarStyle })}>
++                  <option value="plush">Plush</option><option value="flat">Flat</option>
++                </select></label>
++                <label><span>Shape</span><select value={face().shape} onChange={(event) => customizeFace({ shape: event.currentTarget.value as SupportedAvatarSilhouetteId })}>
++                  <For each={SUPPORTED_AVATAR_SILHOUETTES}>
++                    {(shape) => <option value={shape}>{nativeShapeLabels[shape] ?? shape}</option>}
++                  </For>
++                </select></label>
++                <label><span>Expression</span><select value={face().expression} onChange={(event) => customizeFace({ expression: event.currentTarget.value as ExpressionId })}>
++                  <For each={AVATAR_EXPRESSIONS}>
++                    {(expression) => <option value={expression}>{expressionLabels[expression] ?? expression}</option>}
++                  </For>
++                </select></label>
++              </div>
++              <PodAvatarControls seed={props.value.avatarSeed} color={face().color}
++                onSeedChange={(avatarSeed) => updateDraft({ avatarSeed })} />
++            </fieldset>
++          </details>
++
+           <div class="first-agent-fields">
+             <Field label={t("agent.setup.name")} required>
+               <Input
+diff --git a/packages/ui/src/features/conversation/AgentSettingsPanel.tsx b/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
+index 6a857e0..46838f4 100644
+--- a/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
++++ b/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
+@@ -1,3 +1,5 @@
++import { PodAvatarControls } from "../agents/PodAvatarControls";
++import { avatarParts, withAvatarParts } from "@openbot/brand/pod-avatar-parts";
+ import type { ExpressionId } from "@norbert_bodziony/bloub";
+ import {
+   agentProviderDescriptor,
+@@ -69,7 +71,6 @@ import {
+   Text,
+   toast,
+ } from "@openbot/ui";
+-import { normalizeAvatarFile } from "@openbot/ui/avatar-image";
+ import {
+   AVATAR_COLOR_CHOICES,
+   AVATAR_EXPRESSIONS,
+@@ -415,14 +416,14 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+ 
+   const agentForeignProvider = () => foreignProvider(props.agent.provider);
+   const knownProvider = () => (agentForeignProvider() === undefined ? draft.runtime.provider : undefined);
+-  const avatarFace = createMemo(() => bloubAvatarProfile(draft.avatar.seed, null));
++  const avatarFace = createMemo(() => bloubAvatarProfile(draft.avatar.seed, draft.avatar.hue, draft.avatar.color));
+   const avatarStyle = createMemo(() => avatarStyleForSeed(draft.avatar.seed));
+   const avatarResetSeed = createMemo(() => avatarDefaultSeed(props.agent.id, avatarStyle()));
+   const avatarColorSelected = (choice: AvatarColorChoice) =>
+     isAvatarColorChoice(choice, draft.avatar.hue, draft.avatar.color);
+   const automaticColorSelected = () => draft.avatar.hue === null && draft.avatar.color === null;
+   let avatarPickerRoot: HTMLDivElement | undefined;
+-  let avatarFileInput: HTMLInputElement | undefined;
++
+   let lastSignature: string | undefined;
+   let lastAgentId: string | undefined;
+   let instructionsSaveTimer: ReturnType<typeof setTimeout> | undefined;
+@@ -696,26 +697,6 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+     }
+   }
+ 
+-  async function uploadAgentAvatar(file: File | undefined): Promise<void> {
+-    if (!file) return;
+-    setDraft((state) => {
+-      state.avatar.uploadBusy = true;
+-      state.saveError = null;
+-    });
+-    const agentId = props.agent.id;
+-    try {
+-      const image = await normalizeAvatarFile(file);
+-      await props.onSetAgentAvatar(agentId, image);
+-    } catch (error) {
+-      reportSaveError(agentId, error, t("agentSettings.avatar.processFailed"));
+-    } finally {
+-      setDraft((state) => {
+-        state.avatar.uploadBusy = false;
+-      });
+-      if (avatarFileInput) avatarFileInput.value = "";
+-    }
+-  }
+-
+   async function selectGeneratedAvatar(seed: string, color: string): Promise<void> {
+     const seedColor = bloubAvatarProfile(seed, null).color;
+     let hue: AvatarHue | null | undefined;
+@@ -748,7 +729,7 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+       style === "plush" && own.shape === face.shape && own.expression === face.expression
+         ? props.agent.id
+         : avatarSeedForFace(props.agent.id, face, style);
+-    await selectGeneratedAvatar(seed, current.color);
++    await selectGeneratedAvatar(withAvatarParts(seed, avatarParts(draft.avatar.seed)), current.color);
+   }
+ 
+   async function selectModel(
+@@ -1062,60 +1043,10 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+                   </Popover.Trigger>
+                   <Popover.Content class="avatar-editor" aria-hidden={draft.avatar.pickerOpen ? undefined : "true"}>
+                     <Popover.Title class="sr-only">{t("agentSettings.avatar.editor")}</Popover.Title>
+-                    <Input
+-                      ref={(element) => (avatarFileInput = element)}
+-                      class="sr-only"
+-                      type="file"
+-                      aria-label={t("agentSettings.avatar.attachFiles")}
+-                      accept="image/png,image/jpeg,image/gif,image/webp"
+-                      onChange={(event) => void uploadAgentAvatar(event.currentTarget.files?.[0])}
+-                    />
+-                    <div class="avatar-editor-heading">
+-                      <span>{t("agentSettings.avatar.image")}</span>
+-                      <div class="avatar-editor-actions">
+-                        <Show when={avatarUrl()}>
+-                          <Button
+-                            variant="outline"
+-                            type="button"
+-                            disabled={draft.avatar.uploadBusy}
+-                            onClick={() => void setCustomAvatar(null)}
+-                          >
+-                            {t("common.remove")}
+-                          </Button>
+-                        </Show>
+-                      </div>
++                    <div class="pod-avatar-preview" aria-label="Avatar preview">
++                      <AgentAvatar seed={draft.avatar.seed} hue={draft.avatar.hue} color={draft.avatar.color}
++                        motion="always" followPointer />
+                     </div>
+-                    <Button
+-                      variant="ghost"
+-                      type="button"
+-                      class={["avatar-image-upload", { "avatar-image-upload-active": Boolean(avatarUrl()) }]}
+-                      disabled={draft.avatar.uploadBusy}
+-                      onClick={() => avatarFileInput?.click()}
+-                    >
+-                      <span class="avatar-image-upload-preview">
+-                        <Show
+-                          when={avatarUrl()}
+-                          fallback={
+-                            <svg aria-hidden="true" viewBox="0 0 24 24">
+-                              <path d="M12 5v14M5 12h14" />
+-                            </svg>
+-                          }
+-                        >
+-                          <AgentAvatar
+-                            seed={draft.avatar.seed}
+-                            hue={draft.avatar.hue}
+-                            color={draft.avatar.color}
+-                            url={avatarUrl()}
+-                          />
+-                        </Show>
+-                      </span>
+-                      <span>
+-                        <strong>
+-                          {avatarUrl() ? t("agentSettings.avatar.replaceImage") : t("agentSettings.avatar.uploadImage")}
+-                        </strong>
+-                        <small>{t("agentSettings.avatar.imageHint")}</small>
+-                      </span>
+-                    </Button>
+                     <div class="avatar-editor-divider" />
+                     <div class="avatar-editor-heading">
+                       <span>{t("agentSettings.avatar.shape")}</span>
+@@ -1222,6 +1153,11 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+                         )}
+                       </For>
+                     </fieldset>
++                    <PodAvatarControls
++                      seed={draft.avatar.seed}
++                      color={avatarFace().color}
++                      onSeedChange={(seed) => void selectGeneratedAvatar(seed, avatarFace().color)}
++                    />
+                     <div class="avatar-editor-divider" />
+                     <div class="avatar-editor-heading">
+                       <span>{t("agentSettings.avatar.color")}</span>
+diff --git a/packages/ui/src/features/conversation/ConversationHeader.tsx b/packages/ui/src/features/conversation/ConversationHeader.tsx
+index 0ead1ed..62d70db 100644
+--- a/packages/ui/src/features/conversation/ConversationHeader.tsx
++++ b/packages/ui/src/features/conversation/ConversationHeader.tsx
+@@ -1,10 +1,11 @@
+-import { Badge, Button, Clock3, Lock } from "@openbot/ui";
++import { ArrowLeft, Badge, Button, Clock3, Lock } from "@openbot/ui";
+ import { ProviderModelPicker } from "@openbot/ui/components/ProviderModelPicker";
+ import type { AgentProfile } from "@openbot/ui/data";
+ import { AgentAvatar } from "@openbot/ui/features/agents/AgentAvatar";
+ import { agentAccessLockLabel } from "@openbot/ui/features/agents/agent-access";
+ import { RemoteDesktopIcon } from "@openbot/ui/features/conversation/ConversationIcons";
+ import { PinnedMessages, type PinnedMessagesProps } from "@openbot/ui/features/conversation/PinnedMessages";
++import { PodChatAvatar } from "../agents/PodChatAvatar";
+ import { TabShape } from "@openbot/ui/features/conversation/TabShape";
+ import { useText } from "@openbot/ui/text";
+ import type { ComponentProps, JSX } from "@solidjs/web";
+@@ -23,6 +24,7 @@ export interface ConversationHeaderProps {
+   pinnedMessages?: PinnedMessagesProps | undefined;
+   threads?: JSX.Element | undefined;
+   titleSelected?: boolean | undefined;
++  podStatus?: string | undefined;
+ }
+ 
+ export interface ConversationHeaderPendingModel {
+@@ -122,9 +124,14 @@ export function ConversationHeader(props: ConversationHeaderProps) {
+   let header: HTMLElement | undefined;
+   onSettled(() => (header ? fitHeaderPicker(header) : undefined));
+   return (
++    <>
+     <header ref={header} class="window-drag conversation-header">
+       <div class="conversation-heading-group">
+-        <Show when={props.agent} fallback={props.title}>
++        <Show when={props.podStatus !== undefined && props.onOpenChat}>
++          <Button variant="ghost" size="icon-sm" class="no-drag" aria-label={t("conversation.header.mainChat")}
++            onClick={() => props.onOpenChat?.()}><ArrowLeft aria-hidden="true" /></Button>
++        </Show>
++        <Show when={props.podStatus === undefined && props.agent} fallback={props.title}>
+           {(agent) => (
+             <Button
+               variant="ghost"
+@@ -200,5 +207,10 @@ export function ConversationHeader(props: ConversationHeaderProps) {
+         />
+       </Show>
+     </header>
++    <Show when={props.podStatus !== undefined && props.agent}>
++      {(agent) => <PodChatAvatar agent={agent()} status={props.podStatus ?? ""}
++        settingsLabel={t("conversation.header.settings")} onOpen={props.onOpenSettings} />}
++    </Show>
++    </>
+   );
+ }
+diff --git a/packages/ui/src/features/conversation/threads/ThreadHeader.tsx b/packages/ui/src/features/conversation/threads/ThreadHeader.tsx
+index 22660d5..9cda644 100644
+--- a/packages/ui/src/features/conversation/threads/ThreadHeader.tsx
++++ b/packages/ui/src/features/conversation/threads/ThreadHeader.tsx
+@@ -129,7 +129,8 @@ function ThreadRow(props: ThreadHeaderProps) {
+   );
+ }
+ 
+-export function ThreadHeader(props: ThreadHeaderProps) {
++export function ThreadHeader(props: ThreadHeaderProps & { menuOnly?: boolean }) {
++  if (props.menuOnly) return <ThreadMenu {...props} mode="minimal" />;
+   const single = () => props.tabs.length === 0 && props.threads.length === 0 && props.archived.length === 0;
+   return (
+     <Show when={!single()} fallback={<NewThreadButton disabled={!props.canStartNew} onNew={props.onNew} />}>
+diff --git a/packages/ui/src/features/window/PageRail.tsx b/packages/ui/src/features/window/PageRail.tsx
+index 41af4fd..1a28a04 100644
+--- a/packages/ui/src/features/window/PageRail.tsx
++++ b/packages/ui/src/features/window/PageRail.tsx
+@@ -564,7 +564,7 @@ export interface PageRailProps {
+   settingsNotice?: string | undefined;
+   help: JSX.Element;
+   server?: JSX.Element;
+-  logo?: { variant: AppLogoVariant; href?: string | undefined } | undefined;
++  logo?: { variant: AppLogoVariant; href?: string | undefined; image?: { src: string; label: string } } | undefined;
+ }
+ 
+ interface RailPage {
+@@ -681,21 +681,24 @@ function RailItemsMenu(props: {
+   );
+ }
+ 
+-function RailLogo(props: { variant: AppLogoVariant; href: string | undefined }) {
++function RailLogo(props: NonNullable<PageRailProps["logo"]>) {
+   const { t } = useText();
++  const mark = () => props.image
++    ? <img class="app-logo" style={{ "object-fit": "contain" }} src={props.image.src} alt={props.image.label} />
++    : <AppLogo variant={props.variant} />;
+   return (
+     <div class="window-rail-logo">
+-      <Show when={props.href} fallback={<AppLogo variant={props.variant} />}>
++      <Show when={props.href} fallback={mark()}>
+         {(href) => (
+-          <MotionTooltip content={t("app.rail.website")}>
++          <MotionTooltip content={props.image?.label ?? t("app.rail.website")}>
+             <a
+               class="window-rail-logo-link"
+               href={href()}
+               target="_blank"
+               rel="noopener"
+-              aria-label={t("app.rail.website")}
++              aria-label={props.image?.label ?? t("app.rail.website")}
+             >
+-              <AppLogo variant={props.variant} />
++              {mark()}
+             </a>
+           </MotionTooltip>
+         )}
+@@ -828,7 +831,7 @@ export function PageRail(props: PageRailProps) {
+           rail = element;
+         }}
+       >
+-        <Show when={props.logo}>{(logo) => <RailLogo variant={logo().variant} href={logo().href} />}</Show>
++        <Show when={props.logo}>{(logo) => <RailLogo {...logo()} />}</Show>
+         <div
+           class="window-rail-group"
+           ref={(element) => {
+diff --git a/src/renderer/src/features/conversation/ConversationHeader.tsx b/src/renderer/src/features/conversation/ConversationHeader.tsx
+index 5ac743d..48dbebd 100644
+--- a/src/renderer/src/features/conversation/ConversationHeader.tsx
++++ b/src/renderer/src/features/conversation/ConversationHeader.tsx
+@@ -86,6 +86,15 @@ export function ConversationHeader() {
+     };
+   };
+   const working = () => agentActivity() === "Working";
++  const podStatus = () => {
++    if (channel || !props.agent) return undefined;
++    if (sideThreadOpen()) {
++      if (props.threads?.approval) return "Waiting";
++      return props.threads?.open?.activeTurnId ? "Thinking" : "";
++    }
++    if (props.approval || props.prompt || props.browserTakeover) return "Waiting";
++    return working() ? "Thinking" : "";
++  };
+   const providerName = (provider: AgentProviderRef) =>
+     isKnownAgentProvider(provider) ? providerDisplayName(provider) : String(provider);
+   const accountId = (runtime: BadgeRuntime) => runtime.providerAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID;
+@@ -131,7 +140,8 @@ export function ConversationHeader() {
+       onSettingsIntent={() => void loadAgentSettingsPanel()}
+       onOpenSettings={() => setActiveRightPanel("settings")}
+       onOpenChat={openMainChat()}
+-      titleSelected={titleSelected()}
++      titleSelected={podStatus() === undefined ? titleSelected() : undefined}
++      podStatus={podStatus()}
+       pendingModel={pendingModel()}
+       modelPicker={{
+         provider: settingsProvider(),
+@@ -174,7 +184,7 @@ export function ConversationHeader() {
+       }
+       threads={
+         <Show when={props.threads}>
+-          {(threads) => <ThreadHeader {...threads().header} onNew={startNewThread} onMoveToSide={moveThreadToPanel} />}
++          {(threads) => <ThreadHeader menuOnly={podStatus() !== undefined} {...threads().header} onNew={startNewThread} onMoveToSide={moveThreadToPanel} />}
+         </Show>
+       }
+       pinnedMessages={pinnedMessages()}
+diff --git a/src/renderer/src/features/web-client/WebAgentSettings.tsx b/src/renderer/src/features/web-client/WebAgentSettings.tsx
+index 48936f3..60f459c 100644
+--- a/src/renderer/src/features/web-client/WebAgentSettings.tsx
++++ b/src/renderer/src/features/web-client/WebAgentSettings.tsx
+@@ -135,6 +135,7 @@ export function WebAgentSettings(props: {
+         initialMessage: createAgentInitialMessage(value, props.capabilities.includes(AGENT_WELCOME_CAPABILITY)),
+         avatarSeed: value.avatarSeed,
+         avatarHue: value.avatarHue,
++        avatarColor: value.avatarColor ?? null,
+         ...(supportsModelSelection() && selectedModel && isKnownAgentProvider(selectedModel.provider)
+           ? {
+               provider: selectedModel.provider,
+diff --git a/src/renderer/src/features/web-client/WebWorkspace.tsx b/src/renderer/src/features/web-client/WebWorkspace.tsx
+index f4b9168..9b76246 100644
+--- a/src/renderer/src/features/web-client/WebWorkspace.tsx
++++ b/src/renderer/src/features/web-client/WebWorkspace.tsx
+@@ -1,3 +1,4 @@
++import deepseekLogo from "../../../../../pods-web/dsc-logo.png";
+ import { isKnownAgentProvider } from "@openbot/contracts/agent-providers";
+ import type { AppAppearance } from "@openbot/contracts/app-appearance";
+ import type { AppLanguage } from "@openbot/contracts/app-language";
+@@ -216,7 +217,6 @@ import { type HiddenServer, ServerRail } from "@openbot/ui/features/servers/Serv
+ import type { SettingsPagePlacement } from "@openbot/ui/features/settings/SettingsDialogShell";
+ import { createSettingsHostedServersStore } from "@openbot/ui/features/settings/stores/hosted-servers-store";
+ import { Sidebar } from "@openbot/ui/features/sidebar/Sidebar";
+-import { SidebarCommunityCard } from "@openbot/ui/features/sidebar/SidebarCommunityCard";
+ import { sidebarAgentOrder } from "@openbot/ui/features/sidebar/sidebar-agent-order";
+ import {
+   computeSidebarAgentStates,
+@@ -382,7 +382,6 @@ import type { HostClaudeUserSetupCalls } from "../settings/provider-claude-user-
+ import type { HostProviderEnvironmentCalls } from "../settings/provider-environment";
+ import type { HostModelVisibilityCalls } from "../settings/provider-model-visibility";
+ import type { HostPromptCacheTtlCalls } from "../settings/provider-prompt-cache";
+-import { createCommunityCardVisibility } from "../sidebar/community-card";
+ import { createSidebarAlertCards, SidebarAlertCards } from "../sidebar/SidebarAlertCards";
+ import { ServerUpgradeOffer } from "../sidebar/server-upgrade-offer";
+ import { isReaderAuthor } from "../team/reader-identity";
+@@ -1002,7 +1001,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+       hiddenAgentIds: hiddenAgentIds(),
+     }),
+   );
+-  const communityCard = createCommunityCardVisibility();
+   const [messageFocusRequest, setMessageFocusRequest] = createSignal<{
+     agentId: string;
+     messageId: string;
+@@ -2801,7 +2799,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+     const root = untrack(() =>
+       createRoot((dispose) => ({
+         dispose,
+-        threads: createWebAgentThreads({ workspace, hostId, request: () => hostRequest(hostId) }),
++        threads: createWebAgentThreads({ workspace, hostId, request: () => workspace.runtime.podsThreadRequest ?? hostRequest(hostId) }),
+       })),
+     );
+     onCleanup(root.dispose);
+@@ -3252,7 +3250,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+           >
+             <PageRail
+               hidden={false}
+-              logo={{ variant: "production", href: "/" }}
++              logo={{ variant: "production", href: "/", image: { src: deepseekLogo, label: "DeepSeek Code" } }}
+               current={railPage()}
+               pinned={layout.railPinned()}
+               onPinChange={layout.setRailPinned}
+@@ -3783,13 +3781,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+                             members={workspace.state.presence?.members ?? []}
+                             onOpenStorage={(serverId) => void openServerSettings(serverId, null, "storage")}
+                           />
+-                          <Show when={!alertCards.shown() && !communityCard.dismissed()}>
+-                            <SidebarCommunityCard
+-                              onJoinDiscord={() => void openWebDestination("discord")}
+-                              onFollowX={() => void openWebDestination("x")}
+-                              onDismiss={communityCard.dismiss}
+-                            />
+-                          </Show>
+                         </>
+                       }
+                       emptyAction={
+diff --git a/src/renderer/src/features/web-client/web-client-context.tsx b/src/renderer/src/features/web-client/web-client-context.tsx
+index f441069..07ca728 100644
+--- a/src/renderer/src/features/web-client/web-client-context.tsx
++++ b/src/renderer/src/features/web-client/web-client-context.tsx
+@@ -988,7 +988,7 @@ export function createWebWorkspace(
+     const loaded = avatars();
+     return state.agents.map((agent) => {
+       const { avatarColor: _avatarColor, chatColor: _chatColor, ...shown } = withShownPicture(agent, loaded);
+-      const color = colors.get(agent.id);
++      const color = colors.get(agent.id) ?? _avatarColor;
+       const chatColor = chatColors.get(agent.id);
+       return withAgentVoiceChange(
+         { ...shown, ...(color ? { avatarColor: color } : {}), ...(chatColor ? { chatColor } : {}) },
+diff --git a/src/renderer/src/features/web-client/web-runtime.ts b/src/renderer/src/features/web-client/web-runtime.ts
+index ce218d0..7d072b9 100644
+--- a/src/renderer/src/features/web-client/web-runtime.ts
++++ b/src/renderer/src/features/web-client/web-runtime.ts
+@@ -392,6 +392,7 @@ interface WebOwnerTransfers {
+ }
+ 
+ export interface WebWorkspaceRuntime {
++  podsThreadRequest?: TeamApiRequest;
+   admin?: WebAdminRuntime;
+   hosts?: WebHostConnections;
+   browser: BrowserViewRuntime;
+--- a/packages/brand/package.json
++++ b/packages/brand/package.json
+@@ -5,6 +5,7 @@
+   "type": "module",
+   "exports": {
+     ".": "./src/index.ts",
++    "./pod-avatar-parts": "./src/pod-avatar-parts.ts",
+     "./bloub-avatar": "./src/bloub-avatar.ts",
+     "./bloub-avatar-motion": "./src/bloub-avatar-motion.ts",
+     "./chat-colors": "./src/chat-colors.ts",
+diff --git a/bun.lock b/bun.lock
+index 15c4291..f3c74e8 100644
+--- a/bun.lock
++++ b/bun.lock
+@@ -46,6 +46,7 @@
+         "quickjs-emscripten-core": "0.32.0",
+         "smol-toml": "catalog:",
+         "solid-js": "2.0.3",
++        "three": "0.184.0",
+         "tldts": "7.4.19",
+         "ws": "8.23.0",
+         "yaml": "catalog:",
+@@ -3559,6 +3560,8 @@
+ 
+     "thread-stream": ["thread-stream@3.2.0", "", { "dependencies": { "real-require": "^0.2.0" } }, "sha512-zLBvqpwr4Esa0kRjcrzGU6zL25lePWaCLMx0RQFrmteozIfeNdaMLpG5U7PeHzvlFkAWaRKA9/KVW4F60iB+qw=="],
+ 
++    "three": ["three@0.184.0", "", {}, "sha512-wtTRjG92pM5eUg/KuUnHsqSAlPM296brTOcLgMRqEeylYTh/CdtvKUvCyyCQTzFuStieWxvZb8mVTMvdPyUpxg=="],
++
+     "throat": ["throat@5.0.0", "", {}, "sha512-fcwX4mndzpLQKBS1DVYhGAcYaYt7vsHNIvQV+WXMvnow5cgjPphq5CaayLaGsjRdSCKZFNGt7/GYAuXaNOiYCA=="],
+ 
+     "tiny-async-pool": ["tiny-async-pool@1.3.0", "", { "dependencies": { "semver": "^5.5.0" } }, "sha512-01EAw5EDrcVrdgyCLgoSPvqznC0sVxDSVeiOz09FUpjh71G79VCqneOr+xvt7T1r76CF6ZZfPjHorN2+d+3mqA=="],
+diff --git a/package.json b/package.json
+index 0caeca1..5457e8d 100644
+--- a/package.json
++++ b/package.json
+@@ -728,6 +728,7 @@
+     "quickjs-emscripten-core": "0.32.0",
+     "smol-toml": "catalog:",
+     "solid-js": "2.0.3",
++    "three": "0.184.0",
+     "tldts": "7.4.19",
+     "ws": "8.23.0",
+     "yaml": "catalog:",

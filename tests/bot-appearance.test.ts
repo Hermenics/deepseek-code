@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BotStore } from '../src/pods/store.js'
 import { removeTempDirectory } from './helpers/removeTempDirectory.js'
-import { POD_APPEARANCE_OPTIONS, POD_TONE_COLORS, type PodAppearance } from '../src/pods/types.js'
+import { POD_APPEARANCE_DEFAULTS, POD_APPEARANCE_OPTIONS, POD_TONE_COLORS, type PodAppearance } from '../src/pods/types.js'
 
 it('upgrades existing Pods and persists only validated appearance across reopen and export', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'pod-appearance-')), path = join(directory, 'state.db')
@@ -46,7 +46,17 @@ it('ignores malformed stored appearance while keeping reads and repairs availabl
   const appearance: PodAppearance = { shape: 'cloud', tone: 'amber', eyes: 'curious', accessory: 'glasses' }
   try {
     const pod = store.createBot({ name: 'legacy', projectRoot: process.cwd(), instructions: 'Keep this responsibility.', appearance })
-    for (const stored of [null, '', '{', 'null', '[]', '{}', '42', JSON.stringify({ ...appearance, shape: 'unknown' }), JSON.stringify({ ...appearance, tone: 'unknown' }), JSON.stringify({ ...appearance, eyes: 'unknown' }), JSON.stringify({ ...appearance, accessory: 'unknown' }), JSON.stringify({ ...appearance, extra: 'field' })]) {
+    const malformed = [
+      null, '', '{', 'null', '[]', '{}', '42',
+      JSON.stringify({ ...appearance, shape: 'unknown' }),
+      JSON.stringify({ ...appearance, tone: 'unknown' }),
+      JSON.stringify({ ...appearance, eyes: 'unknown' }),
+      JSON.stringify({ ...appearance, accessory: 'unknown' }),
+      JSON.stringify({ ...appearance, finish: 'unknown' }),
+      JSON.stringify({ ...appearance, faceColor: '#zzzzzz' }),
+      JSON.stringify({ ...appearance, extra: 'field' }),
+    ]
+    for (const stored of malformed) {
       store.store.run('UPDATE bot_instances SET appearance=? WHERE id=?', stored, pod.id)
       expect(store.getBot(pod.id).appearance).toBeUndefined()
       expect(store.listBots()[0]?.appearance).toBeUndefined()
@@ -62,8 +72,19 @@ it('saves every expanded appearance option without changing the Pod job', async 
   const directory = mkdtempSync(join(tmpdir(), 'pod-options-')), path = join(directory, 'state.db')
   let store = new BotStore({ path })
   try {
-    const bot = store.createBot({ name: 'designer', projectRoot: directory, instructions: 'Keep this responsibility.' })
-    let appearance: PodAppearance = { shape: 'circle', tone: 'blue', eyes: 'round', accessory: 'none' }
+    const legacy: PodAppearance = { shape: 'circle', tone: 'blue', eyes: 'round', accessory: 'none' }
+    const requested = { ...legacy, ...POD_APPEARANCE_DEFAULTS, bodyColor: '#A73DDE', faceColor: '#C6F2FF' }
+    const bot = store.createBot({ name: 'designer', projectRoot: directory, instructions: 'Keep this responsibility.', appearance: requested })
+    let appearance: PodAppearance = { ...requested, bodyColor: '#a73dde', faceColor: '#c6f2ff' }
+    expect(bot.appearance).toEqual(appearance)
+    for (const invalid of [
+      { mouth: 'unknown' }, { finish: null }, { marking: 'unknown' }, { accessoryTone: 'unknown' },
+      { bodyColor: '' }, { bodyColor: null }, { bodyColor: '#abc' }, { bodyColor: '#12345678' },
+      { faceColor: 'red' }, { faceColor: ' #123456' }, { faceColor: '#123456\n' },
+    ]) {
+      expect(() => store.setAppearance(bot.id, { ...appearance, ...invalid })).toThrow()
+      expect(store.getBot(bot.id).appearance).toEqual(appearance)
+    }
     for (const [key, choices] of Object.entries(POD_APPEARANCE_OPTIONS)) {
       for (const value of choices) {
         appearance = { ...appearance, [key]: value }
@@ -74,5 +95,8 @@ it('saves every expanded appearance option without changing the Pod job', async 
     for (const tone of POD_APPEARANCE_OPTIONS.tone) expect(POD_TONE_COLORS[tone]).toMatch(/^#[a-f0-9]{6}$/)
     store.close(); store = new BotStore({ path })
     expect(store.getBot(bot.id).appearance).toEqual(appearance)
+    expect(store.exportBot(bot.id)).toMatchObject({ bot: { appearance } })
+    expect(store.setAppearance(bot.id, legacy).appearance).toEqual(legacy)
+    expect(store.getBot(bot.id).appearance).toEqual(legacy)
   } finally { store.close(); await removeTempDirectory(directory) }
 })

@@ -674,6 +674,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     }
     return selection.setScrollTarget(target)
   }, [alternateScreen, selection])
+  const podsRef = useRef<{ controller: AbortController; open: () => Promise<string> } | null>(null)
+  useEffect(() => () => { podsRef.current?.controller.abort(); podsRef.current = null }, [])
   const initialSessionRef = useRef(initialSession)
   const handleSubmitRef = useRef<((text: string, images?: PromptImage[]) => Promise<void>) | null>(null)
   const runWithPromptRef = useRef<((label: string, prompt: string, mode: InteractionMode, images?: PromptImage[], objectiveEpoch?: number, isSteeringTurn?: boolean) => Promise<void>) | null>(null)
@@ -2303,6 +2305,20 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         case 'cost': {
           const summary = await agent.getCostReport()
           setMessages((m) => [...m, { role: 'assistant', content: summary }])
+          return
+        }
+        case 'pods': {
+          try {
+            const { createPodWorkspace } = await import('../pods/launch.js')
+            if (!podsRef.current) {
+              const controller = new AbortController()
+              podsRef.current = { controller, open: createPodWorkspace(controller.signal) }
+            }
+            const url = await podsRef.current.open()
+            setMessages(m => [...m, { role: 'assistant', content: 'Opened DeepSeek Pods in your browser at ' + url }])
+          } catch (error) {
+            setMessages(m => [...m, { role: 'assistant', content: error instanceof Error ? error.message : 'Could not open Pods.' }])
+          }
           return
         }
         case 'mobile': {
