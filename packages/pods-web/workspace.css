@@ -1,0 +1,185 @@
+/* Shared by the workspace and its portaled menus and settings sheets. */
+:root.pods-workspace {
+  --pods-ink: #141d26;
+  --pods-sidebar: #101922;
+  --pods-frame: #0c141c;
+  --pods-panel: #1b2935;
+  --pods-raised: #233341;
+  --pods-line: #31404b;
+  --pods-text: #e9eeed;
+  --pods-muted: #a1b0b6;
+  --pods-accent: #a0dbd3;
+  --pods-tint: #253f45;
+  --pods-serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --openbot-bg-frame: var(--pods-frame);
+  --openbot-bg-sidebar: var(--pods-sidebar);
+  --openbot-bg-native-sidebar: var(--pods-sidebar);
+  --openbot-bg-canvas: var(--pods-ink);
+  --openbot-bg-canvas-clear: transparent;
+  --openbot-bg-native-canvas: var(--pods-ink);
+  --openbot-bg-sheet: var(--pods-ink);
+  --openbot-bg-sheet-inset: var(--pods-sidebar);
+  --openbot-bg-grouped: var(--pods-panel);
+  --openbot-bg-surface: var(--pods-panel);
+  --openbot-bg-surface-raised: var(--pods-raised);
+  --openbot-bg-control: var(--pods-panel);
+  --openbot-bg-control-hover: var(--pods-raised);
+  --openbot-bg-control-active: var(--pods-tint);
+  --openbot-text-primary: var(--pods-text);
+  --openbot-text-secondary: color-mix(in srgb,var(--pods-text) 75%,var(--pods-muted));
+  --openbot-text-muted: var(--pods-muted);
+  --openbot-border: color-mix(in srgb,var(--pods-line) 65%,transparent);
+  --openbot-border-strong: var(--pods-line);
+}
+:root.pods-workspace[data-openbot-color-scheme="light"] {
+  --pods-ink: #faf9f5;
+  --pods-sidebar: #f0f1eb;
+  --pods-frame: #e8ece6;
+  --pods-panel: #fffefa;
+  --pods-raised: #e6ede7;
+  --pods-line: #c2d0c8;
+  --pods-text: #192e32;
+  --pods-muted: #536b6c;
+  --pods-accent: #226b66;
+  --pods-tint: #dcebe3;
+}
+
+.pods-wordmark, .pods-nav-label, .pods-command { display: none; }
+.pods-list-heading {
+  margin: 0; color: var(--pods-text);
+  font: normal 26px/1.15 var(--pods-serif); letter-spacing: -.035em;
+}
+.sidebar-compact .pods-list-heading { display: none; }
+.sidebar:not(.sidebar-compact) .sidebar-search-wrap { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; padding: 10px 14px; }
+.sidebar:not(.sidebar-compact) .pods-list-heading { flex: 1 1 100%; margin: 0 0 5px; }
+.sidebar:not(.sidebar-compact) .sidebar-search-trigger { flex: 1; min-width: 0; }
+.pods-workspace .agent-row { border-radius: 10px; min-height: 63px; padding-inline: 10px; }
+.pods-workspace .agent-row-active { background: var(--pods-tint); box-shadow: inset 3px 0 var(--pods-accent); }
+.pods-workspace .agent-row-time, .pods-workspace .time-marker { font-variant-numeric: tabular-nums; font-size: 11px; }
+.pods-workspace .agent-row-preview { color: var(--pods-muted); }
+.pods-workspace .agent-role-badge { max-width: 60px; background: transparent; color: var(--pods-muted); font-size: 10px; }
+.pods-workspace .agent-row .agent-row-name { font-size: 14px; }
+.pods-workspace .sidebar-new-button { background: var(--pods-accent); color: var(--pods-frame); }
+.pods-workspace .sidebar-tabs { margin-inline: 8px; }
+.pods-workspace .pod-float-caption { background: var(--pods-ink); border-color: var(--openbot-border); }
+.pods-workspace .pod-float-name { font: 600 15px/1.2 var(--openbot-font-sans); }
+.pods-workspace .pod-float-status { font-size: 11px; }
+.pods-workspace .conversation-scroll { padding-inline: clamp(16px, 3vw, 52px); }
+.pods-workspace .conversation-panel .conversation-scroll > :is(.virtual-chat-list,.conversation-live) { max-width: 800px; margin-inline: auto; }
+.pods-workspace .message-entry-agent .ui-bubble-variant-muted:not(.message-bubble-colored) > .ui-bubble-content { background: transparent; color: var(--pods-text); box-shadow: none; }
+.pods-workspace .message-entry-user .ui-bubble.message-bubble-colored > .ui-bubble-content {
+  --message-solid-text: var(--pods-text);
+  background: var(--pods-tint); color: var(--pods-text); border-radius: 16px 16px 4px 16px;
+}
+.pods-workspace .ui-message .message-copy { font-size: 15px; line-height: 1.58; }
+.pods-workspace .composer-wrap { padding: 8px clamp(12px,3vw,48px) 16px; }
+.pods-workspace .composer-wrap > :is(.composer-stack,.composer) { max-width: 810px; margin-inline: auto; width: 100%; }
+.pods-workspace .composer-wrap .composer { border-radius: 17px; background: var(--pods-panel); box-shadow: 0 4px 18px #0001; }
+.pods-workspace .composer-wrap .composer:focus-within { border-color: var(--pods-accent); }
+.pods-workspace .composer[data-compact] { min-height: 54px; }
+.pods-workspace .global-search-dialog { background: var(--pods-ink); border: 1px solid var(--pods-line); border-radius: 18px; }
+.pods-workspace .global-search-input { font-size: 17px; }
+.pods-workspace .avatar-editor { border: 1px solid var(--pods-line); background: var(--pods-ink); }
+.pods-workspace .avatar-editor-heading { color: var(--pods-muted); }
+.pods-workspace .avatar-choice-selected { box-shadow: inset 0 0 0 2px var(--pods-accent); }
+.pods-workspace :is(.tasks-page-empty-title,.agent-settings-title,.settings-page-title,.usage-page-title) { font-family: var(--pods-serif); font-weight: 500; letter-spacing: -.025em; }
+
+@media (min-width: 721px) {
+  .web-app .web-app-window { grid-template: 54px minmax(0,1fr) / minmax(0,1fr); }
+  .web-app-window > .app-frame { grid-area: 2 / 1; min-height: 0; }
+  .web-app-window .window-rail {
+    grid-area: 1 / 1; width: 100%; min-width: 0; height: 54px; padding: 0 15px;
+    flex-direction: row; justify-content: flex-start; gap: 16px; border-bottom: 1px solid var(--pods-line);
+    background: var(--pods-frame);
+  }
+  .web-app-window .window-rail-logo { position: static; height: auto; padding: 0; flex: none; }
+  .window-rail .window-rail-logo-link { width: auto; height: 36px; display: flex; align-items: center; gap: 8px; }
+  .window-rail .window-rail-logo-link .app-logo { width: 26px; height: 26px; }
+  .pods-wordmark { display: inline; color: var(--pods-text); font: 600 16px/1 var(--openbot-font-sans); letter-spacing: -.035em; white-space: nowrap; }
+  .pods-wordmark b { color: var(--pods-accent); font-weight: 500; }
+  .web-app-window .window-rail :is(.window-rail-group,.window-rail-end) { display: flex; flex-direction: row; width: auto; align-items: center; gap: 4px; }
+  .window-rail > .window-rail-group { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .window-rail > .window-rail-group > * { flex-shrink: 0; }
+  .web-app-window .window-rail-button { width: auto; min-width: 32px; height: 32px; padding: 0 8px; border-radius: 8px; gap: 7px; }
+  .window-rail .window-rail-end { flex: none; }
+  .window-rail .window-rail-server { margin: 0; border: 0; }
+  .pods-nav-label { display: inline; font-size: 13px; }
+  .window-rail .window-rail-button[aria-current="page"] { color: var(--pods-accent); background: var(--pods-tint); }
+  .pods-command {
+    display: flex; align-items: center; gap: 9px; margin-inline-start: auto; flex: 0 1 232px;
+    border: 1px solid var(--pods-line); background: var(--pods-sidebar); padding: 6px 10px;
+    border-radius: 8px; color: var(--pods-muted); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
+  }
+  .pods-command svg { width: 15px; height: 15px; }
+  .pods-command kbd { margin-inline-start: auto; font-size: 10px; color: var(--pods-muted); border: 1px solid var(--pods-line); border-radius: 4px; padding: 1px 4px; }
+  .pods-command:hover, .pods-command:focus-visible { color: var(--pods-text); border-color: var(--pods-accent); }
+  .sidebar:not(.sidebar-compact) .sidebar-search-trigger { display: none; }
+  .sidebar:not(.sidebar-compact) .pods-list-heading { flex: 1 1 auto; margin: 0; }
+  .sidebar:not(.sidebar-compact) .sidebar-search-wrap { flex-wrap: nowrap; padding: 13px 12px 15px; }
+  .pods-workspace .sidebar-filter-button { position: static; transform: none; }
+}
+@media (min-width: 721px) and (max-width: 1050px) {
+  .pods-nav-label,.pods-command kbd { display: none; }
+}
+@media (max-width: 720px) {
+  .pods-workspace .conversation-scroll { padding-inline: 12px; }
+  .pods-workspace .composer-wrap { padding: 4px 10px 8px; }
+  .pods-workspace .web-mobile-navigation { background: var(--pods-frame); border-top: 1px solid var(--pods-line); }
+  .pods-workspace .web-mobile-navigation-button[data-active="true"] { color: var(--pods-accent); background: var(--pods-tint); }
+}
+
+.pods-workspace .pods-sign-in { grid-template-columns: minmax(260px,1fr) minmax(300px,1fr); background: var(--pods-ink); }
+.pods-arrival-art { width: 100%; height: 100%; background: #101e31 url('../packages/ui/src/features/account/sea.webp') center / cover; }
+.pods-workspace .pods-sign-in form { width: min(340px,82%); text-align: start; }
+.pods-auth-mark { width: 48px; height: 48px; object-fit: contain; }
+.pods-workspace .pods-sign-in h1 { font: 500 40px/1.15 var(--pods-serif); letter-spacing: -.045em; margin: 0 0 10px; }
+.pods-workspace .pods-sign-in input { background: var(--pods-panel); color: var(--pods-text); border-color: var(--pods-line); }
+.pods-workspace .pods-sign-in button { background: var(--pods-accent); color: var(--pods-frame); }
+@media (max-width: 720px) {
+  .pods-workspace .pods-sign-in { grid-template: minmax(160px,32dvh) 1fr / 1fr; }
+  .pods-workspace .pods-sign-in form { margin-block: 32px; }
+}
+
+/* Keep a clear reading area below the floating companion at every scroll position. */
+.pods-workspace .conversation-panel > .pod-float-anchor { flex: 0 0 140px; }
+.pods-workspace .conversation-panel:has(> .pod-float-anchor) > .conversation-scroll { padding-block-start: 6px; scroll-padding-block-start: 8px; }
+.pods-workspace .pod-float-anchor::before { display: none; }
+.pods-workspace .message-entry-agent .message-markdown :is(h1,h2,h3) { color: var(--pods-text); }
+.pods-workspace .settings-panel { background: var(--pods-sidebar); border-inline-start-color: var(--pods-line); }
+.pods-workspace .settings-panel-header { min-height: 48px; }
+.pods-workspace .settings-panel-header h2 { text-align: start; font: 500 21px/1.15 var(--pods-serif); }
+.pods-workspace .settings-link-section-title { color: var(--pods-muted); font-size: 12px; font-weight: 600; }
+.pods-workspace .settings-link-group-inset { border: 1px solid var(--pods-line); background: var(--pods-panel); border-radius: 12px; }
+.pods-workspace .settings-field :is(input,textarea) { border-color: var(--pods-line); }
+.pods-workspace .global-search-dialog .global-search-result[aria-selected="true"] { background: var(--pods-tint); }
+.pods-workspace .tasks-page-header h1, .pods-workspace .first-agent-suggestions h2 { font-family: var(--pods-serif); font-weight: 500; }
+.pods-workspace .tasks-page-section-heading { color: var(--pods-muted); }
+.pods-workspace .tasks-page-row { border-radius: 10px; }
+.pods-workspace .first-agent-suggestion-card { background: var(--pods-panel); border-color: var(--pods-line); }
+.pods-workspace .pod-first-avatar { background: var(--pods-sidebar); border: 1px solid var(--pods-line); }
+.pods-workspace .agent-settings-avatar-picker { background: var(--pods-panel); border: 1px solid var(--pods-line); border-radius: 16px; padding: 12px; }
+@media (max-height: 550px) {
+  .pods-workspace .conversation-panel > .pod-float-anchor { flex-basis: 95px; }
+  .pods-workspace .pod-chat-float { row-gap: 4px; top: 0; }
+  .pods-workspace .pod-float-body { height: 45px; }
+  .pods-workspace .pod-float-body .agent-avatar { width: 45px; height: 45px; }
+}
+@media (max-width: 720px) {
+  .pods-workspace .web-mobile-navigation-list { gap: 5px; padding: 3px; border: 1px solid var(--pods-line); border-radius: 14px; background: var(--pods-sidebar); }
+  .pods-workspace .web-mobile-navigation-button { min-width: 92px; border-radius: 10px; }
+  .pods-workspace .sidebar:not(.sidebar-compact) .pods-list-heading { padding-block: 6px; }
+}
+@media (min-width: 721px) and (max-width: 830px) {
+  .pods-command { flex: none; }
+  .pods-command span { display: none; }
+}
+.pods-workspace .agent-settings-avatar-picker { width: auto; height: auto; margin: 5px 0 22px; padding: 0; display: block; }
+.pods-workspace .agent-settings-avatar { width: 100%; min-height: 76px; height: auto; display: flex; gap: 14px; padding: 8px 16px; border-radius: inherit; text-align: start; }
+.pods-workspace .agent-settings-avatar .agent-avatar { flex: none; width: 50px; height: 50px; }
+.pods-profile-caption { display: grid; gap: 3px; min-width: 0; }
+.pods-profile-caption strong { font: 500 22px/1.2 var(--pods-serif); overflow: hidden; text-overflow: ellipsis; }
+.pods-profile-caption > span { font-size: 12px; color: var(--pods-accent); }
+.pods-workspace .agent-settings-avatar-badge { position: static; margin-inline-start: auto; flex: none; border: none; background: var(--pods-tint); color: var(--pods-accent); }
+@media (max-width: 720px) {
+  .pods-workspace .sidebar:not(.sidebar-compact) .sidebar-filter-button { position: static; transform: none; }
+}

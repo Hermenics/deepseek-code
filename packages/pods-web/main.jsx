@@ -9,6 +9,8 @@ import { ChatChartProvider } from '../src/renderer/src/features/conversation/cha
 import { createWebAppearancePreference } from '../src/renderer/src/features/web-client/web-appearance-preference'
 import '../src/renderer/src/features/web-client/web-client.css'
 import './pods.css'
+import './workspace.css'
+import podMark from './dsc-logo.png'
 import { api, podsRuntime } from './runtime'
 
 function App() {
@@ -48,9 +50,12 @@ function App() {
   return <StaticI18nProvider locale="en" formatLocale="en-US"><ChatChartProvider>
     <div class="web-app"><Toaster/>
       <Show when={!checking()} fallback={<AppLoadingScreen scene={startupLoadingScene()} title="Loading DeepSeek Pods" />}><Show when={ready()} fallback={
-        <main class="pods-sign-in"><form onSubmit={signIn}>
+        <main class="pods-sign-in">
+          <div class="pods-arrival-art" aria-hidden="true" />
+          <form onSubmit={signIn}>
+          <img class="pods-auth-mark" src={podMark} alt="" />
           <h1>DeepSeek Pods</h1><label>Panel access token<input type="password" name="token" required autocomplete="current-password" /></label>
-          <Button type="submit">Sign in</Button><p role="alert">{error()}</p>
+          <Button type="submit">Sign in</Button><Show when={error()}><p role="alert">{error()}</p></Show>
         </form></main>}>
         <WebWorkspace accountId="deepseek-local" accountName="You" language="en" onChangeLanguage={()=>{}}
           appearance={theme.appearance()} onChangeAppearance={theme.setAppearance}

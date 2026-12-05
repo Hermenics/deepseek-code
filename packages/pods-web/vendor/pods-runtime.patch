@@ -287,7 +287,7 @@ index e61831a..9ebfa37 100644
              <Field label={t("agent.setup.name")} required>
                <Input
 diff --git a/packages/ui/src/features/conversation/AgentSettingsPanel.tsx b/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
-index 6a857e0..46838f4 100644
+index 6a857e0..c5b9337 100644
 --- a/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
 +++ b/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
 @@ -1,3 +1,5 @@
@@ -357,7 +357,14 @@ index 6a857e0..46838f4 100644
    }
  
    async function selectModel(
-@@ -1062,60 +1043,10 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+@@ -1056,66 +1037,17 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+                       url={avatarUrl()}
+                       motion="always"
+                     />
++                    <span class="pods-profile-caption"><strong>{props.agent.name}</strong><span>Edit appearance</span></span>
+                     <span class="agent-settings-avatar-badge" aria-hidden="true">
+                       <Pencil class="agent-settings-avatar-badge-icon" />
+                     </span>
                    </Popover.Trigger>
                    <Popover.Content class="avatar-editor" aria-hidden={draft.avatar.pickerOpen ? undefined : "true"}>
                      <Popover.Title class="sr-only">{t("agentSettings.avatar.editor")}</Popover.Title>
@@ -421,7 +428,7 @@ index 6a857e0..46838f4 100644
                      <div class="avatar-editor-divider" />
                      <div class="avatar-editor-heading">
                        <span>{t("agentSettings.avatar.shape")}</span>
-@@ -1222,6 +1153,11 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+@@ -1222,6 +1154,11 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
                          )}
                        </For>
                      </fieldset>
@@ -500,10 +507,26 @@ index 22660d5..9cda644 100644
    return (
      <Show when={!single()} fallback={<NewThreadButton disabled={!props.canStartNew} onNew={props.onNew} />}>
 diff --git a/packages/ui/src/features/window/PageRail.tsx b/packages/ui/src/features/window/PageRail.tsx
-index 41af4fd..1a28a04 100644
+index 41af4fd..66cab3c 100644
 --- a/packages/ui/src/features/window/PageRail.tsx
 +++ b/packages/ui/src/features/window/PageRail.tsx
-@@ -564,7 +564,7 @@ export interface PageRailProps {
+@@ -21,6 +21,7 @@ import {
+   Pin,
+   PinOff,
+   Plug,
++  Search,
+   Settings,
+   Sparkles,
+   Store,
+@@ -535,6 +536,7 @@ export interface PageRailProps {
+   mediaCredits?: readonly MediaCreditsRailRow[] | undefined;
+   onMediaCredits?: ((provider: MediaCreditsRailRow["provider"]) => void) | undefined;
+   onAgents: () => void;
++  workspaceSearch?: { open: () => void; shortcut: string };
+   onWorkflows?: (() => void) | undefined;
+   onPreloadWorkflows?: (() => void) | undefined;
+   onTasks?: ((button: HTMLElement) => void) | undefined;
+@@ -564,7 +566,7 @@ export interface PageRailProps {
    settingsNotice?: string | undefined;
    help: JSX.Element;
    server?: JSX.Element;
@@ -512,12 +535,12 @@ index 41af4fd..1a28a04 100644
  }
  
  interface RailPage {
-@@ -681,21 +681,24 @@ function RailItemsMenu(props: {
+@@ -681,21 +683,27 @@ function RailItemsMenu(props: {
    );
  }
  
 -function RailLogo(props: { variant: AppLogoVariant; href: string | undefined }) {
-+function RailLogo(props: NonNullable<PageRailProps["logo"]>) {
++function RailLogo(props: NonNullable<PageRailProps["logo"]> & { onHome: () => void }) {
    const { t } = useText();
 +  const mark = () => props.image
 +    ? <img class="app-logo" style={{ "object-fit": "contain" }} src={props.image.src} alt={props.image.label} />
@@ -532,24 +555,81 @@ index 41af4fd..1a28a04 100644
              <a
                class="window-rail-logo-link"
                href={href()}
-               target="_blank"
-               rel="noopener"
+-              target="_blank"
+-              rel="noopener"
 -              aria-label={t("app.rail.website")}
-+              aria-label={props.image?.label ?? t("app.rail.website")}
++              onClick={(event) => {
++                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
++                event.preventDefault();
++                props.onHome();
++              }}
++              aria-label="DeepSeek Pods home"
              >
 -              <AppLogo variant={props.variant} />
-+              {mark()}
++              {mark()}<span class="pods-wordmark">DeepSeek <b>Pods</b></span>
              </a>
            </MotionTooltip>
          )}
-@@ -828,7 +831,7 @@ export function PageRail(props: PageRailProps) {
+@@ -732,7 +740,9 @@ export function PageRail(props: PageRailProps) {
+     const measure = () => {
+       const button = end.lastElementChild;
+       if (!(button instanceof HTMLElement) || nav.hidden) return;
+-      const slot = button.offsetHeight + Number.parseFloat(getComputedStyle(end).rowGap);
++      const horizontal = getComputedStyle(nav).flexDirection === "row";
++      const slot = horizontal ? button.offsetWidth + parseFloat(getComputedStyle(end).columnGap)
++        : button.offsetHeight + parseFloat(getComputedStyle(end).rowGap);
+       const rendered = ringLayout().shown.length + (ringLayout().more.length > 0 ? 1 : 0);
+       const endWithoutRings = endBox.offsetHeight - rendered * slot;
+       const free =
+@@ -741,7 +751,11 @@ export function PageRail(props: PageRailProps) {
+         pagesBox.getBoundingClientRect().bottom -
+         endWithoutRings -
+         RAIL_MIN_FREE;
+-      setRingSlots(Math.max(1, Math.floor(free / slot)));
++      const remaining = horizontal
++        ? nav.clientWidth - (endBox.offsetWidth - rendered * slot) - pagesBox.offsetWidth
++          - (nav.querySelector(".window-rail-logo")?.clientWidth ?? 0) - (nav.querySelector(".pods-command")?.clientWidth ?? 0) - 104
++        : free;
++      setRingSlots(Math.max(1, Math.floor(remaining / slot)));
+     };
+     let frame = 0;
+     const observer = new ResizeObserver(() => {
+@@ -828,7 +842,7 @@ export function PageRail(props: PageRailProps) {
            rail = element;
          }}
        >
 -        <Show when={props.logo}>{(logo) => <RailLogo variant={logo().variant} href={logo().href} />}</Show>
-+        <Show when={props.logo}>{(logo) => <RailLogo {...logo()} />}</Show>
++        <Show when={props.logo}>{(logo) => <RailLogo {...logo()} onHome={props.onAgents} />}</Show>
          <div
            class="window-rail-group"
+           ref={(element) => {
+@@ -836,7 +850,7 @@ export function PageRail(props: PageRailProps) {
+           }}
+         >
+           <RailButton label={t("app.rail.agents")} current={props.current === "agents"} onClick={props.onAgents}>
+-            <Bot aria-hidden="true" />
++            <Bot aria-hidden="true" /><span class="pods-nav-label">{t("app.rail.agents")}</span>
+           </RailButton>
+           <For each={pages().filter((page) => props.pinned.includes(page.id))} keyed={(page) => page.id}>
+             {(page) => (
+@@ -850,12 +864,17 @@ export function PageRail(props: PageRailProps) {
+                 onClick={page().open}
+                 onPreload={page().preload}
+               >
+-                <Dynamic component={page().icon} aria-hidden="true" />
++                <Dynamic component={page().icon} aria-hidden="true" /><span class="pods-nav-label">{page().label}</span>
+               </RailButton>
+             )}
+           </For>
+           <RailMoreMenu pages={pages()} current={props.current} pinned={props.pinned} onPinChange={props.onPinChange} />
+         </div>
++        <Show when={props.workspaceSearch}>{(search) =>
++          <button class="pods-command" type="button" aria-label="Search workspace" aria-haspopup="dialog" onClick={() => search().open()}>
++            <Search aria-hidden="true" /><span>Search workspace</span><kbd>{search().shortcut}</kbd>
++          </button>
++        }</Show>
+         <div
+           class="window-rail-end"
            ref={(element) => {
 diff --git a/src/renderer/src/features/conversation/ConversationHeader.tsx b/src/renderer/src/features/conversation/ConversationHeader.tsx
 index 5ac743d..48dbebd 100644
@@ -603,7 +683,7 @@ index 48936f3..60f459c 100644
            ? {
                provider: selectedModel.provider,
 diff --git a/src/renderer/src/features/web-client/WebWorkspace.tsx b/src/renderer/src/features/web-client/WebWorkspace.tsx
-index f4b9168..9b76246 100644
+index f4b9168..c8aa352 100644
 --- a/src/renderer/src/features/web-client/WebWorkspace.tsx
 +++ b/src/renderer/src/features/web-client/WebWorkspace.tsx
 @@ -1,3 +1,4 @@
@@ -619,6 +699,15 @@ index f4b9168..9b76246 100644
  import { sidebarAgentOrder } from "@openbot/ui/features/sidebar/sidebar-agent-order";
  import {
    computeSidebarAgentStates,
+@@ -240,7 +240,7 @@ import {
+   Switch,
+   untrack,
+ } from "solid-js";
+-import { matchesShortcut } from "../../keyboard-shortcut-preference";
++import { matchesShortcut, shortcutLabel } from "../../keyboard-shortcut-preference";
+ import { queuedDeliveriesInOrder } from "../../queue-reconciliation";
+ import { backgroundWorkKey } from "../conversation/background-work-key";
+ import "katex/contrib/copy-tex";
 @@ -382,7 +382,6 @@ import type { HostClaudeUserSetupCalls } from "../settings/provider-claude-user-
  import type { HostProviderEnvironmentCalls } from "../settings/provider-environment";
  import type { HostModelVisibilityCalls } from "../settings/provider-model-visibility";
@@ -644,7 +733,7 @@ index f4b9168..9b76246 100644
        })),
      );
      onCleanup(root.dispose);
-@@ -3252,7 +3250,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+@@ -3252,13 +3250,14 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
            >
              <PageRail
                hidden={false}
@@ -653,7 +742,14 @@ index f4b9168..9b76246 100644
                current={railPage()}
                pinned={layout.railPinned()}
                onPinChange={layout.setRailPinned}
-@@ -3783,13 +3781,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+               creditModels={creditModels()}
+               usageRows={usageRows()}
+               usagePace={{ shown: layout.usagePaceShown(), onChange: layout.setUsagePaceShown }}
++              workspaceSearch={{ open: () => setSearchOpen(true), shortcut: shortcutLabel("globalSearch", t) }}
+               onAgents={showAgentsPage}
+               onTasks={
+                 tasksSupported()
+@@ -3783,13 +3782,6 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
                              members={workspace.state.presence?.members ?? []}
                              onOpenStorage={(serverId) => void openServerSettings(serverId, null, "storage")}
                            />
@@ -735,3 +831,74 @@ index 0caeca1..5457e8d 100644
      "tldts": "7.4.19",
      "ws": "8.23.0",
      "yaml": "catalog:",
+diff --git a/packages/ui/src/features/sidebar/SidebarSearch.tsx b/packages/ui/src/features/sidebar/SidebarSearch.tsx
+index 0c4bf56..e4f5215 100644
+--- a/packages/ui/src/features/sidebar/SidebarSearch.tsx
++++ b/packages/ui/src/features/sidebar/SidebarSearch.tsx
+@@ -10,6 +10,7 @@ export function SidebarSearch() {
+   const { t } = useText();
+   return (
+     <div class="sidebar-search-wrap">
++      <h2 class="pods-list-heading">Conversations</h2>
+       <Button
+         variant="ghost"
+         type="button"
+diff --git a/packages/i18n/src/messages/en/app.ts b/packages/i18n/src/messages/en/app.ts
+index a9a4e46..ab87c1d 100644
+--- a/packages/i18n/src/messages/en/app.ts
++++ b/packages/i18n/src/messages/en/app.ts
+@@ -48,7 +48,7 @@ export const messages = defineMessages("app", {
+   "app.standingApproval.titleUnnamed": "Always allow this agent?",
+   "app.rail.label": "Pages",
+   "app.rail.website": "OpenBot website",
+-  "app.rail.agents": "Agents",
++  "app.rail.agents": "Pods",
+   "app.rail.schedule": "Schedule",
+   "app.rail.tasks": "Threads",
+   "app.rail.workflows": "Workflows",
+diff --git a/packages/i18n/src/messages/en/conversation.ts b/packages/i18n/src/messages/en/conversation.ts
+index 59b3c8a..bef062d 100644
+--- a/packages/i18n/src/messages/en/conversation.ts
++++ b/packages/i18n/src/messages/en/conversation.ts
+@@ -3,9 +3,9 @@
+ export const messages = defineMessages("conversation", {
+-  "conversation.globalSearch.title": "Search OpenBot",
++  "conversation.globalSearch.title": "Search workspace",
+   "conversation.globalSearch.filter": "Filter results",
+   "conversation.globalSearch.tab.all": "All",
+   "conversation.globalSearch.tab.messages": "Messages",
+-  "conversation.globalSearch.tab.agents": "Agents",
++  "conversation.globalSearch.tab.agents": "Pods",
+   "conversation.globalSearch.tab.channels": "Channels",
+   "conversation.globalSearch.tab.files": "Files",
+   "conversation.globalSearch.tab.routines": "Routines",
+diff --git a/packages/i18n/src/messages/en/sidebar.ts b/packages/i18n/src/messages/en/sidebar.ts
+index 581c861..51d32c4 100644
+--- a/packages/i18n/src/messages/en/sidebar.ts
++++ b/packages/i18n/src/messages/en/sidebar.ts
+@@ -8,11 +8,11 @@ export const messages = defineMessages("sidebar", {
+   "sidebar.deletedChannels.title": "Deleted channels",
+   "sidebar.deletedChannels.empty": "No deleted channels.",
+   "sidebar.deletedChannels.hide": "Hide deleted channels",
+-  "sidebar.new.agent": "New agent",
++  "sidebar.new.agent": "New Pod",
+   "sidebar.new.channel": "New channel",
+   "sidebar.new.section": "New folder",
+-  "sidebar.new.menu": "New agent or folder",
+-  "sidebar.new.menuWithChannel": "New agent, channel or folder",
++  "sidebar.new.menu": "New Pod or folder",
++  "sidebar.new.menuWithChannel": "New Pod, channel or folder",
+   "sidebar.markAllRead": "Mark all as read",
+   "sidebar.filter.button": "Filter chats",
+   "sidebar.filter.buttonActive": { one: "Filter chats, {count} set", other: "Filter chats, {count} set" },
+@@ -45,8 +45,8 @@ export const messages = defineMessages("sidebar", {
+   "sidebar.topbar.backTo": "Back to {name}",
+   "sidebar.topbar.forward": "Forward",
+   "sidebar.topbar.forwardTo": "Forward to {name}",
+-  "sidebar.empty.noAgents": "No agents yet",
+-  "sidebar.empty.firstAgent": "Create your first agent",
++  "sidebar.empty.noAgents": "No Pods yet",
++  "sidebar.empty.firstAgent": "Create your first Pod",
+   "sidebar.section.layoutUnsupported": "This server does not support sidebar layout changes.",
+   "sidebar.section.actions": "Folder actions",
+   "sidebar.section.moveUp": "Move up",

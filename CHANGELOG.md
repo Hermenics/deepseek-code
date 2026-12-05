@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Changed: Pods now opens the OpenBot web client, backed by the DeepSeek supervisor. Use `/pods` inside the terminal interface or `deepseek pods serve --web`.
+- Changed: DeepSeek Pods has a dedicated browser workspace with global search, a reading view for conversations, and mobile navigation. Use `/pods` inside the terminal interface or `deepseek pods serve --web`.
 
 ## 0.13.6
 

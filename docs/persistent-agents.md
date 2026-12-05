@@ -226,7 +226,7 @@ Create a private random access token in `DEEPSEEK_BOTS_TOKEN` (at least 32 chara
 deepseek pods serve --web --port 8787 --concurrency 2
 ```
 
-Inside DeepSeek Code, `/pods` opens the same OpenBot web client as `serve --web`. The launch link exchanges a temporary URL fragment for the panel session. The local host supplies the roster, rooms, conversation history and queue. For a headless host, set `DEEPSEEK_BOTS_TOKEN`, add `--no-open`, and sign in at the printed URL. Routines, learned procedures and delivery targets are also accessible from the CLI.
+Inside DeepSeek Code, `/pods` opens the same DeepSeek Pods workspace as `serve --web`. The launch link exchanges a temporary URL fragment for the panel session. The local host supplies the roster, rooms, conversation history and queue. For a headless host, set `DEEPSEEK_BOTS_TOKEN`, add `--no-open`, and sign in at the printed URL. Routines, learned procedures and delivery targets are also accessible from the CLI.
 
 Open a Pod’s agent settings and select its avatar to combine a plush or flat style, a body shape, an expression, silhouette details, markings, an accessory and a color. The live preview shows the combination before you leave settings. The same options are available under **Customize avatar** while creating a Pod.
 

@@ -358,12 +358,17 @@ try {
               if (await evaluate(expression)) return
               await delay(75)
             }
-            throw new Error('OpenBot workspace did not reach ' + expression)
+            throw new Error('DeepSeek Pods did not reach ' + expression)
           }
           await until("document.querySelector('input[name=token]')")
           await evaluate(`document.querySelector('input[name=token]').value=${JSON.stringify(token)}; document.querySelector('.pods-sign-in form').requestSubmit(); true`)
           await until("document.querySelector('.composer-editor-surface') && document.querySelector('.conversation-panel')")
           assert.equal(await evaluate("document.title"), 'DeepSeek Pods')
+          await until("document.querySelector('.pods-command')?.getAttribute('aria-label') === 'Search workspace'")
+          await evaluate("document.querySelector('.pods-command').click(); true")
+          await until("document.querySelector('.global-search-input')")
+          await tab.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, tab.sessionId)
+          await until("!document.querySelector('.global-search-input')")
           await until("document.querySelector('.pod-chat-float .pod-float-name')?.textContent?.trim()")
           assert.equal(await evaluate("!!document.querySelector('.conversation-header .tab-shape, .conversation-header .agent-threads-tabs')"), false)
           assert.equal(await evaluate("!!document.querySelector('.conversation-header .agent-threads-menu-button')"), true)

@@ -71,7 +71,7 @@ Give a Pod a project and a responsibility, then send it work from the browser or
 deepseek pods serve --web
 ```
 
-Inside DeepSeek Code, type `/pods` to open the OpenBot browser workspace.
+Inside DeepSeek Code, type `/pods` to open the DeepSeek Pods workspace in your browser.
 
 Tasks and scheduled routines continue after you close the workspace while the Pods service and its host are running.
 
