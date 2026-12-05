@@ -5,10 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runClaudeHookEvent, runSubagentStartHooks } from '../../src/hooks/lifecycle.js'
 import { hookAuditLog } from '../../src/hooks/executor.js'
-import { printOutput } from '../platform-commands.js'
+import { runScript } from '../platform-commands.js'
 
 const sessionId = 'claude-hook-test-session'
-const command = (output = '') => ({ type: 'command' as const, command: printOutput(output) })
+const command = (output = '') => ({
+  type: 'command' as const,
+  command: runScript(`await Bun.stdin.text(); process.stdout.write(${JSON.stringify(output)})`),
+})
 
 describe('Claude Code lifecycle hooks', () => {
   beforeEach(() => { hookAuditLog.length = 0 })
