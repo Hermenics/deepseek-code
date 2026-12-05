@@ -9,6 +9,7 @@ import { Agent, type AgentCallbacks } from '../../src/agent/agent.js'
 import { getGoal, setGoal } from '../../src/agent/goal.js'
 import { renderSync } from '../../src/ink/root.js'
 import { App } from '../../src/ui/App.js'
+import * as customCommands from '../../src/commands/custom.js'
 import * as ignoreSetup from '../../src/tools/shared/deepseekignore.js'
 
 class FakeTerminal extends PassThrough {
@@ -153,8 +154,15 @@ it('steers without a goal, waits for the active run, and precedes ordinary queue
     expect(runs[0]!.settled).toBe(false)
     expect(getGoal()).toBeNull()
 
-    activeRun.resolve()
-    await waitFor(() => runs.length >= 3, 'the correction and queued prompt to run')
+    // A background command refresh can fail while the next input is already queued.
+    const refresh = spyOn(customCommands, 'refreshCustomCommands').mockRejectedValueOnce(new Error('Registry unavailable'))
+    try {
+      activeRun.resolve()
+      await waitFor(() => runs.length >= 3, 'the correction and queued prompt to run')
+      expect(refresh).toHaveBeenCalled()
+    } finally {
+      refresh.mockRestore()
+    }
 
     expect(runs[1]!.startedAfterPriorSettled).toBe(true)
     expect(runs[1]!.prompt).toContain('STEERING_CORRECTION_MARKER')

@@ -1780,7 +1780,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           setTokenCount(agent.tokenCount)
           finishAggregateBudgetGroup()
           setSubagentTick((t) => t + 1)
-          void refreshCustomCommands(agent.getWorkingDirectory())
+          void refreshCustomCommands(agent.getWorkingDirectory()).catch((error: unknown) => {
+            const reason = error instanceof Error ? error.message : String(error)
+            setMessages((messages) => [...messages, { role: 'assistant', content: `Could not refresh custom commands: ${reason}` }])
+          })
           drainQueuedMessagesRef.current()
           const pct = agent.contextLimit > 0 ? Math.round((agent.contextUsage / agent.contextLimit) * 100) : 0
           setContextPct(pct)
