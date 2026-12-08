@@ -269,6 +269,23 @@ export default async function runPipe() {
   const tools: string[] = []
   let agent: Agent | undefined
   let runFailure: Error | undefined
+  let pendingTextWrites = 0
+  let finishTextWrites: (() => void) | undefined
+  const onStdoutError = (error: Error) => {
+    runFailure ??= error
+    finishTextWrites?.()
+    agent?.abort()
+  }
+  const onStdoutClose = () => onStdoutError(new Error('Standard output closed before writing finished'))
+  const onTextWritten = (error?: Error | null) => {
+    pendingTextWrites--
+    if (error) onStdoutError(error)
+    else if (pendingTextWrites === 0) finishTextWrites?.()
+  }
+  const writeText = (text: string) => {
+    pendingTextWrites++
+    process.stdout.write(text, onTextWritten)
+  }
   let jsonlWrites = Promise.resolve()
   const queueJsonl = (type: string, payload: Record<string, unknown> = {}) => {
     jsonlWrites = jsonlWrites.then(() => writeAndDrain(process.stdout, formatPipeJsonlEvent(type, payload)))
@@ -334,6 +351,10 @@ export default async function runPipe() {
     // Apply enchantment preference if configured
     if (!enchant) agent.setPromptRefinerEnabled(false)
 
+    if (options.format === 'text') {
+      process.stdout.on('error', onStdoutError)
+      process.stdout.once('close', onStdoutClose)
+    }
     await agent.run(userMessage, {
       onAssistantMessage(text, hasToolCalls, willContinue) {
         finalAssistantResponse.accept(text, hasToolCalls, willContinue)
@@ -343,7 +364,7 @@ export default async function runPipe() {
         // Pipe mode reports them through its structured error event instead.
         if (runFailure) return
         output += token
-        if (options.format === 'text') process.stdout.write(token)
+        if (options.format === 'text') writeText(token)
         else if (options.format === 'jsonl') queueJsonl('token', { text: token })
       },
       onToolCall(name) {
@@ -386,8 +407,12 @@ export default async function runPipe() {
         tools,
         usage: pipeUsage(agent),
       }))
-    } else if (!output.endsWith('\n')) {
-      await writeAndDrain(process.stdout, '\n')
+    } else {
+      if (!output.endsWith('\n')) writeText('\n')
+      if (pendingTextWrites && !runFailure) {
+        await new Promise<void>(resolve => { finishTextWrites = resolve })
+      }
+      if (runFailure) throw runFailure
     }
   } catch (error) {
     const issues = error && typeof error === 'object' && 'validationIssues' in error
@@ -395,6 +420,8 @@ export default async function runPipe() {
       : undefined
     await emitError(error, issues)
   } finally {
+    process.stdout.off('error', onStdoutError)
+    process.stdout.off('close', onStdoutClose)
     await agent?.shutdown().catch(() => {})
   }
 }
