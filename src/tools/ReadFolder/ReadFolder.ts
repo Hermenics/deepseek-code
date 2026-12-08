@@ -6,6 +6,7 @@ import type { ToolExecutionContext } from '../../orchestration/types.js'
 import { isPathIgnored } from '../shared/deepseekignore.js'
 import { formatToolError } from '../result.js'
 import { safeGraphemeEnd, safeGraphemeStart } from '../../utils/textBoundaries.js'
+import { escapesRoot } from '../../utils/pathContainment.js'
 
 const MAX_ENTRIES = 1000
 const DEFAULT_MAX_DEPTH = 5
@@ -93,7 +94,7 @@ function readFolderFailure(result: string): string | undefined {
   return undefined
 }
 
-/** Depth-limited walk that appends entries to `state.results`, skips .deepseekignore matches, and records unreadable descendant paths. Stops once MAX_ENTRIES is reached. */
+/** Stop at the first visible entry beyond the cap so an exact-size listing stays complete. */
 async function listDir(
   dir: string,
   recursive: boolean,
@@ -119,19 +120,17 @@ async function listDir(
 
   for (const e of entries) {
     if (state.truncated) return
-    if (isPathIgnored(path.join(dir, e.name), state.ignoreRoot)) continue
-    if (await isProtectedPath(path.join(dir, e.name), state.context)) continue
-
-    const rel = prefix ? `${prefix}/${e.name}` : e.name
-    state.results.push(e.isDirectory() ? `${rel}/` : rel)
-
+    const entryPath = path.join(dir, e.name)
+    if (isPathIgnored(entryPath, state.ignoreRoot) || await isProtectedPath(entryPath, state.context)) continue
     if (state.results.length >= MAX_ENTRIES) {
       state.truncated = true
       return
     }
 
+    const rel = prefix ? `${prefix}/${e.name}` : e.name
+    state.results.push(e.isDirectory() ? `${rel}/` : rel)
     if (e.isDirectory() && recursive && depth > 0) {
-      await listDir(path.join(dir, e.name), true, rel, depth - 1, state)
+      await listDir(entryPath, true, rel, depth - 1, state)
     }
   }
 }
@@ -217,21 +216,13 @@ export const ReadFolder: Tool = {
       return formatToolError('tool', 'READ_FOLDER_FAILED', `Directory '${args.path}' could not be read due to permissions (${state.rootReadError}).`)
     }
     const relativeScope = path.relative(ignoreRoot, dirPath)
-    const scope = relativeScope === ''
-      ? '.'
-      : !path.isAbsolute(relativeScope) && relativeScope !== '..' && !relativeScope.startsWith(`..${path.sep}`)
-        ? relativeScope
-        : dirPath
+    const scope = escapesRoot(relativeScope) ? dirPath : relativeScope || '.'
     const header = `Directory scope: ${scope}\nRecursion: ${args.recursive ? `enabled (max depth ${DEFAULT_MAX_DEPTH})` : 'disabled'}\n`
     const listing = state.results.join('\n') || (state.unreadableDirectories.length ? '' : '(empty directory)')
     const output = header + listing + (state.truncated ? `\n\n[Truncated: exceeded ${MAX_ENTRIES} entries. Use a more specific path.]` : '')
 
     if (state.unreadableDirectories.length) {
       return recursivePermissionPartialResult(header, listing, state.unreadableDirectories, state.truncated)
-    }
-
-    if (state.truncated) {
-      return output
     }
 
     return output

@@ -18,6 +18,20 @@ async function withWorkspace(run: (root: string, context: ToolExecutionContext) 
   try { await run(root, context) } finally { await rm(root, { recursive: true, force: true }) }
 }
 
+it('reports truncation only when a visible entry is omitted', async () => {
+  await withWorkspace(async (root, context) => {
+    await mkdir(join(root, '.git'))
+    for (let i = 0; i < 1000; i++) await writeFile(join(root, `file-${i}`), '')
+    const exact = await ReadFolder.execute({ path: '.' }, context)
+    expect(exact.split('\n').filter(line => line.startsWith('file-'))).toHaveLength(1000)
+    expect(exact).not.toContain('[Truncated:')
+    await writeFile(join(root, 'file-1000'), '')
+    const overflow = await ReadFolder.execute({ path: '.' }, context)
+    expect(overflow.split('\n').filter(line => line.startsWith('file-'))).toHaveLength(1000)
+    expect(overflow).toContain('[Truncated:')
+  })
+})
+
 it('requires exactly one path selector in the schema', () => {
   expect(validateToolArguments(ReadFolder.parameters, { path: '.' }).valid).toBe(true)
   expect(validateToolArguments(ReadFolder.parameters, { paths: ['.'] }).valid).toBe(true)

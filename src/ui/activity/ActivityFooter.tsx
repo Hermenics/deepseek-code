@@ -7,6 +7,7 @@ import type { WorkflowRun } from '../../workflows/types.js'
 import type { SubagentState, SubagentStatus } from '../subagent/types.js'
 import { getThemeColors, type ThemeName } from '../theme.js'
 import { useClock } from '../clock.js'
+import { formatDuration, truncate } from '../workflows/format.js'
 
 const ACTIVE_WORKFLOWS = new Set(['queued', 'running', 'paused'])
 const ACTIVE_AGENTS = new Set<SubagentStatus>(['queued', 'running', 'blocked'])
@@ -53,30 +54,11 @@ export interface IdleActivityGroupItem extends ActivityBase {
 
 export type ActivityItem = AgentActivityItem | WorkflowActivityItem | IdleActivityGroupItem
 
-function truncate(value: string, width: number): string {
-  if (width <= 0) return ''
-  return value.length <= width ? value : `${value.slice(0, Math.max(0, width - 1))}…`
-}
-
-function formatDuration(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1_000))
-  if (seconds < 60) return `${seconds}s`
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`
-}
-
-function formatTokens(tokens: number | null | undefined): string | undefined {
+function formatTokens(tokens: number | null | undefined, unit = 'tok'): string | undefined {
   if (tokens == null) return undefined
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}m tok`
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k tok`
-  return `${tokens} tok`
-}
-
-/** Footer token metric matching Claude Code's `↓ 63.0k tokens` phrasing. */
-function formatFooterTokens(tokens: number | null | undefined): string | undefined {
-  if (tokens == null) return undefined
-  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}m tokens`
-  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k tokens`
-  return `${tokens} tokens`
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}m ${unit}`
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k ${unit}`
+  return `${tokens} ${unit}`
 }
 
 function workflowProgress(run: WorkflowRun, agents: SubagentState[]): string {
@@ -243,7 +225,7 @@ export function formatActivityItem(item: ActivityItem, columns: number, now = Da
   if (item.kind === 'agent') {
     if (item.active) {
       metrics.push(formatDuration(elapsed))
-      const tokens = formatFooterTokens(item.agent.tokens)
+      const tokens = formatTokens(item.agent.tokens, 'tokens')
       if (tokens) metrics.push(`↓ ${tokens}`)
     } else {
       metrics.push('idle')
@@ -251,7 +233,7 @@ export function formatActivityItem(item: ActivityItem, columns: number, now = Da
   } else {
     // Claude Code leads with progress, then elapsed, then the token counter.
     metrics.push(workflowProgress(item.run, item.agents), formatDuration(elapsed))
-    const tokens = formatFooterTokens(item.run.usage.tokens)
+    const tokens = formatTokens(item.run.usage.tokens, 'tokens')
     if (tokens) metrics.push(`↓ ${tokens}`)
     if (!item.controllable) metrics.push('read-only')
   }

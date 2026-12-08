@@ -1,10 +1,9 @@
 import stringWidth from 'string-width'
+import { graphemeSegmenter } from '../../../utils/textBoundaries.js'
 
 type Position = { line: number; column: number }
 type WordBoundary = { start: number; end: number; isWordLike: boolean }
 type VisualLine = { start: number; end: number }
-
-const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 
 /** Visual lines of `text` as [start, end) offsets: split on newlines, then word-wrapped at `width` display columns, breaking after the last space that fits (the space itself is not drawn) and force-breaking a longer word between graphemes. The input renderer and cursor movement both use this, so arrows move over exactly the lines on screen. */
 export function wrapVisualLines(text: string, width: number): VisualLine[] {
@@ -17,7 +16,7 @@ export function wrapVisualLines(text: string, width: number): VisualLine[] {
     let lastSpace = -1
     let pushed = false
     const push = (end: number) => { lines.push({ start: lineStart + start, end: lineStart + end }); pushed = true }
-    for (const { index, segment } of graphemes.segment(line)) {
+    for (const { index, segment } of graphemeSegmenter.segment(line)) {
       const cells = stringWidth(segment)
       if (used + cells > max && index > start) {
         if (segment === ' ') {
@@ -58,10 +57,6 @@ export class MeasuredText {
   private wrappedTextCache: string[] | null = null
   private visualLinesCache: VisualLine[] | null = null
 
-  private static graphemeSegmenter = new Intl.Segmenter(undefined, {
-    granularity: 'grapheme',
-  })
-
   private static wordSegmenter = new Intl.Segmenter(undefined, {
     granularity: 'word',
   })
@@ -71,12 +66,8 @@ export class MeasuredText {
     this.columns = Math.max(1, columns)
 
     const boundaries: number[] = [0]
-    for (const { index, segment } of MeasuredText.graphemeSegmenter.segment(this.text)) {
-      const end = index + segment.length
-      if (end > boundaries[boundaries.length - 1]!) boundaries.push(end)
-    }
-    if (boundaries[boundaries.length - 1] !== this.text.length) {
-      boundaries.push(this.text.length)
+    for (const { index, segment } of graphemeSegmenter.segment(this.text)) {
+      boundaries.push(index + segment.length)
     }
     this.graphemeBoundaries = boundaries
 
@@ -91,44 +82,31 @@ export class MeasuredText {
     this.wordBoundaries = words
   }
 
-  /** Returns the grapheme boundary after `offset` (the text length at the end). */
-  nextOffset(offset: number): number {
-    const target = this.snapToGraphemeBoundary(offset)
-    let lo = 0
-    let hi = this.graphemeBoundaries.length - 1
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1
-      const v = this.graphemeBoundaries[mid]!
-      if (v <= target) lo = mid + 1
-      else hi = mid - 1
+  /** Index of the last grapheme boundary at or before the offset, clamped to the text. */
+  private boundaryIndex(offset: number): number {
+    let low = 0
+    let high = this.graphemeBoundaries.length - 1
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2)
+      if (this.graphemeBoundaries[middle]! > offset) high = middle - 1
+      else low = middle
     }
-    return this.graphemeBoundaries[Math.min(lo, this.graphemeBoundaries.length - 1)] ?? this.text.length
+    return low
   }
 
-  /** Returns the grapheme boundary before `offset` (0 at the start). */
+  /** Returns the grapheme boundary after `offset` (the text length at the end). */
+  nextOffset(offset: number): number {
+    return this.graphemeBoundaries[this.boundaryIndex(offset) + 1] ?? this.text.length
+  }
+
+  /** Returns the boundary before the grapheme containing `offset` (0 at the start). */
   prevOffset(offset: number): number {
-    const target = this.snapToGraphemeBoundary(offset)
-    let lo = 0
-    let hi = this.graphemeBoundaries.length - 1
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1
-      const v = this.graphemeBoundaries[mid]!
-      if (v < target) lo = mid + 1
-      else hi = mid - 1
-    }
-    return this.graphemeBoundaries[Math.max(0, hi)] ?? 0
+    return this.graphemeBoundaries[this.boundaryIndex(offset) - 1] ?? 0
   }
 
   /** Rounds `offset` down to the nearest grapheme boundary, clamped to the text. */
   snapToGraphemeBoundary(offset: number): number {
-    if (offset <= 0) return 0
-    if (offset >= this.text.length) return this.text.length
-    let best = 0
-    for (const b of this.graphemeBoundaries) {
-      if (b > offset) break
-      best = b
-    }
-    return best
+    return this.graphemeBoundaries[this.boundaryIndex(offset)]!
   }
 
   getGraphemeBoundaries(): number[] {
@@ -150,7 +128,7 @@ export class MeasuredText {
     if (targetWidth <= 0) return 0
     let width = 0
     let index = 0
-    for (const { index: i, segment } of MeasuredText.graphemeSegmenter.segment(text)) {
+    for (const { index: i, segment } of graphemeSegmenter.segment(text)) {
       const next = width + stringWidth(segment)
       if (next > targetWidth) break
       width = next

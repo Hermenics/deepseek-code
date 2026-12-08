@@ -6,7 +6,7 @@ import { TextDecoder } from 'node:util'
 import type { FileVersion } from '../../orchestration/types.js'
 import { acquireFileLease } from '../../orchestration/fileLease.js'
 import { assertSafePath, hashFileContent } from '../shared/pathSafety.js'
-import { safeGraphemeEnd, safeGraphemeStart } from '../../utils/textBoundaries.js'
+import { graphemeSegmenter, safeGraphemeEnd, safeGraphemeStart } from '../../utils/textBoundaries.js'
 import { formatToolError } from '../result.js'
 
 const DEFAULT_MAX_LINES = 500
@@ -36,7 +36,6 @@ async function inspectUtf8File(filePath: string, startByte: number, endByte: num
   const before = await fs.stat(filePath, { bigint: true })
   if (before.size > BigInt(MAX_WHOLE_FILE_FINGERPRINT_BYTES)) throw new RangeError('File hash byte limit exceeded')
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-  const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
   let binary = false
   let graphemeTail = ''
   let graphemeTailByte = 0
@@ -51,7 +50,7 @@ async function inspectUtf8File(filePath: string, startByte: number, endByte: num
   const segmentText = (text: string, final = false) => {
     if (boundaryScanDone) return
     const combined = graphemeTail + text
-    const iterator = segmenter.segment(combined)[Symbol.iterator]()
+    const iterator = graphemeSegmenter.segment(combined)[Symbol.iterator]()
     let previous = iterator.next()
     if (previous.done) return
     let completedBytes = 0

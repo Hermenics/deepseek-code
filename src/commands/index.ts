@@ -102,17 +102,18 @@ const commands: Command[] = [
   browser,
 ]
 
+const commandsByName = new Map(commands.flatMap(command =>
+  [command.name, ...command.aliases].map(name => [name, command] as const),
+))
+
 /** Matches input against built-in commands by name or alias. Returns null for non-slash input and an `unknown` result for unrecognised commands. */
 export function parseCommand(input: string): CommandResult | null {
   const trimmed = input.trim()
   if (!trimmed.startsWith('/')) return null
   const [cmd, ...args] = trimmed.slice(1).split(/\s+/)
 
-  for (const command of commands) {
-    if (command.name === cmd || command.aliases.includes(cmd)) {
-      return command.parse(args)
-    }
-  }
+  const command = commandsByName.get(cmd)
+  if (command) return command.parse(args)
 
   return { type: 'unknown', input: `Unknown command: /${cmd}. Use /help to see available commands.` }
 }
@@ -123,7 +124,7 @@ export async function getCommandArgumentSuggestions(
   priorArgs: readonly string[],
   context: CommandCompletionContext,
 ): Promise<string[]> {
-  const command = commands.find(item => item.name === name || item.aliases.includes(name))
+  const command = commandsByName.get(name)
   if (!command?.complete) return []
   const suggestions = await command.complete(priorArgs, context)
   return [...new Set(suggestions.filter(value => typeof value === 'string' && value.length > 0))]
@@ -135,7 +136,7 @@ export async function resolveCommand(input: string, cwd: string): Promise<Comman
   if (parsed?.type !== 'unknown') return parsed
 
   const name = input.trim().slice(1).split(/\s+/, 1)[0]
-  if (COMMAND_SUGGESTIONS.includes(`/${name}`)) return parsed
+  if (commandsByName.has(name)) return parsed
 
   // Built-ins win first, then saved workflows, then user/project commands.
   return await resolveWorkflowCommand(input, cwd)
@@ -143,12 +144,12 @@ export async function resolveCommand(input: string, cwd: string): Promise<Comman
     ?? parsed
 }
 
-/** Every built-in command name and alias with a leading slash, used for autocomplete. */
-export const COMMAND_SUGGESTIONS = commands.flatMap(c => [`/${c.name}`, ...c.aliases.map(a => `/${a}`)])
 /** Maps each built-in command and alias to its description for the command dropdown. */
 export const COMMAND_DESCRIPTIONS = Object.fromEntries(
-  commands.flatMap(c => [[`/${c.name}`, c.description], ...c.aliases.map(a => [`/${a}`, c.description])]),
+  Array.from(commandsByName, ([name, command]) => [`/${name}`, command.description]),
 ) as Record<string, string>
+/** Every built-in command name and alias with a leading slash, used for autocomplete. */
+export const COMMAND_SUGGESTIONS = Object.keys(COMMAND_DESCRIPTIONS)
 
 export { HELP_TEXT } from './help/index.js'
 export { REVIEW_PROMPT } from './review/index.js'
