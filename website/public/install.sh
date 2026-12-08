@@ -34,8 +34,14 @@ has_supported_bun() {
   if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+) ]]; then
     return 1
   fi
-  (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 1) ))
+  (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= required_bun_minor) ))
 }
+
+# Explicit versions keep their own runtime requirements.
+required_bun_minor=4
+if [[ "$TARGET" != latest && "$TARGET" != stable ]]; then
+  required_bun_minor=1
+fi
 
 PACKAGE_MANAGER="${DEEPSEEK_INSTALL_PACKAGE_MANAGER:-}"
 if [[ -z "$PACKAGE_MANAGER" ]]; then
@@ -44,7 +50,7 @@ if [[ -z "$PACKAGE_MANAGER" ]]; then
   elif command -v bun >/dev/null 2>&1; then
     PACKAGE_MANAGER="bun"
   else
-    echo "DeepSeek Code requires npm or Bun to install, plus Bun 1.1+ to run." >&2
+    echo "DeepSeek Code requires npm or Bun to install, plus Node.js 18+ and Bun 1.4.0+ to run the current release." >&2
     exit 1
   fi
 fi
@@ -60,7 +66,7 @@ if ! command -v "$PACKAGE_MANAGER" >/dev/null 2>&1; then
 fi
 
 if [[ "$PACKAGE_MANAGER" == "bun" ]] && ! has_supported_bun; then
-  echo "DeepSeek Code requires Bun 1.1+ to install with Bun. Install or upgrade it: https://bun.sh" >&2
+  echo "DeepSeek Code requires Bun 1.$required_bun_minor+ for this installation. Install or upgrade it: https://bun.sh" >&2
   exit 1
 fi
 
@@ -79,10 +85,12 @@ else
 fi
 
 echo
-if has_supported_bun; then
-  echo "✓ DeepSeek Code installed successfully."
+if [[ "$TARGET" != latest && "$TARGET" != stable ]]; then
+  echo "Installed $PACKAGE_SPEC. Run deepseek --version to check the selected release."
+elif has_supported_bun; then
+  echo "✓ DeepSeek Code installed. The launcher also requires Node.js 18+."
   echo "Run: deepseek"
 else
-  echo "✓ DeepSeek Code was installed. It requires Bun 1.1+ to run."
+  echo "✓ DeepSeek Code was installed. It requires Node.js 18+ and Bun 1.4.0+ to run."
   echo "Install or upgrade Bun: https://bun.sh"
 fi
