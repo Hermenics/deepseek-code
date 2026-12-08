@@ -33,6 +33,7 @@ export default function WebFetchGuide() {
 
         <section id="use">
           <h2><span className="anchor">#</span>When to use it</h2>
+          <p>Use <code className="inline">web_search</code> with a query to discover relevant URLs. Give <code className="inline">web_fetch</code> a selected URL to read the page text.</p>
           <p>
             <code className="inline">web_fetch</code> is useful when a task names a specific public page,
             release note, API reference, issue, or article. Include the URL in your prompt and say what fact

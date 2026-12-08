@@ -13,7 +13,7 @@ const TOC = [
 ];
 
 const SCOPE_ROWS = [
-  ["read_file / write_file / patch_file / edit", "Blocked with an explicit error before any file system access."],
+  ["read_file / write_file / patch_file / edit_file", "Blocked with an explicit error before any file system access."],
   ["read_folder", "Ignored entries are omitted from listings."],
   ["grep / glob", "Ignored directories are excluded from the search and results are post-filtered."],
   ["shell", "Best-effort guard: a command naming an existing ignored path is refused before it runs."],

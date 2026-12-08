@@ -25,6 +25,7 @@ const COMMANDS = [
   ["/task <id> message allow <tool>", "Answer one matching pending permission request."],
   ["/task <id> message deny <tool>", "Return a denial for one matching pending permission request."],
   ["/task <id> integrate", "Apply a registered Git-worktree patch to the parent checkout."],
+  ["/task <id> reconcile <resolution> <evidence>", "Record the observed effects of a stopped attempt. Only a verified no-effect resolution permits resuming that attempt."],
   ["/task <id> cleanup", "Remove an integrated, unchanged, safe worker worktree."],
 ];
 
@@ -278,9 +279,7 @@ git diff --check
           <h2><span className="anchor">#</span>Limits and caveats</h2>
           <p>
             The default session limits are five concurrent tasks, seventeen total tasks, depth two, fan-out five,
-            one retry, and a 120-second timeout. Settings can change them within runtime bounds. Token and cost
-            budgets are enforced only when the provider reports the corresponding usage; unavailable cost data
-            remains explicitly unavailable rather than guessed.
+            one retry, and a 120-second timeout. Settings can change them within runtime bounds. When a token or cost cap is active and the provider omits the needed usage data, the worker stops before further tool effects. Aggregate limits also apply across related requests.
           </p>
           <p>
             Task snapshots preserve records, messages, and workspace references only for sessions configured with

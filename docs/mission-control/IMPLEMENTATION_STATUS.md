@@ -1,5 +1,7 @@
 # Mission Control — Implementation Status
 
+> Historical snapshot. See the [current documentation index](../README.md) for setup, usage and the running implementation.
+
 ## Baseline
 
 - **Date**: 2026-08-01

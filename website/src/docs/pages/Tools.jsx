@@ -7,6 +7,7 @@ const TOC = [
   { id: "shell", label: "Shell & git" },
   { id: "nav", label: "Code navigation" },
   { id: "browser", label: "Browser & dev servers" },
+  { id: "code-mode", label: "Code Mode" },
   { id: "delegation", label: "Delegation" },
   { id: "interaction", label: "User interaction" },
   { id: "state", label: "Memory, goals & plans" },
@@ -17,21 +18,24 @@ const TOC = [
 ];
 
 const READ = [
-  ["read_file", "path or paths", "start_line, end_line", "Read one or several files. Defaults to a 500-line window from start_line."],
-  ["read_folder", "path or paths", "recursive", "List one or several directories."],
-  ["glob", "pattern", "cwd", "Find files matching a glob pattern."],
-  ["grep", "pattern or patterns", "path, include", "Regex search. Pattern batches preserve successful matches and return typed per-pattern failures; include filters by file glob, e.g. \"*.ts\"."],
+  ["read_file", "path or paths", "start_line, end_line, start_char, start_byte", "Read line windows or continue bounded text and byte reads using the offsets in the result."],
+  ["read_folder", "path or paths", "recursive", "List up to 1,000 visible entries per directory request. A further visible entry marks the result truncated."],
+  ["glob", "pattern", "cwd", "Return up to 500 visible paths, with the total visible match count."],
+  ["grep", "pattern or patterns", "path, include, limit, group_by, cursor", "Regex search. Pattern batches preserve successful matches and return typed per-pattern failures; include filters by file glob, e.g. \"*.ts\"."],
+  ["web_search", "query", "—", "Find web results for a search query."],
+  ["discover_tools", "query", "—", "Search installed tool schemas and refresh the catalog of approved MCP servers when needed."],
+  ["skill", "name", "path", "Read a skill or a file that belongs to it."],
   ["web_fetch", "url", "—", "Fetch a URL and return the page text."],
 ];
 
 const WRITE = [
   ["write_file", "path, content", "—", "Write a file, creating parent directories as needed."],
-  ["edit_file", "path, line, old, new", "—", "Line-addressed edits. old/new are parallel lists of substrings."],
+  ["edit_file", "path and one edit format", "expected_hash", "Pass edits with line, old and new fields, or text_edits with UTF-16 ranges and the required expected_hash."],
   ["patch_file", "path, old_content, new_content", "—", "Exact string replacement."],
 ];
 
 const SHELL = [
-  ["shell", "command", "timeout", "Run a shell command. Default timeout 5 minutes. Worker tasks are sandboxed; output previews retain a bounded excerpt for recognized diagnostics, incomplete process or pipe outcomes are reported as unknown, and supervisor loss may preserve only a recoverable preview."],
+  ["shell", "command", "timeout", "Run a shell command. Default timeout 5 minutes. Execution requires the Linux bubblewrap sandbox; output previews retain a bounded excerpt for recognized diagnostics, incomplete process or pipe outcomes are reported as unknown, and supervisor loss may preserve only a recoverable preview."],
   ["git", "action", "operations, message, files, file, staged, n, create, switch, pop, force", "Structured Git operations; batch accepts only read-only status, diff, and log actions."],
 ];
 
@@ -48,7 +52,8 @@ const DELEGATION = [
   ["subagent", "task", "role, mode, context, verify, agent, dependencies, timeoutMs, model", "Spawn a bounded specialist worker."],
   ["ask_agent", "question", "agent, broadcast", "Ask configured specialists in the background. Returns handles immediately."],
   ["moa", "prompt", "systemPrompt, referenceModels, aggregatorModel", "Several models answer independently; one synthesizes."],
-  ["workflow", "script", "name", "Run a dynamic workflow script."],
+  ["workflow", "script, scriptPath or name", "args, resumeFromRunId, timeoutMs, maxTokens, maxCostUsd", "Run or resume a dynamic workflow."],
+  ["code_mode", "script", "args", "Combine permitted tools in an isolated JavaScript runtime. Enable with /features codeMode on."],
 ];
 
 const INTERACTION = [
@@ -59,9 +64,13 @@ const STATE = [
   ["memory", "action, target", "content, match", "Read or modify the memory store. target is agent or user."],
   ["update_knowledge", "section, content", "—", "Record knowledge under a named section."],
   ["todo", "action", "title, id, status, operations", "Manage the session todo list, including ordered batches."],
-  ["create_goal", "objective", "maxTokens", "Create a persistent goal with an optional token budget."],
+  ["step", "active, done", "—", "Label the current group of tool calls in the terminal."],
+  ["session_search", "query or reference", "limit", "Search retained sessions or follow a returned reference."],
+  ["session_evidence", "—", "id, start_char, max_chars", "List or read retained requests, decisions and tool evidence."],
+  ["record_claim", "statement, status, evidence", "supersedes", "Record a session claim and its supporting or refuting evidence."],
+  ["create_goal", "objective", "tokenBudget", "Create a persistent goal with an optional token budget."],
   ["get_goal", "—", "—", "Read the current goal."],
-  ["update_goal", "status", "blockedReason", "Update goal status. blockedReason is required when status is blocked."],
+  ["update_goal", "status", "blocker, completion_summary", "Record why a goal is blocked or how it was completed."],
   ["write_plan", "content", "—", "Write a plan document."],
   ["submit_plan", "path", "summary", "Submit a written plan for approval."],
 ];
@@ -281,6 +290,13 @@ export default function Tools() {
             tool starts only configurations you add to the project launch file; it does not create that file for you.
             See <a href="/docs/browser-automation">Browser automation</a> for supported actions and approval details.
           </p>
+        </section>
+
+        <section id="code-mode">
+          <h2><span className="anchor">#</span>Combine tools with Code Mode</h2>
+          <p>Enable <code className="inline">/features codeMode on</code> to let the agent call <code className="inline">code_mode</code>. The script receives <code className="inline">tool(name, args)</code>, <code className="inline">log(value)</code> and frozen input arguments. Return a JSON-serializable value. Each nested call uses the normal permission, hook and audit paths.</p>
+          <CodeBlock lang="javascript">{'const result = await tool("glob", { pattern: "src/**/*.ts" });\nreturn result;'}</CodeBlock>
+          <p>The runtime bounds execution time, memory, result size and tool calls. It has no direct host filesystem, process or network API.</p>
         </section>
 
         <section id="delegation">

@@ -37,7 +37,7 @@ const LIMITATIONS = [
   ["Unknown is displayed like tiny", "Zero tracked cost formats as <$0.0001 even when usage metadata was unavailable."],
   ["Per-response rate", "Each response is priced at the model and peak/off-peak rate active when it arrived; switching model does not reprice earlier usage."],
   ["Fallback pricing", "Unknown, local, Bedrock and Vertex model IDs use flash rates in the estimator."],
-  ["No headless field", "The pipe JSON envelope contains output and tool names, not usage or cost."],
+  ["Headless usage", "The --jsonl terminal event carries usage and its availability. Legacy --json carries output and tools."],
 ];
 export default function CostAccounting() {
   return (
@@ -218,12 +218,7 @@ export default function CostAccounting() {
 
         <section id="agents">
           <h2><span className="anchor">#</span>Subagents, workflows and MoA</h2>
-          <p>
-            Subagent loops sum provider-reported total tokens for their own task records. A task marks usage as
-            available only when its accumulated token total is greater than zero. It does not currently attach
-            a calculated cost to that task record, so a requested cost budget cannot be enforced when no cost
-            metric exists.
-          </p>
+          <p>Per-task token and cost limits apply to workers. Aggregate limits account for requests charged to the shared group. When usage for a dimension is unknown, its subtotal is incomplete and cannot safely admit further work under a cap for that dimension.</p>
           <p>
             Workflow accounting aggregates the usage returned by its agent calls. Missing cost values contribute
             zero to the workflow total. MoA records token availability independently and explicitly reports cost
@@ -238,18 +233,8 @@ export default function CostAccounting() {
 
         <section id="headless">
           <h2><span className="anchor">#</span>Headless limitations</h2>
-          <p>
-            Pipe mode uses the same primary counters internally while it runs, but exposes no command or output
-            field that returns them before the one-shot process exits. Its JSON success envelope contains only
-            <code className="inline">ok</code>, <code className="inline">output</code> and
-            <code className="inline">tools</code>.
-          </p>
-          <CodeBlock lang="json">{"{\"ok\":true,\"output\":\"Analysis complete.\",\"tools\":[\"grep\",\"read_file\"]}"}</CodeBlock>
-          <p>
-            Asking the model to mention token use is not equivalent to reading the private session counters.
-            For CI chargeback, collect usage from the provider or gateway rather than attempting to derive it
-            from output length or tool count.
-          </p>
+          <p>Use <code className="inline">deepseek --pipe --jsonl</code> and read usage from the terminal done or error event. Tokens and cost have independent availability statuses. An unavailable value reports insufficient provider data; a partial value is a subtotal.</p>
+          <p>Legacy JSON returns ok, output and tools on success. See <a href="/docs/json-output#jsonl">the event format</a> for costEstimated and the available fields.</p>
         </section>
 
         <section id="interpretation">

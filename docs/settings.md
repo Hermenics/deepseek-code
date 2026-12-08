@@ -17,6 +17,7 @@ Legacy credentials remain in `~/.deepseek/config.json`. Saved provider profiles,
 ## Top-level schema
 
 ```text
+budget         broke | comfortable (default) | loaded
 provider       provider name, endpoint, region/profile, project/location, timeout
 model          default and subagent model, maxOutputTokens (max_tokens ceiling; DeepSeek API defaults to 32768, or 8192 at low effort), temperature (0–2, provider default when unset)
 interaction    defaultMode: build | plan | review | auto
@@ -24,13 +25,16 @@ compaction     enabled, threshold (0.70–0.95)
 promptRefiner  enabled, model, minimumLength, excludeTypes
 permissions    allow, deny, suppress, autoApproveLowRisk
 risk           enabled, thresholds, custom rules
-agents         default, additionalDirectories, basePrompt, concurrency, permissionPolicy
+agents         default, additionalDirectories, basePrompt, concurrency, delegation limits, per-task and aggregate budgets, permissionPolicy
 memory         enabled, scope: user | project
 sessions       retention, autoResume: off | project-last
 git            checkpoint, worktree, branchPattern, reviewDiff, generatedPatterns
 lsp            user-scoped language-server commands and timeout
 mcp            user-scoped opt-in to load project and plugin MCP configs (disabled by default)
 interface      theme, language, vim, density, motion, visibility, status bar
+goal           maxContinuations
+workflows      enabled
+keybindings    custom shortcuts (also accepted under interface.keybindings)
 hooks          PreToolUse, PostToolUse and SessionStart
 ```
 
@@ -38,9 +42,13 @@ Arrays of permission and risk rules inherit. `permissions.suppress` can suppress
 
 `permissions.autoApproveLowRisk` is honored only at User scope. Project and Local values are ignored and reported as a settings warning.
 
+The `budget` preset sets defaults for spending, reasoning and delegation. An explicit setting overrides its preset. For example, use `agents.maxTokens` and `agents.maxCostUsd` to cap a task, or `agents.maxAggregateTokens` and `agents.maxAggregateCostUsd` to cap the shared group. When a provider omits usage for a capped dimension, the group cannot safely admit further work against that limit.
+
 ## Provider profiles and feature flags
 
 Provider profiles are saved in `~/.deepseek/provider-profiles.json`. Their **Image input** field has three states: **Auto** follows the built-in model catalog, **On** forces image sending (use it only with an endpoint that accepts images), and **Off** disables image input for that profile.
+
+Enable `/features codeMode on` to let the agent combine permitted tools in a bounded JavaScript runtime. Code Mode is off by default.
 
 Experimental feature flags are separate from settings and stored in `~/.deepseek/features.json`. The browser is off by default; enable it with `/features browser on`. This exposes the agent browser and `dev_server` tools in supported modes. See the browser and `launch.json` guide in the [README](../README.md#experimental-browser).
 

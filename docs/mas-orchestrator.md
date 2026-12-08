@@ -26,6 +26,10 @@ The runtime enforces these invariants:
 - Cleanup is scoped to a registered worktree. Dirty, changed-after-integration or ignored work is preserved.
 - Task events and snapshots redact credential-shaped values before persistence.
 
+## Shared budgets and side questions
+
+Per-task limits bound individual workers. Aggregate limits account for work charged to the same group, including concurrent provider requests. An explicit `/btw` question takes a read-only conversation snapshot and may finish while the main stream is open. It has its own cancellation signal. A binding budget can serialize or refuse a request. Saved group state distinguishes missing token usage from missing cost data and from tasks that never called a provider.
+
 ## Components
 
 `TaskRegistry` owns records and scheduling. `TaskHandle` exposes `status`, `awaitResult`, `cancel`, `sendMessage`, `resume` and `getResult`. `TaskMailbox` deduplicates by message ID and tracks acknowledgement. `TaskEventSink` emits versioned events in memory and, optionally, JSONL. `TaskWorkspaceManager` creates and integrates per-task worktrees. `TaskSnapshotStore` atomically persists a session. `OrchestratorSession` composes the components and provides the execution context passed to tools.

@@ -42,6 +42,8 @@ const PIPE_FORMS = [
   ["echo \"task\" | deepseek --pipe", "Prompt from stdin."],
   ["deepseek --pipe \"task\"", "Prompt from arguments."],
   ["cat file.ts | deepseek --pipe \"explain\"", "Argument is the instruction, stdin is the data."],
+  ["deepseek --pipe --jsonl \"task\"", "Versioned events, including usage on the terminal event."],
+  ["deepseek --pipe --output-schema ./result.schema.json \"task\"", "Validate the final assistant reply."],
   ["echo \"task\" | deepseek --pipe --json", "One JSON object on stdout."],
 ];
 
@@ -114,11 +116,7 @@ export default function CliReference() {
             machinery. That is why pipe mode starts fast and why it cannot be combined with interactive
             forms.
           </p>
-          <p>
-            <b><code className="inline">--pipe</code> and <code className="inline">--json</code> are stripped
-            before the rest is parsed.</b> Everything else sees an argument list with those removed, so their
-            position on the command line does not matter.
-          </p>
+          <p>The headless parser removes its format and schema options before joining the remaining prompt arguments. Choose one of <code className="inline">--json</code> and <code className="inline">--jsonl</code> for machine-readable output.</p>
           <p>
             <b>Subcommands are matched on the first argument only.</b>{" "}
             <code className="inline">deepseek doctor</code> runs diagnostics;{" "}
@@ -252,7 +250,7 @@ $ deepseek --resume               # project-scoped interactive picker`}</CodeBlo
             tool did not understand me".
           </p>
           <CodeBlock lang="bash">{`$ deepseek doctor
-✓ Runtime: Bun 1.1.38
+✓ Runtime: Bun 1.4.0
 ✓ Workspace: /home/you/proj
 ✓ Git: available
 ✗ ripgrep: not found on PATH; search may be slower
@@ -298,11 +296,7 @@ $ deepseek --resume               # project-scoped interactive picker`}</CodeBlo
             begins, separate from the instruction it should <em>follow</em>. With neither argument nor stdin
             you get usage and exit 1.
           </p>
-          <p>
-            Progress goes to <b>stderr</b> as <code className="inline">[tool] &lt;name&gt;</code> lines, so you
-            can watch a long run without polluting the stdout you are parsing. Full detail in{" "}
-            <a href="/docs/headless">Headless mode</a>.
-          </p>
+          <p>Text and legacy JSON send tool names to stderr. JSON Lines emits a <code className="inline">tool_call</code> event on stdout.</p>
         </section>
 
         <section id="json">
@@ -328,20 +322,12 @@ $ deepseek --resume               # project-scoped interactive picker`}</CodeBlo
             </table>
           </div>
           <CodeBlock lang="bash">{`$ deepseek --pipe --json "list every TODO in src/" | jq -r .output`}</CodeBlock>
-          <p>
-            Missing provider configuration and an empty prompt are handled as{" "}
-            <code className="inline">ok: false</code> objects on stdout. Other runtime or provider failures
-            are not guaranteed to emit JSON, so a consumer must check the exit code and tolerate empty or
-            non-JSON stdout on failure.
-          </p>
+          <p>Handled input, provider and schema errors return <code className="inline">ok: false</code> in legacy JSON or a terminal <code className="inline">error</code> in JSON Lines. See <a href="/docs/json-output#jsonl">JSON Lines events</a> for usage and partial output.</p>
         </section>
 
         <section id="safety">
           <h2><span className="anchor">#</span>The pipe-mode safety default</h2>
-          <p>
-            Before loading configuration or reading input, headless mode installs a shell confirmation
-            policy that <b>always refuses</b> operations requiring an interactive decision.
-          </p>
+          <p>The headless runner supplies no interactive approval handler. Design automation around the permissions already granted in its workspace.</p>
           <p>
             Every shell command that would require a confirmation is denied. Not queued, not auto-approved.
             The interactive gate is a real control, and the correct behavior when it cannot be presented is

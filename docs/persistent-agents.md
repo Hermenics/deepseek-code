@@ -4,6 +4,10 @@ DeepSeek Pods brings persistent AI teammates to DeepSeek Code. Give each Pod a p
 
 The existing `Agent`, `OrchestratorSession` and `WorkflowManager` remain the execution engine. The supervisor owns durable incoming work; it does not introduce a second implementation of subagent execution. SQLite uses the existing kernel store and migration runner. A separate worker process per active bot isolates the existing process-scoped goal, todo, checkpoint and browser state.
 
+## Open the workspace
+
+Run `deepseek pods serve --web` to start the supervisor and open the browser workspace, or use `/pods` from the interactive CLI. A Pod keeps its messages and notes across visits. Queued work and schedules require the supervisor and its host to stay running. For command examples, see [terminal usage](#terminal-usage). For remote access, see [install on a server you control](#install-on-a-server-you-control).
+
 ## Delivery and evidence
 
 The initial delivery checklist below is separate from the ongoing [deep review and competitor comparison](persistent-agents-review.md). That review records additional corrections, verification and remaining capability gaps; it does not certify full commercial-product parity.

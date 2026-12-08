@@ -1,4 +1,4 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import { Routes, Route } from "react-router-dom";
 import useLenis from "./lib/useLenis";
 import Header from "./components/landing/Header";
@@ -9,7 +9,8 @@ import ChapterIII from "./components/landing/ChapterIII";
 import Marquee from "./components/landing/Marquee";
 import Quickstart from "./components/landing/Quickstart";
 import Footer from "./components/landing/Footer";
-import DocsApp from "./docs/DocsApp";
+
+const DocsApp = lazy(() => import("./docs/DocsApp"));
 
 function Landing() {
   useLenis();
@@ -34,7 +35,11 @@ function Landing() {
 export default function App() {
   return (
     <Routes>
-      <Route path="/docs/*" element={<DocsApp />} />
+      <Route path="/docs/*" element={
+        <Suspense fallback={<main role="status">Loading documentation…</main>}>
+          <DocsApp />
+        </Suspense>
+      } />
       <Route path="*" element={<Landing />} />
     </Routes>
   );

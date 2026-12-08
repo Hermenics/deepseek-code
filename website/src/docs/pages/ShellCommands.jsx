@@ -59,10 +59,7 @@ Report each exact command and exit result; do not install anything.`}</CodeBlock
             result and capped at 50,000 characters. A successful command with no output returns
             <code className="inline">(no output)</code>.
           </p>
-          <Note>
-            A timeout is a safety bound, not a background-job feature. Use workflows or background tasks for
-            work that must remain observable and controllable while the main session continues.
-          </Note>
+          <Note>Pass <code className="inline">background: true</code> to start a long command and receive a task ID. Use <code className="inline">stream_task_id</code> with its cursor to read progress and <code className="inline">output_id</code> for retained output.</Note>
         </section>
 
         <section id="authorization">
@@ -83,11 +80,7 @@ Report each exact command and exit result; do not install anything.`}</CodeBlock
 
         <section id="workers">
           <h2><span className="anchor">#</span>Worker sandbox</h2>
-          <p>
-            Non-coordinator tasks run shell commands inside a Bubblewrap sandbox when supported. The worker
-            sees its workspace at a fixed mount, receives a fresh temporary home and temp directory, has no
-            inherited secrets, and has network, process, IPC, and host identity namespaces isolated.
-          </p>
+          <p>The shell tool requires Linux and a working bubblewrap sandbox for coordinator and worker commands. If it cannot establish isolation, it fails before executing. The caller’s role and workspace policy determine write and network access.</p>
           <p>
             Research/test workers receive a read-only workspace. A writer with a real Git worktree receives
             a writable workspace. Serialized-writer fallback deliberately blocks shell writes, because path

@@ -24,6 +24,8 @@ const GROUPS = [
       ["/goal [<objective>|edit|pause|resume|clear] [--turns <n>]", "Set, view, or manage a persistent goal; --turns limits auto-continuations"],
       ["/model [name]", "Switch model — interactive picker without an argument, or directly by name"],
       ["/effort [low|high|max|auto]", "Set the reasoning effort level"],
+      ["/revise <objective>", "Change the objective of an unfinished goal"],
+      ["/steer <instruction>", "Interrupt the active turn and prioritize a correction"],
       ["/btw <question>", "Ask a quick side question without interrupting the agent"],
     ],
   },
@@ -60,7 +62,8 @@ const GROUPS = [
   {
     title: "Tasks & workflows",
     items: [
-      ["/task <id> <action>", "Inspect or control a task — status, cancel, resume, result, message, integrate, cleanup"],
+      ["/task <id> <action>", "Inspect or control a task — status, cancel, resume, result, message, integrate, cleanup, reconcile"],
+      ["/pods", "Open the persistent Pods workspace in a browser"],
       ["/tasks", "Show the session task DAG"],
       ["/background <prompt>", "Run a prompt in the background through the workflow runtime"],
       ["/batch <prompt> -- <prompt>", "Run independent prompts in parallel through a workflow (up to 17)"],

@@ -31,7 +31,7 @@ const COMPLETION = [
   ["Response with tools", "Tools run, results enter model context, and another provider request begins."],
   ["Empty first choice", "Completion fires without adding assistant text."],
   ["Abort", "Partial streamed text is saved when present; completion fires."],
-  ["Proxy error event", "A visible warning becomes assistant output; completion fires."],
+  ["Reported provider failure", "Terminal pipe error. Some earlier text may have streamed."],
   ["Iteration 101", "The run throws after recording a maximum-iteration error."],
 ];
 export default function StreamingBehavior() {
@@ -195,18 +195,9 @@ export default function StreamingBehavior() {
             never retried. A failure thrown later while consuming an already-created stream is not wrapped by
             that retry loop and propagates unless it is recognized as an abort.
           </p>
-          <p>
-            On a streaming abort, already collected assistant or reasoning content is saved, then completion
-            fires. On a non-streaming abort during the request, completion fires without a response. In JSON
-            pipe mode these paths can therefore produce <code className="inline">ok: true</code> with partial or
-            empty output.
-          </p>
-          <p>
-            A provider proxy can also return an error as a normal stream event instead of throwing. That event
-            becomes visible assistant text prefixed with a warning, history is saved, and completion fires. It
-            is a soft completion rather than a process failure.
-          </p>
-          <CodeBlock lang="json">{"{\"ok\":true,\"output\":\"⚠ Proxy error: upstream overloaded\",\"tools\":[]}"}</CodeBlock>
+          <p>The interactive UI may show earlier text from an interrupted run. Automation should consume the terminal event or process status to tell a completed answer from partial output.</p>
+          <p>A provider can report an error after sending text. Pipe mode propagates the reported failure. Plain text may already contain partial output; JSON Lines ends with an error event and its partialOutput flag.</p>
+          <CodeBlock lang="json">{'{"ok":false,"error":"upstream overloaded"}'}</CodeBlock>
           <Note>
             Automation should not equate a completed JSON envelope with a complete model answer. Apply a
             semantic check when partial output or a visible warning is unacceptable.
@@ -215,22 +206,13 @@ export default function StreamingBehavior() {
 
         <section id="backpressure">
           <h2><span className="anchor">#</span>Backpressure and consumers</h2>
-          <p>
-            Plain-mode token writes, tool-progress writes and the final success envelope use direct stream
-            writes. Their boolean backpressure result is not awaited. Only early handled error output goes
-            through an explicit drain-aware write.
-          </p>
-          <p>
-            Normal local pipes usually buffer successfully, but the implementation does not promise producer
-            throttling for a permanently slow consumer. JSON mode reduces the number of stdout writes to one at
-            completion, at the cost of retaining the full assistant output in memory.
-          </p>
-          <CodeBlock lang="bash">{"# Keep stderr out of a slow structured consumer\ndeepseek --pipe --json \"analyze the repository\" \\\n  2> progress.log \\\n  | jq -r .output > report.md"}</CodeBlock>
+          <p>Plain text goes to stdout as each chunk arrives. A slow reader can cause data to accumulate. In version 0.18.0 the process can exit successfully before all buffered text reaches the reader. For scripts using that version, choose JSON Lines, read through EOF, and require a final <code className="inline">done</code> event and a successful exit.</p>
+          <p>Legacy JSON accumulates the response for a single envelope. JSON Lines writes events in order and exposes terminal success or failure. See <a href="/docs/json-output#jsonl">JSON Lines events</a>.</p>
         </section>
 
         <section id="timeline">
           <h2><span className="anchor">#</span>End-to-end timeline</h2>
-          <CodeBlock lang="text">{"1. Read stdin to EOF and build one user message\n2. Optionally refine the prompt\n3. Start provider request\n4. Record reasoning, assistant text, tool fragments and usage\n5. If tools exist: execute them, append results, return to step 3\n6. Save the final response and run end-of-turn work\n7. Emit newline or JSON from the completion callback\n8. Shut down the agent and exit"}</CodeBlock>
+          <CodeBlock lang="text">{"1. Read stdin to EOF and build one user message\n2. Optionally refine the prompt\n3. Start provider request\n4. Record reasoning, assistant text, tool fragments and usage\n5. If tools exist: execute them, append results, return to step 3\n6. Save the final response and run end-of-turn work\n7. Validate the final reply if requested and finish the selected stdout format\n8. Shut down the agent and exit"}</CodeBlock>
           <p>
             This ordering explains the observable contract: no tool begins before its response finishes,
             stderr can continue between assistant-text segments, JSON waits for all iterations, and a single

@@ -23,7 +23,7 @@ const CONFIG_FIELDS = [
 ];
 
 const CHECKS = [
-  ["/doctor", "Parses .deepseek/mcp.json and counts keys under servers."],
+  ["/doctor", "Checks the servers object and lists the catalog of approved, enabled servers."],
   ["/tools", "Shows tools actually discovered from successful server connections."],
   ["Startup warning", "Lists each server that failed to connect, validate or enumerate tools."],
   ["Audit JSONL", "Records mcp_server_load only after a successful connection."],
@@ -246,7 +246,7 @@ Everything looks ready.`}</CodeBlock>
             <li>Project definitions use <code className="inline">.deepseek/mcp.json</code>; plugins can carry <code className="inline">.mcp.json</code> or manifest <code className="inline">mcpServers</code>. There is no separate user-level server-definition file.</li>
             <li>There is no MCP-specific reload command for edited project JSON; reinitialize the agent. Plugin install, update and removal refresh plugin MCP sources live.</li>
             <li>Supported transports are stdio and Streamable HTTP only.</li>
-            <li>There is no complete mcp.json schema validator; /doctor checks JSON syntax and server count only.</li>
+            <li>There is no complete mcp.json schema validator; /doctor checks the servers object and separately probes the catalog of approved servers.</li>
             <li>HTTP configuration accepts a URL only—no headers, OAuth settings or per-server timeout fields.</li>
             <li>Connection and tool enumeration use a bounded 10-second default startup timeout.</li>
             <li>The fixed 30-second timeout applies to tool calls and does not cancel the underlying SDK request.</li>

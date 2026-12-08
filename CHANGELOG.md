@@ -2,7 +2,31 @@
 
 ## Unreleased
 
+- Fixed: The demo recorder can stage its refreshed GIF and MP4 after a version bump.
+- Fixed: Directory listings distinguish a full page from a truncated one. Ignore rules also apply to workspace names beginning with two dots.
+- Changed: Glob searches bound concurrent filesystem checks. The terminal reuses Unicode character boundaries for cursor navigation. The website loads its documentation bundle when a reader opens the docs.
+
+## 0.18.0
+
+- Changed: Explicit `/btw` questions can complete while the main response streams, within the shared budget.
 - Changed: DeepSeek Pods has a dedicated browser workspace with global search, a reading view for conversations, and mobile navigation. Use `/pods` inside the terminal interface or `deepseek pods serve --web`.
+
+## 0.17.0
+
+- Added: Opt-in Code Mode runs JavaScript in an isolated QuickJS runtime and dispatches individual tool calls through the normal permission checks.
+
+## 0.16.0
+
+- Added: The interactive CLI can present form requests from MCP servers and return the user's response.
+
+## 0.15.0
+
+- Added: Headless runs can stream versioned JSON Lines events and validate the final reply against a local JSON Schema.
+- Added: Delegated work can share aggregate token and cost limits.
+
+## 0.14.0
+
+- Added: `web_search` finds web results for a query alongside the existing `web_fetch` URL reader.
 
 ## 0.13.6
 

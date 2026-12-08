@@ -16,6 +16,8 @@ const CHECKS = [
   ["ripgrep", "rg found on PATH — missing only slows search down"],
   ["Credentials", "Saved credentials found in ~/.deepseek/config.json"],
   ["Settings", "User settings file exists or merged settings resolve"],
+  ["Provider catalog", "Checks model catalog access on the configured endpoint"],
+  ["MCP catalog", "Lists tools from approved servers when enabled"],
   ["MCP config", ".deepseek/mcp.json parses (none configured is fine)"],
 ];
 
@@ -96,7 +98,7 @@ export default function Troubleshooting() {
           <CodeBlock lang="text">{`$ deepseek doctor
 DeepSeek Code doctor · /home/you/project
 
-✓ Runtime: Bun 1.2.15
+✓ Runtime: Bun 1.4.0
 ✓ Workspace: /home/you/project
 ✓ Git: available
 ✗ ripgrep: not found on PATH; search may be slower

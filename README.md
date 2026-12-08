@@ -93,6 +93,8 @@ The host account must have passwordless `sudo` for one-time OS package installat
 - Node.js 18+ (starts Bun without loading the current project's `.env` or `bunfig.toml`)
 - A supported LLM provider (see below)
 
+Browse the [documentation index](docs/README.md) for installation, automation, settings and contributor guides.
+
 ## Providers & authentication
 
 | Provider | How to authenticate | Env / config keys |
@@ -120,12 +122,12 @@ Each provider also exposes provider-specific models (Bedrock, Vertex, local).
 | Command | Description |
 |---------|-------------|
 | `/model` | Switch model |
-| `/agent` | Spawn a sub-agent |
+| `/agent` | Select the configured primary agent for this session |
 | `/memory` | Manage persistent memory |
 | `/plan` | Enter plan mode |
 | `/review` | Code review |
 | `/vim` | Toggle vim keybindings |
-| `/theme` | Change color theme |
+| `/btw <question>` | Ask a side question while the main turn runs |
 | `/tools` | List available tools |
 | `/doctor` | Check runtime, workspace, credentials, settings, and MCP configuration |
 | `/verify` | Run the detected project test command |
@@ -138,9 +140,16 @@ Each provider also exposes provider-specific models (Bedrock, Vertex, local).
 
 ## Built-in tools
 
-The agent has access to these tools out of the box:
+Use `/tools` to see the tools available to the current agent. Availability depends on its role, enabled features and permissions.
 
-`ReadFile` · `WriteFile` · `EditFile` · `PatchFile` · `Shell` · `Glob` · `Grep` · `Lsp` · `Git` · `ReadFolder` · `WebFetch` · `WebSearch` · `Skill` · `SubAgent` · `AskAgent` · `Workflow` · `Memory` · `Todo` · `Introspect` · `MoA` · `AskUserQuestions`
+| Task | Tools |
+| --- | --- |
+| Inspect the workspace and the web | `read_file`, `read_folder`, `glob`, `grep`, `lsp`, `web_search`, `web_fetch` |
+| Make and check changes | `write_file`, `edit_file`, `patch_file`, `git`, `shell` |
+| Find capabilities and coordinate work | `skill`, `discover_tools`, `subagent`, `ask_agent`, `workflow` |
+| Recover evidence and track progress | `session_search`, `session_evidence`, `record_claim`, `todo`, `step` |
+
+Enable `/features codeMode on` to expose `code_mode`. Its isolated JavaScript runtime can combine existing tools in one script. Each nested call still uses the caller's permissions and approval policy.
 
 Shell command execution currently requires Linux with a working bubblewrap sandbox. On macOS, Windows, or a Linux host where the sandbox cannot start, commands fail closed before execution.
 
@@ -190,7 +199,7 @@ The same `configurations` format works in either launch file. `.deepseek/launch.
 ```bash
 git clone https://github.com/Hermenics/deepseek-code.git
 cd deepseek-code
-bun install
+bun install --frozen-lockfile
 ```
 
 ### Commands
@@ -285,7 +294,7 @@ Contributions are welcome! Here's how to get started:
 
 ### Reporting bugs
 
-File a [GitHub issue](https://github.com/Hermenics/deepseek-code/issues) with steps to reproduce, or use `/help` inside the TUI.
+File a [GitHub issue](https://github.com/Hermenics/deepseek-code/issues) with steps to reproduce, and include your CLI version. Use `/help` inside the TUI for command help.
 
 ---
 

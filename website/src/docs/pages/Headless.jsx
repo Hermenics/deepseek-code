@@ -20,8 +20,8 @@ const INVOCATIONS = [
 ];
 
 const STREAMS = [
-  ["stdout", "The model's answer — or one JSON object with --json.", "Safe to pipe into another program."],
-  ["stderr", "[tool] <name> lines as tools run, and errors in non-JSON mode.", "Progress you can watch without corrupting stdout."],
+  ["stdout", "Assistant text, the --json envelope or --jsonl events.", "Parse the format you selected."],
+  ["stderr", "Text errors and [tool] progress in text and legacy JSON modes.", "JSON Lines reports tool calls as events on stdout."],
   ["stdin", "Read to EOF before the run starts.", "Wrapped in a fenced block when combined with an argument prompt."],
 ];
 
@@ -100,12 +100,7 @@ export default function Headless() {
             With neither an argument nor stdin, you get usage and exit code 1:
           </p>
           <CodeBlock lang="text">{`Usage: echo "task" | deepseek --pipe OR deepseek --pipe "task"`}</CodeBlock>
-          <p>
-            Argument parsing is minimal: <code className="inline">--pipe</code> and{" "}
-            <code className="inline">--json</code> are removed, and <b>everything else is joined with spaces</b>{" "}
-            into the prompt. So <code className="inline">deepseek --pipe fix the failing test</code> works
-            without quotes — though quoting is safer once your prompt contains shell metacharacters.
-          </p>
+          <p>Pass <code className="inline">--pipe</code> and choose text (default), <code className="inline">--json</code> or <code className="inline">--jsonl</code>. Add <code className="inline">--output-schema &lt;path&gt;</code> to validate the final reply. The remaining arguments form the prompt.</p>
         </section>
 
         <section id="composition">
@@ -154,21 +149,14 @@ export default function Headless() {
               </tbody>
             </table>
           </div>
-          <p>
-            The split matters in practice. Tool progress goes to stderr <b>always</b> — including in JSON
-            mode — so you can watch a long run without polluting the output you are parsing:
-          </p>
+          <p>Use stderr for human-readable progress in text and legacy JSON modes. JSON Lines emits tool activity alongside token and terminal events on stdout.</p>
           <CodeBlock lang="bash">{`deepseek --pipe --json "audit src/auth" > result.json    # progress still visible
 deepseek --pipe --json "audit src/auth" 2>/dev/null      # completely silent`}</CodeBlock>
           <p>
             Tool <em>results</em> never reach any stream. They go into the agent's context, which is where
             they belong — the answer is the product, not the intermediate reads.
           </p>
-          <p>
-            The two handled preflight errors use a drain-aware writer. Streaming tokens, tool progress and
-            the success object currently write directly, so consumers should keep stdout and stderr open
-            until the process exits rather than assuming every write is individually awaited.
-          </p>
+          <p>Text mode preserves trailing newlines from the model and adds one if the answer has none. Read stdout through EOF. For machine-readable completion, use JSON Lines and check the terminal event and exit status.</p>
         </section>
 
         <section id="json">
@@ -195,12 +183,7 @@ deepseek --pipe --json "audit src/auth" 2>/dev/null      # completely silent`}</
           </div>
           <CodeBlock lang="json">{`{"ok":true,"output":"Three issues found…","tools":["grep","read_file","read_file"]}`}</CodeBlock>
           <CodeBlock lang="json">{`{"ok":false,"error":"DEEPSEEK_API_KEY not set and no saved config found"}`}</CodeBlock>
-          <p>
-            The current JSON entry point emits <code className="inline">ok: false</code> for exactly two
-            handled preflight failures: missing provider configuration and an empty prompt. Other runtime or
-            provider failures are not guaranteed to produce a JSON envelope, so consumers must also check the
-            exit code and tolerate empty or non-JSON stdout on failure.
-          </p>
+          <p>Handled input, configuration, provider, turn and schema failures produce an error envelope and exit status 1. For streaming consumers, the <a href="/docs/json-output#jsonl">JSON Lines reference</a> describes terminal events and usage.</p>
           <p>
             The <code className="inline">tools</code> array records tool-call callbacks in order. It is useful
             telemetry, but a name can represent a blocked or failed call; it is not proof that the operation
@@ -210,10 +193,7 @@ deepseek --pipe --json "audit src/auth" 2>/dev/null      # completely silent`}</
 
         <section id="safety">
           <h2><span className="anchor">#</span>The safety default</h2>
-          <p>
-            Before loading configuration or reading input, headless mode installs a shell confirmation
-            policy that always refuses operations requiring an interactive decision.
-          </p>
+          <p>Headless runs have no interactive approval handler. A request requiring confirmation cannot pause for a response.</p>
           <p>
             Every shell command that would require a confirmation is <b>denied</b>. Not queued, not
             auto-approved — denied.
@@ -242,11 +222,7 @@ deepseek --pipe --json "audit src/auth" 2>/dev/null      # completely silent`}</
           <h2><span className="anchor">#</span>Exit codes</h2>
           <CodeBlock lang="text">{`0    the run completed
 1    no provider configured, no prompt supplied, or the run failed`}</CodeBlock>
-          <p>
-            Exit code 1 is set for a missing{" "}
-            <code className="inline">DEEPSEEK_API_KEY</code> with no saved config, for the usage error, and for a
-            failed run.
-          </p>
+          <p>The runner returns status 1 on handled failures, including invalid options, missing input, reported provider errors, consent that aborts the turn, or a final schema mismatch. An individual blocked tool can also return a result that the agent handles during a successful turn.</p>
           <p>
             Note carefully: the exit code reflects whether the <b>agent ran</b>, not whether it{" "}
             <b>liked what it found</b>. A code review that finds twelve critical bugs exits 0 — it did its

@@ -60,41 +60,33 @@ export default function Installation() {
         <section id="prereqs">
           <h2><span className="anchor">#</span>Prerequisites</h2>
           <ul className="capabilities">
-            <li><b>Bun</b> 1.1 or newer — declared in <code className="inline">engines</code>, and the runtime the binary executes under</li>
+            <li><b>Bun</b> 1.4.0 or newer — declared in <code className="inline">engines</code>, and the runtime the binary executes under</li>
             <li><b>git</b> — required for <a href="/docs/worktrees">worktrees</a> and the Git tool</li>
             <li><b>ripgrep</b> — optional, makes search noticeably faster</li>
-            <li><b>Node.js 18+</b> — only for npm publishing or building from source</li>
+            <li><b>Node.js 18+</b> — starts the installed CLI</li>
             <li>A supported LLM provider (see <a href="/docs/providers">Providers</a>)</li>
           </ul>
-          <p>
-            Everything except Bun and a provider is optional. <code className="inline">/doctor</code> reports
-            each one and distinguishes a missing requirement from a missing convenience — a{" "}
-            <code className="inline">✗</code> on ripgrep is advisory, a <code className="inline">✗</code> on
-            credentials is not.
-          </p>
+          <p>Check <code className="inline">node --version</code> and <code className="inline">bun --version</code> before starting the CLI. Run <code className="inline">deepseek doctor</code> in the project to check your provider, workspace and optional tools.</p>
         </section>
 
         <section id="platforms">
           <h2><span className="anchor">#</span>Platform support</h2>
-          <p>
-            The packaged CLI now uses a Bun-based launcher instead of a POSIX-only Bash wrapper. Linux, macOS and
-            Windows share the same <code className="inline">deepseek</code> entry point, while platform helpers select
-            the correct shell, clipboard reader, user-state path and search fallback.
-          </p>
+          <p>The installed <code className="inline">deepseek</code> command starts Bun through Node on Linux, macOS and Windows. It uses the bundled runtime configuration so project-local Bun settings cannot run before the CLI initializes.</p>
           <div className="doc-table-wrap">
             <table className="doc-table">
               <thead><tr><th style={{ width: "20%" }}>Platform</th><th style={{ width: "28%" }}>Install/update</th><th>Platform-specific notes</th></tr></thead>
               <tbody>
-                <tr><td><b>Linux</b></td><td><code className="inline">npm install -g</code> or <code className="inline">bun add -g</code></td><td>Uses <code className="inline">$SHELL</code>; Ctrl+V can use xclip, xsel or wl-paste.</td></tr>
-                <tr><td><b>macOS</b></td><td><code className="inline">npm install -g</code> or <code className="inline">bun add -g</code></td><td>Clipboard reads use <code className="inline">pbpaste</code>.</td></tr>
-                <tr><td><b>Windows</b></td><td>PowerShell installer, npm or Bun</td><td>Commands use <code className="inline">COMSPEC</code>; clipboard reads use PowerShell.</td></tr>
+                <tr><td><b>Linux</b></td><td><code className="inline">npm install -g</code> or <code className="inline">bun add -g</code></td><td>Agent shell commands require bubblewrap; Ctrl+V can use xclip, xsel or wl-paste.</td></tr>
+                <tr><td><b>macOS</b></td><td><code className="inline">npm install -g</code> or <code className="inline">bun add -g</code></td><td>Clipboard reads use <code className="inline">pbpaste</code>. Browser automation is supported; the agent shell requires Linux.</td></tr>
+                <tr><td><b>Windows</b></td><td>PowerShell installer, npm or Bun</td><td>Native CLI and PowerShell clipboard support. The agent shell and browser tools are unavailable here.</td></tr>
               </tbody>
             </table>
           </div>
           <p>
             On Windows, download the repository&apos;s <code className="inline">install.ps1</code> and run it from
-            PowerShell. It validates the requested version, prefers npm when available, can be forced to Bun with
-            <code className="inline">DEEPSEEK_INSTALL_PACKAGE_MANAGER=bun</code>, and refuses a Bun install below 1.1.
+            PowerShell. It prefers npm when available. Set <code className="inline">DEEPSEEK_INSTALL_PACKAGE_MANAGER=bun</code> to install with Bun.
+            For latest and stable, the installer checks for Bun 1.4.0 or later when installing with Bun.
+            For an explicit version, it checks only for Bun 1.1 or later. Run <code className="inline">deepseek --version</code> after installation to verify that your runtime can start that release.
           </p>
           <CodeBlock lang="powershell">{'.\\install.ps1 latest\n.\\install.ps1 0.6.18\n$env:DEEPSEEK_INSTALL_PACKAGE_MANAGER = "bun"\n.\\install.ps1 stable'}</CodeBlock>
         </section>

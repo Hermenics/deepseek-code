@@ -11,10 +11,10 @@ const TOC = [
   { id: "ci", label: "CI patterns" },
 ];
 const PIPE_OUTCOMES = [
-  ["Final completion callback", "0", "Includes an ordinary answer and several soft-failure paths."],
+  ["Completed pipe turn", "0", "The selected output was emitted and any requested final schema check passed."],
   ["No saved provider and no API key", "1", "Handled before the agent is created."],
   ["No argument prompt and empty trimmed stdin", "1", "Handled usage error."],
-  ["Thrown provider, initialization, loop or shutdown error", "Nonzero", "No application-level numeric mapping; the runtime terminates the failed entry point."],
+  ["Reported provider error, invalid options or schema failure", "1", "The runner uses the selected protocol for the error."],
   ["Termination by an external signal", "Platform/shell dependent", "Pipe mode installs no signal-to-status normalization."],
 ];
 const COMMANDS = [
@@ -30,7 +30,6 @@ const SOFT_FAILURES = [
   ["A permission rule blocks a tool", "The block result is sent back to the model."],
   ["A confirmation-required tool has no handler", "The model receives a blocked or cancelled result."],
   ["A tool implementation throws", "The error is converted into a tool result and the loop continues."],
-  ["A proxy error arrives as a response chunk", "A warning is emitted as assistant output, then the turn completes."],
   ["The model reports serious findings", "Content severity never changes the process status."],
 ];
 export default function ExitCodes() {
@@ -51,11 +50,7 @@ export default function ExitCodes() {
 
         <section id="meaning">
           <h2><span className="anchor">#</span>What an exit code means</h2>
-          <p>
-            DeepSeek Code uses conventional zero/nonzero process status for explicit top-level command
-            outcomes. In pipe mode, zero means the run reached its completion callback. It is not a verdict on
-            the assistant answer and it is not proof that every requested tool completed.
-          </p>
+          <p>A completed pipe turn returns zero once its final output passes any requested schema check. An answer can still describe serious findings. Use a separate acceptance rule for the contents of a review.</p>
           <CodeBlock lang="bash">{"deepseek --pipe \"review the staged changes\"\nstatus=$?\nprintf 'deepseek status: %s\\n' \"$status\""}</CodeBlock>
           <Note>
             Capture <code className="inline">$?</code> immediately. Any later command, including
@@ -72,12 +67,7 @@ export default function ExitCodes() {
               <tbody>{PIPE_OUTCOMES.map(([outcome, status, behavior]) => <tr key={outcome}><td>{outcome}</td><td><code className="inline">{status}</code></td><td>{behavior}</td></tr>)}</tbody>
             </table>
           </div>
-          <p>
-            After a normal pipe run, the CLI exits with the current
-            <code className="inline">process.exitCode</code>, defaulting to zero. The two preflight errors set it
-            to one. Uncaught exceptions are not translated into a documented DeepSeek-specific code such as 2,
-            64 or 70.
-          </p>
+          <p>Handled input, provider, turn and schema errors set the exit status to 1. External signals have platform-dependent statuses. For a slow stdout reader on version 0.18.0, see <a href="/docs/streaming-behavior#backpressure">text output and buffering</a>.</p>
           <CodeBlock lang="bash">{"deepseek --pipe \"check src\"\ncase $? in\n  0) echo \"turn completed\" ;;\n  1) echo \"known preflight failure, or runtime failure reported as 1\" >&2 ;;\n  *) echo \"process failed or was terminated\" >&2 ;;\nesac"}</CodeBlock>
           <Note>
             Do not infer a detailed error category from status 1. Inspect stderr in plain mode, and inspect any
@@ -93,13 +83,7 @@ export default function ExitCodes() {
               <tbody>{COMMANDS.map(([command, status, condition]) => <tr key={command}><td><code className="inline">{command}</code></td><td><code className="inline">{status}</code></td><td>{condition}</td></tr>)}</tbody>
             </table>
           </div>
-          <p>
-            Top-level dispatch matches the first interactive argument after
-            <code className="inline">--pipe</code> and <code className="inline">--json</code> are removed.
-            Pipe mode is different: its early dispatch wins whenever the raw argument list contains
-            <code className="inline">--pipe</code>, so words such as <code className="inline">doctor</code> or
-            <code className="inline">update</code> become prompt text there.
-          </p>
+          <p>With <code className="inline">--pipe</code> present, the headless option parser handles the invocation. Without it the first positional argument selects a CLI subcommand.</p>
           <CodeBlock lang="bash">{"deepseek doctor; echo \"$?\"       # diagnostic status\ndeepseek --pipe doctor; echo \"$?\" # agent-turn status"}</CodeBlock>
         </section>
 
@@ -126,12 +110,7 @@ export default function ExitCodes() {
 
         <section id="json">
           <h2><span className="anchor">#</span>Exit codes with JSON</h2>
-          <p>
-            For the two handled preflight failures, JSON mode writes
-            <code className="inline">ok: false</code> to stdout and sets status 1. A normal completion writes
-            <code className="inline">ok: true</code> and exits zero. Runtime exceptions do not have a guaranteed
-            JSON envelope, so status must be checked before trusting stdout.
-          </p>
+          <p>A handled failure produces <code className="inline">ok: false</code> with an error message in legacy JSON, or an <code className="inline">error</code> event in JSON Lines. A reader that observed token events must still wait for the terminal event and process exit.</p>
           <CodeBlock lang="bash">{"output_file=$(mktemp)\nif deepseek --pipe --json \"inspect release readiness\" >\"$output_file\"; then\n  jq -e '.ok == true' \"$output_file\" >/dev/null || exit 1\nelse\n  status=$?\n  if jq -e '.ok == false and (.error | type == \"string\")' \"$output_file\" >/dev/null 2>&1; then\n    jq -r '.error' \"$output_file\" >&2\n  else\n    echo \"run failed without a valid JSON error envelope\" >&2\n  fi\n  exit \"$status\"\nfi"}</CodeBlock>
           <Note>
             <code className="inline">ok: true</code> and exit 0 overlap on the normal path, but they answer

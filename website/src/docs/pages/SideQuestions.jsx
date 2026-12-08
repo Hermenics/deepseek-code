@@ -12,7 +12,7 @@ const TOC = [
 
 const COMPARE = [
   ["Normal prompt", "Queued while the main turn is busy", "Can use tools and change the workspace", "Becomes part of the main conversation"],
-  ["/btw question", "Starts immediately", "Cannot use tools or take actions", "Does not redirect the main turn"],
+  ["/btw question", "Opens immediately; the request uses the shared budget", "Cannot use tools or take actions", "Does not redirect the main turn"],
 ];
 
 export default function SideQuestions() {
@@ -33,6 +33,7 @@ export default function SideQuestions() {
 
         <section id="purpose">
           <h2><span className="anchor">#</span>What /btw is for</h2>
+          <p>An explicit side question can finish while the main response is still streaming. It uses a read-only snapshot and its own cancellation signal. A binding token or cost limit may delay or refuse the side request.</p>
           <p>
             Use <code className="inline">/btw</code> when the agent is already working and you want an
             explanation, status clarification, or definition that should not become a new instruction.
