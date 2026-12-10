@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=DeepSeek Pods
+Comment=Open the local Pods workspace
+Type=Application
+Exec=deepseek-pods
+Icon=org.deepseekcode.Pods
+Categories=Development;Utility;
+Terminal=false
+StartupWMClass=org.deepseekcode.Pods

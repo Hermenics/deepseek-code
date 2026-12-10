@@ -15,12 +15,16 @@ if ($Target -notmatch '^(stable|latest|[0-9]+\.[0-9]+\.[0-9]+(-[^\s]+)?)$') {
   exit 1
 }
 
+# Explicit versions keep their own runtime requirements.
+$CurrentRelease = $Target -in @('latest', 'stable')
+$RequiredBunMinor = if ($CurrentRelease) { 4 } else { 1 }
+
 function Test-SupportedBun {
   if (-not (Get-Command bun -ErrorAction SilentlyContinue)) { return $false }
   try {
     $version = (& bun --version 2>$null | Select-Object -First 1).Trim()
     if ($LASTEXITCODE -ne 0 -or $version -notmatch '^(?<major>[0-9]+)\.(?<minor>[0-9]+)') { return $false }
-    return ([int]$Matches.major -gt 1) -or ([int]$Matches.major -eq 1 -and [int]$Matches.minor -ge 1)
+    return ([int]$Matches.major -gt 1) -or ([int]$Matches.major -eq 1 -and [int]$Matches.minor -ge $RequiredBunMinor)
   } catch {
     return $false
   }
@@ -33,7 +37,7 @@ if ([string]::IsNullOrWhiteSpace($PackageManager)) {
   } elseif (Get-Command bun -ErrorAction SilentlyContinue) {
     $PackageManager = 'bun'
   } else {
-    Write-Error 'DeepSeek Code requires npm or Bun to install, plus Bun 1.1+ to run.'
+    Write-Error 'DeepSeek Code requires npm or Bun to install, plus Node.js 18+ and Bun 1.4.0+ to run the current release.'
     exit 1
   }
 }
@@ -49,11 +53,11 @@ if (-not (Get-Command $PackageManager -ErrorAction SilentlyContinue)) {
 }
 
 if ($PackageManager -eq 'bun' -and -not (Test-SupportedBun)) {
-  Write-Error 'DeepSeek Code requires Bun 1.1+ to install with Bun. Install or upgrade it: https://bun.sh'
+  Write-Error "DeepSeek Code requires Bun 1.$RequiredBunMinor+ for this installation. Install or upgrade it: https://bun.sh"
   exit 1
 }
 
-if ($Target -eq 'stable' -or $Target -eq 'latest') {
+if ($CurrentRelease) {
   $PackageSpec = "$Package@latest"
 } else {
   $PackageSpec = "$Package@$Target"
@@ -66,11 +70,15 @@ if ($PackageManager -eq 'npm') {
   & bun add --global $PackageSpec
 }
 
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 Write-Host ''
-if (Test-SupportedBun) {
-  Write-Host '✓ DeepSeek Code installed successfully.'
+if (-not $CurrentRelease) {
+  Write-Host "Installed $PackageSpec. Run deepseek --version to check the selected release."
+} elseif (Test-SupportedBun) {
+  Write-Host '✓ DeepSeek Code installed. The launcher also requires Node.js 18+.'
   Write-Host 'Run: deepseek'
 } else {
-  Write-Host '✓ DeepSeek Code was installed. It requires Bun 1.1+ to run.'
+  Write-Host '✓ DeepSeek Code was installed. It requires Node.js 18+ and Bun 1.4.0+ to run.'
   Write-Host 'Install or upgrade Bun: https://bun.sh'
 }

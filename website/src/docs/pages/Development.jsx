@@ -92,8 +92,7 @@ export default function Development() {
           <h2><span className="anchor">#</span>Local setup</h2>
           <p>
             Bun 1.4.0 or newer is the declared CLI runtime. CI pins Bun 1.4.0 and runs the isolated
-            serial CLI suite on Linux, macOS, and Windows. Node and
-            npm are required for the website and npm packaging workflow.
+            serial CLI suite on Ubuntu and Windows. The packaged CLI uses Node.js 18 or later to start Bun. The website CI uses Node.js 24 and npm.
           </p>
           <CodeBlock lang="bash">{`$ git clone https://github.com/Hermenics/deepseek-code.git
 $ cd deepseek-code

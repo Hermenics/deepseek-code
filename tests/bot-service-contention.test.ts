@@ -202,15 +202,17 @@ it('starts the full run lease after acquiring a contended writer', async () => {
   let locked!: () => void
   const holding = new Promise<void>(done => { locked = done })
   const code = `import { Database } from 'bun:sqlite';const db=new Database(process.env.DEEPSEEK_STARTUP_DATABASE);
-    db.exec('BEGIN IMMEDIATE');process.send('locked');setTimeout(()=>{db.exec('COMMIT');db.close();process.exit(0)},2000)`
-  const writer = Bun.spawn([process.execPath, '-e', code], { env: { ...process.env, DEEPSEEK_STARTUP_DATABASE: path }, stdin: 'ignore', stdout: 'ignore', stderr: 'pipe', ipc(message) { if (message === 'locked') locked() } })
+    db.exec('BEGIN IMMEDIATE');process.send('locked');setTimeout(()=>{const release=Date.now();db.exec('COMMIT');db.close();console.log(release);process.disconnect()},2000)`
+  const writer = Bun.spawn([process.execPath, '-e', code], { env: { ...process.env, DEEPSEEK_STARTUP_DATABASE: path }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', ipc(message) { if (message === 'locked') locked() } })
   try {
     await Promise.race([holding, writer.exited.then(() => { throw Error('Writer exited before its lock') })])
     const claimed = store.claim(bot.id, 'fresh-owner')!
     expect(claimed.id).toBe(run.id)
-    // Allow transaction/readback latency while still detecting a lease timestamp taken before the 2s writer wait.
-    expect(claimed.leaseUntil!).toBeGreaterThanOrEqual(Date.now() + 29_000)
     expect(await writer.exited).toBe(0)
+    const releasedAt = Number(await new Response(writer.stdout).text())
+    expect(releasedAt).toBeGreaterThan(0)
+    // Measure from the writer release. A slow commit or readback can delay the parent assertion.
+    expect(claimed.leaseUntil!).toBeGreaterThanOrEqual(releasedAt + 30_000)
   } finally {
     if (writer.exitCode === null) writer.kill()
     await writer.exited; store.close(); await rm(directory, { recursive: true, force: true })

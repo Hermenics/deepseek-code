@@ -26,6 +26,8 @@ export const HELP_TEXT = `Commands:
   /vim                   toggle Vim input mode
   /checkpoint [save [label]|list|restore <id>]
   /sessions [export <id> [json|md]]  list or export a sanitized session
+  /pods                  open the Pods workspace in your browser
+  /goal [objective]      view or set a persistent goal
   /undo [all|list]       restore agent file changes
   /retry                 rerun the last message
   /cost                  show estimated cost
@@ -34,7 +36,7 @@ export const HELP_TEXT = `Commands:
   /doctor                check runtime, workspace, credentials and MCP setup
   /verify (or /test)     run the detected project test command
   /catalog [mcp|plugin|skill]  show curated integrations
-  /system                show the system prompt
+  /system                show the active mode and permissions
   /permissions           show tool permissions
   /btw <question>        ask a side question
   /steer <instruction>   interrupt current work and correct the task

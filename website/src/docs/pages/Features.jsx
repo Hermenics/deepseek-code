@@ -20,6 +20,7 @@ const FLAGS = [
   ["fuzzyFileSearch", "Fuzzy File Search", "true", "Use fuzzy matching when searching for files"],
   ["ghostReplies", "Suggested Replies", "true", "Suggest a reply to the assistant's latest question"],
   ["readBeforeEdit", "Read Before Edit", "true", "Reject edits to files the agent has not read or that changed on disk since it read them"],
+  ["codeMode", "Code Mode", "false", "Combine permitted tools in a short JavaScript program running in an isolated QuickJS runtime"],
   ["browser", "Browser", "false", "Let the agent use an installed Chromium-family browser for web-page inspection and testing; asks before visiting each new site"],
 ];
 
@@ -48,7 +49,7 @@ export default function Features() {
         <div className="hero">
           <h1>Feature flags</h1>
           <p className="tagline">
-            Six user-scoped behavior switches. Most are on by default; browser access is opt-in. Every flag
+            Seven user-scoped switches. Browser access and Code Mode are opt-in. Every flag
             applies across your projects.
           </p>
         </div>
@@ -56,8 +57,7 @@ export default function Features() {
         <section id="what-they-are">
           <h2><span className="anchor">#</span>What feature flags are</h2>
           <p>
-            Feature flags switch optional behavior on or off. Each flag has its own default: the browser is
-            <b> off by default</b> and must be enabled explicitly; the other current flags default to on.
+            Feature flags switch optional behavior on or off. The browser and Code Mode default to off. Enable either with <code className="inline">/features &lt;flag&gt; on</code>. The remaining flags default to on.
           </p>
           <p>
             Settings are per user and global across projects. Values are saved in
@@ -130,6 +130,7 @@ Features:
   ✓ fuzzyFileSearch — Use fuzzy matching when searching for files
   ✓ ghostReplies — Suggest a reply to the assistant's latest question
   ✓ readBeforeEdit — Reject edits to files the agent has not read or that changed on disk since it read them
+  ○ codeMode — Run bounded JavaScript with access to permitted tools
   ○ browser — Let the agent use an installed Chromium-family browser for web-page inspection and testing; asks before visiting each new site
 
 Use /features <flag> on|off.`}</CodeBlock>
@@ -162,7 +163,7 @@ Use /features <flag> on|off.`}</CodeBlock>
 Invalid value: yes. Use on/off
 
 > /features wordDif
-Unknown flag: wordDif. Available: wordDiff, microCompact, fuzzyFileSearch, ghostReplies, readBeforeEdit, browser`}</CodeBlock>
+Unknown flag: wordDif. Available: wordDiff, microCompact, fuzzyFileSearch, ghostReplies, readBeforeEdit, browser, codeMode`}</CodeBlock>
           <p>
             The unknown-flag error lists every valid name. That is a small thing that removes a
             documentation lookup from the loop — you typo a flag, and the error tells you what you meant.
@@ -262,6 +263,7 @@ Unknown flag: wordDif. Available: wordDiff, microCompact, fuzzyFileSearch, ghost
   "microCompact": true,
   "fuzzyFileSearch": false,
   "browser": false,
+  "codeMode": false,
   "readBeforeEdit": true
 }`}</CodeBlock>
           <p>

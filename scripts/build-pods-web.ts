@@ -9,6 +9,7 @@ const stage = mkdtempSync(join(tmpdir(), 'deepseek-pods-renderer-'))
 try {
   execFileSync('tar', ['-xzf', join(source, 'vendor/openbot-frontend.tar.gz'), '-C', stage])
   execFileSync('git', ['apply', join(source, 'vendor/pods-runtime.patch')], { cwd: stage })
+  execFileSync('git', ['apply', join(source, 'vendor/workspace.patch')], { cwd: stage })
   for (const name of readdirSync(source).filter(name => /\.(mjs|js|jsx|html|css)$/.test(name))) {
     cpSync(join(source, name), join(stage, 'pods-web', name))
   }

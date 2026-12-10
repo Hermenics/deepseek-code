@@ -7,6 +7,7 @@ const TOC = [
   { id: "startup", label: "Startup and configuration" },
   { id: "execution", label: "What the agent runs" },
   { id: "streams", label: "stdin, stdout and stderr" },
+  { id: "schema", label: "Validate the final reply" },
   { id: "permissions", label: "Non-interactive permissions" },
   { id: "lifecycle", label: "Completion and cleanup" },
   { id: "recipes", label: "Reliable shell recipes" },
@@ -21,8 +22,8 @@ const INPUT_FORMS = [
 
 const STREAMS = [
   ["stdin", "Prompt or supporting data", "Read completely to EOF before the agent turn starts."],
-  ["stdout", "Assistant text, or the final JSON object", "The stream intended for the next program in a pipeline."],
-  ["stderr", "One [tool] line per observed tool callback", "Progress remains separate from the assistant result."],
+  ["stdout", "Assistant text, one JSON object or versioned JSON Lines events", "Select the protocol before connecting the output to another program."],
+  ["stderr", "Diagnostics and [tool] progress in text and legacy JSON mode", "JSON Lines reports tool_call events on stdout."],
 ];
 
 const STARTUP = [
@@ -35,10 +36,10 @@ const STARTUP = [
 const LIMITS = [
   ["One user turn", "There is no prompt for a follow-up answer, approval or clarification."],
   ["Buffered stdin", "This is not a byte-for-byte streaming filter; large stdin is held in memory."],
-  ["No normal option parser", "Unknown flags, --, and extra words are prompt text after --pipe and --json are removed."],
+  ["Prompt arguments", "Unknown flags and -- remain part of the prompt after recognized pipe options are consumed."],
   ["No agent selector", "The pipe parser does not implement the interactive agent <name> form."],
   ["No resume form", "--resume is prompt text in pipe mode, not session selection."],
-  ["No cost envelope", "Pipe output does not expose primary-agent token or cost counters."],
+  ["Usage", "Use --jsonl for token and cost availability. Legacy JSON contains output and tool names."],
 ];
 
 export default function PipeMode() {
@@ -75,11 +76,7 @@ The repository is organized around an agent loop, terminal UI, tools…`}</CodeB
 
         <section id="activation">
           <h2><span className="anchor">#</span>Activation and arguments</h2>
-          <p>
-            The flag may appear anywhere. Pipe parsing removes every exact occurrence of
-            <code className="inline">--pipe</code> and <code className="inline">--json</code>; it joins every
-            other argument with a single space. There is no second pass for subcommands or interactive flags.
-          </p>
+          <p>Use <code className="inline">--pipe</code> with one output format. The parser consumes <code className="inline">--json</code> or <code className="inline">--jsonl</code> and, if supplied, <code className="inline">--output-schema</code> and its local file path. It joins remaining arguments with spaces.</p>
           <CodeBlock lang="bash">{`deepseek audit --pipe src --json
 # prompt seen by the agent: audit src
 # output mode: JSON`}</CodeBlock>
@@ -191,11 +188,13 @@ deepseek --pipe --json "inspect the build" 2>/dev/null | jq -r .output`}</CodeBl
             delivers a response as one larger write. Tool arguments and results
             are not printed; stderr receives only the tool name.
           </p>
-          <Note>
-            Normal token, tool-progress and final JSON writes use direct stream writes. Only the two early
-            setup-error paths explicitly wait for backpressure, so do not treat pipe mode as a formal
-            lossless transport guarantee under an abruptly closing or permanently stalled consumer.
-          </Note>
+          <Note>Text mode writes each chunk as it arrives and appends a trailing newline when the answer needs one. Input is buffered until EOF. See <a href="/docs/streaming-behavior#backpressure">the slow-reader note for version 0.18.0</a>.</Note>
+        </section>
+
+        <section id="schema">
+          <h2><span className="anchor">#</span>Validate the final reply</h2>
+          <p><code className="inline">--output-schema ./result.schema.json</code> accepts a local draft-07 schema file up to 1,000,000 bytes with a serialized size of at most 32 KiB. References must be local. Validation applies to the final assistant reply, which must be a single JSON value. Earlier text around tool calls may also appear in the accumulated output.</p>
+          <p>Use <code className="inline">--jsonl</code> to receive validation issues on the terminal error event. In text mode, earlier chunks may already have reached the reader when validation fails.</p>
         </section>
 
         <section id="permissions">
@@ -224,11 +223,7 @@ deepseek --pipe --json "inspect the build" 2>/dev/null | jq -r .output`}</CodeBl
 
         <section id="lifecycle">
           <h2><span className="anchor">#</span>Completion and cleanup</h2>
-          <p>
-            A normal final response is saved to the shared history file, any end-of-turn work runs, and the
-            completion callback writes the final newline or JSON object. The process then shuts down workflow
-            and orchestration resources and exits with the current process status.
-          </p>
+          <p>When the turn finishes, the runner checks the final reply against any requested schema, emits the selected terminal output, and shuts down the agent. Text keeps existing trailing newlines and adds one if needed.</p>
           <p>
             Pipe mode does not create a resumable interactive session contract. It is a one-shot process, even
             though the agent may persist ordinary history, memory, checkpoints or files as their respective

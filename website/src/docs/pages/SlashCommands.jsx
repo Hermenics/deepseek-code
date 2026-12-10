@@ -63,7 +63,8 @@ const AGENTS = [
   ["/agent", "<name>", "Load a custom agent."],
   ["/browser", "[status|show|hide|close]", "Inspect, show, hide or close the agent browser."],
   ["/agents", "—", "List available agents."],
-  ["/task", "<id> status|cancel|resume|result|message|integrate|cleanup", "Inspect or control one task."],
+  ["/task", "<id> status|cancel|resume|result|message|integrate|cleanup|reconcile", "Inspect or control one task."],
+  ["/pods", "—", "Open the browser workspace for persistent Pods."],
   ["/tasks", "—", "Render the session task DAG with live state."],
   ["/btw", "<question>", "Ask a quick side question without interrupting the agent."],
   ["/plan", "<task>", "Read-only exploration ending in an approval dialog."],
@@ -317,7 +318,7 @@ Inspect the current diff and focus on $ARGUMENTS.`}</CodeBlock>
           </p>
           <CodeBlock lang="bash">{`/task t-4f21 status              # full record: attempts, errors, usage, workspace
 /task t-4f21 result              # the typed result envelope
-/task t-4f21 message allow shell # grant a pending permission request
+/task t-4f21 message "focus on tests"  # send guidance to the worker
 /task t-4f21 resume              # continue the same handle
 /task t-4f21 integrate           # apply the worker's patch
 /task t-4f21 cleanup             # remove the worktree, when safe`}</CodeBlock>

@@ -11,9 +11,9 @@ const TOC = [
 ];
 
 const LIMITS = [
-  ["glob", "500 files", "Returns a truncation summary after the first 500 matches."],
-  ["grep", "200 matching lines", "Reports total matches when output is truncated."],
-  ["read_folder", "1,000 entries", "Recursive traversal stops after five directory levels."],
+  ["glob", "500 files", "Shows the first 500 visible matches and counts the remaining visible paths."],
+  ["grep", "200 matching lines", "Use the returned cursor for the next page of the same query."],
+  ["read_folder", "1,000 entries", "Recursion is bounded to five levels. A full page is marked truncated only if a further visible entry exists."],
   ["read_file", "500 lines by default", "Explicit line ranges page through the rest."],
 ];
 

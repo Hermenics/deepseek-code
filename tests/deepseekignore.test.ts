@@ -38,6 +38,22 @@ function writeIgnoreFile(content: string) {
 }
 
 describe('isPathIgnored', () => {
+  it('applies project patterns to filenames starting with two dots', () => {
+    writeIgnoreFile('..draft.md\n')
+    expect(isPathIgnored(path.join(root, '..draft.md'), root)).toBe(true)
+    expect(isPathIgnored(path.join(root, '..review.md'), root)).toBe(false)
+  })
+
+  it('applies directory-only patterns to directories but leaves same-named files visible', () => {
+    writeIgnoreFile('drafts/\n')
+    const entry = path.join(root, 'drafts')
+    fs.writeFileSync(entry, '')
+    expect(isPathIgnored(entry, root)).toBe(false)
+    fs.unlinkSync(entry)
+    fs.mkdirSync(entry)
+    expect(isPathIgnored(entry, root)).toBe(true)
+  })
+
   it('applies built-in defaults when no ignore file exists', () => {
     expect(isPathIgnored(path.join(root, 'node_modules/lib/index.js'), root)).toBe(true)
     expect(isPathIgnored(path.join(root, 'src/index.ts'), root)).toBe(false)

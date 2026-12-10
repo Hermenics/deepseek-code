@@ -193,3 +193,70 @@
 .pod-computer fieldset { margin: 8px 0; padding: 0; border: 0; }
 .pod-computer img { display: block; width: 100%; height: auto; }
 .pod-computer button,.pod-computer input { background: var(--pods-panel); color: var(--pods-text); padding: 5px 10px; border: 1px solid var(--pods-line); border-radius: 7px; }
+
+.pod-workspace {
+  margin: auto; width: min(900px, 94vw); max-height: 90dvh; padding: 0; overflow: auto;
+  border: 1px solid var(--pods-line); border-radius: 16px; color: var(--pods-text);
+  background: var(--pods-panel); box-shadow: 0 16px 70px #0005; font: 14px/1.45 var(--openbot-font-sans);
+}
+.pod-workspace .pod-computer-trigger { position: static; }
+.pod-workspace::backdrop { background: #101a20aa; }
+.pod-workspace > header, .pods-workspace-page > header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.pod-workspace > header { padding: 15px 22px; border-bottom: 1px solid var(--pods-line); }
+.pod-workspace h1, .pod-workspace h2 { margin: 0; font: 500 26px/1.2 var(--pods-serif); }
+.pod-workspace h2 { font-size: 24px; }
+.pod-workspace h3 { margin-block: .75rem .4rem; font-weight: 650; }
+.pods-workspace-layout { display: grid; grid-template-columns: minmax(160px, 26%) minmax(0, 1fr); min-height: min(60vh, 470px); }
+.pods-workspace-layout aside { padding: 16px; background: var(--pods-sidebar); }
+.pods-workspace-layout nav { display: grid; gap: 3px; padding-top: 14px; }
+.pods-workspace-layout nav button { text-align: start; border-color: transparent; background: transparent; }
+.pods-workspace-layout nav button[aria-current] { color: var(--pods-accent); background: var(--pods-tint); font-weight: 650; }
+.pods-workspace-page { min-width: 0; padding: 18px 22px; }
+.pods-workspace-page > header { margin-bottom: 14px; }
+.pod-workspace :is(button,a) { display: inline-flex; align-items: center; min-height: 32px; border: 1px solid var(--pods-line); border-radius: 6px; padding: 4px 9px; color: inherit; }
+.pod-workspace :is(button,a):hover { background: var(--pods-tint); }
+.pod-workspace button:disabled { opacity: .5; }
+.pod-workspace :is(input:not([type=checkbox]),textarea,select) { width: 100%; min-width: 0; color: var(--pods-text); background: var(--pods-ink); border: 1px solid var(--pods-line); border-radius: 6px; padding: 6px; }
+.pod-workspace :focus-visible { outline: 2px solid var(--pods-accent); outline-offset: 2px; }
+.pod-workspace label { display: block; margin: 5px 0; }
+.pod-workspace input[type=checkbox] { margin-inline-end: .45em; }
+.pod-workspace :is(button,a) + :is(button,a) { margin-inline-start: 4px; }
+.pod-workspace :is(form,details) { padding-block: 12px; border-bottom: 1px solid var(--pods-line); }
+.pod-workspace details > summary { cursor: pointer; font-weight: 650; }
+.pod-workspace ul { list-style: none; padding: 0; }
+.pod-workspace li { padding-block: 10px; border-bottom: 1px solid var(--pods-line); overflow-wrap: anywhere; }
+.pod-workspace small { display: block; margin: 3px 0 6px; color: var(--pods-muted); }
+.pod-workspace :is(p,pre) { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pod-workspace [role=alert] { border-inline-start: 3px solid currentColor; padding: 6px 10px; }
+.pods-usage-ledger > div { padding: 8px 0; border-bottom: 1px solid var(--pods-line); }
+.pods-usage-ledger dd { font: 500 24px var(--pods-serif); }
+.pods-unread { padding: 1px 4px; color: var(--pods-frame); background: var(--pods-accent); border-radius: 6px; font-size: 10px; }
+.pods-picture-upload { display: grid; gap: 4px; font-size: 12px; }
+@media(max-width:720px) {
+  .pod-workspace { width: 96vw; max-height: 94dvh; }
+  .pods-workspace-layout { display: block; }
+  .pods-workspace-layout nav { display: flex; flex-wrap: wrap; padding-top: 6px; }
+  .pods-workspace-page { padding: 14px; }
+}
+
+.pods-room-guest {
+  max-width: 46rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 4vw, 2rem);
+  overflow-wrap: anywhere;
+}
+.pods-room-guest ol {
+  list-style: none;
+  padding: 0;
+}
+.pods-room-guest li {
+  border-block-end: 1px solid currentColor;
+  padding-block: .8rem;
+}
+.pods-room-guest li p {
+  margin: .3rem 0 0;
+  white-space: pre-wrap;
+}
+.pods-room-guest time {
+  font-size: .8em;
+}

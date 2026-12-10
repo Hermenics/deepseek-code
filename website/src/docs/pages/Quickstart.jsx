@@ -324,11 +324,11 @@ cat src/index.tsx | deepseek --pipe --json "summarize"`}</CodeBlock>
         <section id="requirements">
           <h2><span className="anchor">#</span>Requirements</h2>
           <ul className="capabilities">
-            <li><b>Bun 1.1+</b> — the runtime and package manager</li>
+            <li><b>Bun 1.4.0+</b> — the runtime and package manager</li>
             <li>A supported LLM provider (DeepSeek API, Bedrock, Vertex, or local)</li>
             <li><b>git</b> — required for worktrees and the Git tool</li>
             <li><b>ripgrep</b> — optional, makes search noticeably faster</li>
-            <li>Node.js 18+ only if you're publishing or building from source</li>
+            <li>Node.js 18+ to start the packaged CLI</li>
           </ul>
         </section>
 

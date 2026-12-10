@@ -1,5 +1,7 @@
 # DeepSeek Code — Project Report
 
+> Historical snapshot. See the [current documentation index](README.md) for setup, usage and the running implementation.
+
 > **Release snapshot:** `v0.6.10` (`3ac6796`)
 > **Report date:** 2026-08-14
 > **Package:** `@hermenics/deepseek-code`  

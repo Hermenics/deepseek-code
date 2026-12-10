@@ -82,9 +82,9 @@ export default function RepositoryOnboarding() {
           <p>
             Run <code className="inline">deepseek doctor</code> when onboarding a new machine or when repository
             operations fail unexpectedly. It checks Bun, the workspace, Git, search support, credentials, settings
-            and MCP configuration without contacting an AI provider.
+            and MCP configuration. It can contact the provider catalog and list tools from approved servers.
           </p>
-          <CodeBlock lang="bash">{"$ deepseek doctor\nDeepSeek Code doctor · /home/you/work/acme-api\n\n✓ Runtime: Bun 1.x\n✓ Workspace: /home/you/work/acme-api\n✓ Git: available\n✓ ripgrep: available\n✓ Credentials: configured\n✓ Settings: provider: deepseek\n✓ MCP config: none configured\n\nEverything looks ready."}</CodeBlock>
+          <CodeBlock lang="bash">{"$ deepseek doctor\nDeepSeek Code doctor · /home/you/work/acme-api\n\n✓ Runtime: Bun 1.x\n✓ Workspace: /home/you/work/acme-api\n✓ Git: available\n✓ ripgrep: available\n✓ Credentials: configured\n✓ Settings: provider: deepseek\n✓ MCP config: none configured\n✓ Provider catalog: DeepSeek model catalog reachable (2 models); this does not confirm inference permission\n✓ MCP catalog: MCP is disabled; no servers were started\n\nEverything looks ready."}</CodeBlock>
           <p>
             Before the first edit, inspect the repository's own prerequisites: runtime version, package manager,
             bootstrap command, required services and current branch. DeepSeek Code does not install dependencies

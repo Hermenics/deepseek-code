@@ -6,12 +6,9 @@ import { GLOB_MAX_FILES } from '../../constants.js'
 import { assertSafeDir, isProtectedPath } from '../shared/pathSafety.js'
 import { ignoreDirNames, isPathIgnored } from '../shared/deepseekignore.js'
 import { formatToolError } from '../result.js'
+import { escapesRoot } from '../../utils/pathContainment.js'
 
-/** True when `target` is `root` itself or lies inside it. */
-function isContained(root: string, target: string): boolean {
-  const relative = path.relative(root, target)
-  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`))
-}
+const VERIFY_BATCH_SIZE = 32
 
 // Directory ignores come from .deepseekignore (or its defaults). What stays
 // here is search-tuning only: files that clutter results but remain readable
@@ -50,7 +47,7 @@ export const Glob: Tool = {
     const cwd = await assertSafeDir((args.cwd as string) || '.', context)
     const workspaceRoot = path.resolve(context?.workspacePath ?? process.cwd())
     const relativeScope = path.relative(workspaceRoot, cwd)
-    const scope = isContained(workspaceRoot, cwd) ? relativeScope || '.' : cwd
+    const scope = escapesRoot(relativeScope) ? cwd : relativeScope || '.'
     const canonicalWorkspaceRoot = await realpath(workspaceRoot)
 
     // Fast path: simple dir names from .deepseekignore as glob excludes;
@@ -63,22 +60,32 @@ export const Glob: Tool = {
       followSymbolicLinks: false,
     })
     let verificationFailures = 0
-    const files = (await Promise.all(matches.map(async (file) => {
+    const verify = async (file: string) => {
       const absolute = path.resolve(cwd, file)
       try {
-        if (await isProtectedPath(absolute, context)) return null
+        if (await isProtectedPath(absolute, context)) return false
         const canonical = await realpath(absolute)
-        if (!isContained(canonicalWorkspaceRoot, canonical)) return null
-        return isPathIgnored(absolute, workspaceRoot) ? null : file
+        return !escapesRoot(path.relative(canonicalWorkspaceRoot, canonical)) && !isPathIgnored(absolute, workspaceRoot)
       } catch {
         verificationFailures++
-        return null
+        return false
       }
-    }))).filter((file): file is string => file !== null)
-    const truncated = files.length > GLOB_MAX_FILES
-    const result = files.slice(0, GLOB_MAX_FILES).join('\n')
-    const listing = truncated
-      ? `${result}\n\n(truncated — ${files.length} files, showing first ${GLOB_MAX_FILES})`
+    }
+    const files: string[] = []
+    let total = 0
+    for (let i = 0; i < matches.length; i += VERIFY_BATCH_SIZE) {
+      context?.signal?.throwIfAborted()
+      const batch = matches.slice(i, i + VERIFY_BATCH_SIZE)
+      const visible = await Promise.all(batch.map(verify))
+      for (const [index, file] of batch.entries()) {
+        if (!visible[index]) continue
+        total++
+        if (files.length < GLOB_MAX_FILES) files.push(file)
+      }
+    }
+    const result = files.join('\n')
+    const listing = total > files.length
+      ? `${result}\n\n(truncated — ${total} files, showing first ${GLOB_MAX_FILES})`
       : result
     if (verificationFailures) {
       const message = `Could not verify ${verificationFailures} of ${matches.length} glob matches; results may be incomplete.`

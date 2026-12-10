@@ -2,7 +2,7 @@ import { CodeBlock, Note, Toc } from "../Layout";
 
 const TOC = [
   { id: "doctor", label: "Start with /doctor" },
-  { id: "checks", label: "The six checks" },
+  { id: "checks", label: "Diagnostic checks" },
   { id: "reading", label: "Reading the report" },
   { id: "mcp", label: "The MCP check" },
   { id: "origins", label: "Where a setting came from" },
@@ -19,6 +19,10 @@ const CHECKS = [
   ["Git", "on PATH", "Required for worktrees and the Git tool."],
   ["ripgrep", "on PATH", "Optional. Absent means search falls back to something slower."],
   ["Credentials", "credentials file exists", "Whether a provider is configured at all."],
+  ["Provider catalog", "configured provider endpoint", "Checks catalog access without generating a model response."],
+  ["MCP config", "project servers object", "Checks the local configuration."],
+  ["MCP catalog", "approved servers", "Lists tools only when MCP is enabled."],
+  ["Browser (when enabled)", "installed browser executable", "Checks the browser version and display availability."],
   ["Settings", "settings file or loaded settings", "Reports the resolved provider name."],
 ];
 
@@ -27,7 +31,7 @@ const FIXES = [
   ["✗ ripgrep: not found on PATH", "Install ripgrep. Not fatal — search is just slower."],
   ["✗ Credentials: not found", "Run the provider setup, or export DEEPSEEK_API_KEY."],
   ["✗ Workspace: not accessible", "You launched in a directory that was deleted or is unreadable. cd somewhere valid."],
-  ["✗ MCP config: invalid JSON", "The message includes the parse error. Fix .deepseek/mcp.json."],
+  ["✗ MCP config: invalid JSON", "Validate the JSON in .deepseek/mcp.json."],
 ];
 
 const INSPECT = [
@@ -47,7 +51,7 @@ const WORKFLOW = [
   ["A setting has no effect", "Check level precedence", "A local file may be overriding your project file."],
   ["A tool is unavailable", "/tools then /permissions", "Either not enabled, or denied by a rule."],
   ["Responses got expensive", "/context then /cost", "Usually tool results or a large fixed floor."],
-  ["An MCP server is missing", "/doctor", "The MCP check reports invalid JSON with the parse error."],
+  ["An MCP server is missing", "/doctor", "Inspect the MCP config and MCP catalog checks."],
 ];
 
 export default function DebugConfig() {
@@ -73,7 +77,7 @@ export default function DebugConfig() {
             pass/fail line for each:
           </p>
           <CodeBlock lang="text">{`> /doctor
-✓ Runtime: Bun 1.1.38
+✓ Runtime: Bun 1.4.0
 ✓ Workspace: /home/you/proj
 ✓ Git: available
 ✗ ripgrep: not found on PATH; search may be slower
@@ -90,7 +94,7 @@ export default function DebugConfig() {
         </section>
 
         <section id="checks">
-          <h2><span className="anchor">#</span>The six checks</h2>
+          <h2><span className="anchor">#</span>Diagnostic checks</h2>
           <div className="doc-table-wrap">
             <table className="doc-table">
               <thead>
@@ -160,7 +164,7 @@ export default function DebugConfig() {
           </p>
           <CodeBlock lang="text">{`✓ MCP config: none configured           no file — fine
 ✓ MCP config: 2 servers configured      parsed, count reported
-✗ MCP config: invalid JSON: <error>     the actual parse error`}</CodeBlock>
+✗ MCP config: invalid JSON              check the file syntax`}</CodeBlock>
           <p>
             "No config" is a <b>pass</b>, not a failure. Most projects do not use MCP, and reporting its
             absence as a problem would train people to ignore the report.

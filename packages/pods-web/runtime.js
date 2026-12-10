@@ -19,30 +19,32 @@ const agentPath = id => '/api/pods/' + encodeURIComponent(id)
 const busy = run => ['queued', 'running', 'waiting'].includes(run.status)
 const emptyRead = { unreadCount: 0, firstUnreadMessageId: null, throughMessageId: null }
 
-export function podsRuntime(_accountId, events) {
+export function podsRuntime(accountId, events, applyLayout) {
+  const memberId = 'local-user:' + accountId
   const decisions = new Map()
   const threads = new Map()
+  const fileThreads = new Map()
   const reads = new Map()
   const profileUpdates = new Map()
-  const channels = podChannels(api, (channelId, revision) => events.event(host.hostId, {type:'channels-changed', channelId, revision}))
+  const channels = podChannels(api, (channelId, revision) => events.event(host.hostId, {type:'channels-changed', channelId, revision}), memberId)
   let selected = null
   let watchedTask, lastMain, lastTask
-  let timer, checking = false
+  let timer, checking = false, uploading
   let profile = null
   const summary = bot => ({
     id: bot.id, name: bot.name, title: bot.title ?? bot.instructions.split('\n')[0], description: bot.instructions,
     provider: 'deepseek', model: profile?.model || 'deepseek', reasoningEffort: 'medium',
-    notifications: true, threadId: bot.latestRun?.conversationId || null, workspacePath: bot.projectRoot,
+    notifications: !bot.notificationsMuted, threadId: bot.mainConversationId ?? null, workspacePath: bot.projectRoot,
     preview: bot.latestRun?.output || bot.latestRun?.prompt || '', updatedAt: bot.latestRun?.updatedAt || bot.updatedAt,
-    avatarSeed: bot.openbotAvatar?.seed || bot.id, avatarHue: bot.openbotAvatar?.hue ?? null, avatarColor: bot.openbotAvatar?.color || bot.appearance?.bodyColor || null, avatarUrl: null,
+    avatarSeed: bot.openbotAvatar?.seed || bot.id, avatarHue: bot.openbotAvatar?.hue ?? null, avatarColor: bot.openbotAvatar?.color || bot.appearance?.bodyColor || null, avatarUrl: bot.avatarRevision ? agentPath(bot.id)+'/avatar?v='+bot.avatarRevision : null,
   })
-  const listAgents = async () => (await api('/api/pods')).bots.map(summary)
+  const listAgents = async () => (await api('/api/workspace/agents')).map(summary)
   async function refreshRoster() {
     events.event(host.hostId, {type:'agents-changed', agents:await listAgents()})
   }
   async function conversation(agentId, before, taskId) {
     const data = await api(agentPath(agentId))
-    const threadId = taskId ?? threads.get(agentId) ?? data.conversations.find(t => !t.deleting)?.id ?? null
+    const threadId = taskId ?? (data.bot.mainConversationId === undefined ? data.conversations.find(t=>!t.deleting && !t.archivedAt)?.id : data.bot.mainConversationId) ?? null
     if (!taskId) threads.set(agentId, threadId)
     const pagePath = agentPath(agentId) + '/conversations/' + encodeURIComponent(threadId ?? 'direct') + '/runs'
     const page = await api(pagePath + (before ? '?before=' + encodeURIComponent(before) : ''))
@@ -68,7 +70,7 @@ export function podsRuntime(_accountId, events) {
       events.event(host.hostId,{type:'agent-input-resolved',agentId,requestId:id,kind:previous.kind==='question'?'prompt':'approval'})
     }
     const watch = taskId && watchedTask?.agentId === agentId && watchedTask.taskId === taskId ? watchedTask : null
-    const signature = watch && JSON.stringify([page.revision, page.activeTurnId, page.olderCursor, page.guidance.at(-1)?.id, page.runs.length])
+    const signature = watch && JSON.stringify([page.revision, page.activeTurnId, page.olderCursor, page.guidance.at(-1)?.id, page.runs.length,page.metadata])
     if (watch?.snapshot && watch.signature === signature) return watch.snapshot
     // The standalone Threads view consumes full snapshots. Main chat requests its older pages on scroll.
     if (taskId) {
@@ -76,6 +78,7 @@ export function podsRuntime(_accountId, events) {
         const older = await api(pagePath + '?before=' + encodeURIComponent(page.olderCursor))
         page.runs.push(...older.runs)
         page.guidance.push(...older.guidance)
+        page.metadata = {...page.metadata,...older.metadata}; page.references = {...page.references,...older.references}
         page.olderCursor = older.olderCursor
       }
     }
@@ -83,14 +86,17 @@ export function podsRuntime(_accountId, events) {
     for (const run of page.runs) {
       messages.push({id: run.id + '-prompt', turnId:run.id, author:'user', text:run.prompt, createdAt:run.createdAt, status:'completed'})
       for (const item of page.guidance.filter(item => item.runId === run.id))
-        messages.push({id:item.id, turnId:run.id, author:'user', text:item.content, createdAt:item.createdAt, status:'completed'})
+        messages.push({id:'guidance:'+item.id, turnId:run.id, author:'user', text:item.content, createdAt:item.createdAt, status:'completed'})
       if (run.output || run.error) messages.push({id:run.id + '-reply', turnId:run.id, author:'assistant',
         text: [run.output, run.error].filter(Boolean).join('\n'), createdAt:run.updatedAt,
         status:run.status === 'failed' ? 'failed' : busy(run) ? 'streaming' : 'completed'})
     }
+    for (const message of messages) {
+      Object.assign(message,page.metadata?.[message.id]); for (const file of message.attachments ?? []) fileThreads.set(file.id,threadId)
+    }
     messages.sort((a,b) => a.createdAt.localeCompare(b.createdAt))
     const snapshot = {agentId, threadId, revision: page.revision, activeTurnId:page.activeTurnId,
-      messages, references:{}, pageInfo:{hasOlder:!!page.olderCursor,olderCursor:page.olderCursor}, readState:reads.get(agentId) || emptyRead}
+      messages, references:page.references ?? {}, pageInfo:{hasOlder:!!page.olderCursor,olderCursor:page.olderCursor}, readState:reads.get(agentId) || emptyRead}
     if (watch) { watch.signature = signature; watch.snapshot = snapshot }
     return snapshot
   }
@@ -100,18 +106,19 @@ export function podsRuntime(_accountId, events) {
     const id = selected
     try {
       await channels.refresh()
+      await refreshNotices()
       if (id && selected === id) {
         const page = await conversation(id)
-        const main = JSON.stringify([id, page.threadId, page.revision, page.activeTurnId, page.messages.length])
+        const main = JSON.stringify([id, page.threadId, page.revision, page.activeTurnId, page.messages.length,page.messages.map(m=>m.reaction)])
         if (selected === id && main !== lastMain) {
           lastMain = main
           events.event(host.hostId, {type:'conversation-page', page})
         }
       }
       const watch = watchedTask
-      if (!watch) return
+      if (!watch?.taskId) return
       const snapshot = await conversation(watch.agentId, undefined, watch.taskId)
-      const version = JSON.stringify([snapshot.revision, snapshot.activeTurnId, snapshot.messages.length])
+      const version = JSON.stringify([snapshot.revision, snapshot.activeTurnId, snapshot.messages.length,snapshot.messages.map(m=>m.reaction)])
       if (watchedTask === watch && version !== lastTask) {
         lastTask = version
         events.event(host.hostId, {type:'agent-task-conversation', taskId:watch.taskId, snapshot})
@@ -119,10 +126,9 @@ export function podsRuntime(_accountId, events) {
     } catch (error) { if (error.status !== 401) console.warn('Could not refresh the Pod conversation', error.message) }
     finally { checking = false }
   }
-  async function send(id, text, attachments, reply, key = crypto.randomUUID()) {
-    if (attachments.length || reply) throw new Error('Send a plain text message to this Pod.')
+  async function send(id, text, attachments = [], reply, key = crypto.randomUUID()) {
     const conversationId = threads.get(id)
-    const run = await api(agentPath(id) + '/messages', { message:text, occurrenceId:key, ...(conversationId ? {conversationId} : {}) })
+    const run = await api(agentPath(id) + '/messages', { message:text, occurrenceId:key, main:true, attachments,replyToMessageId:reply, ...(conversationId ? {conversationId} : {}) })
     threads.set(id, run.conversationId)
     return run.id + '-prompt'
   }
@@ -132,8 +138,53 @@ export function podsRuntime(_accountId, events) {
     await api('/api/decisions/'+encodeURIComponent(requestId),{fingerprint:item.fingerprint,answer})
     decisions.delete(requestId)
   }
+  const filePath = (id,action='') => {
+    const [kind,owner,file] = id.split(':')
+    if (!['g','p'].includes(kind) || !owner || !file) throw new Error('Invalid attachment')
+    return '/api/'+(kind==='g'?'groups/':'pods/')+encodeURIComponent(owner)+'/files/'+encodeURIComponent(id)+action+(kind==='p' && fileThreads.get(id)?'?thread='+encodeURIComponent(fileThreads.get(id)):'')
+  }
+  async function checkedFetch(path, options) {
+    const response = await fetch(path,options)
+    if (!response.ok) {
+      if (response.status===401) window.dispatchEvent(new Event('pods-session-ended'))
+      throw new Error((await response.json().catch(()=>({}))).error || response.statusText)
+    }
+    return response
+  }
+  function upload(file, scope) {
+    const room = scope ? scope.groupId : channels.current(), pod = scope ? scope.agentId : watchedTask?.agentId ?? selected
+    if (!room && !pod) throw new Error('Select a conversation before attaching a file')
+    if (file.size>8*1024*1024) throw new Error('Files must be 8 MiB or smaller')
+    const thread = room ? null : scope ? (scope.threadId === undefined ? threads.get(pod) : scope.threadId) : watchedTask ? watchedTask.taskId : threads.get(pod)
+    const path = room ? '/api/groups/'+encodeURIComponent(room) : agentPath(pod)
+    const params = new URLSearchParams({name:file.name})
+    if (thread) params.set('thread',thread)
+    const controller = new AbortController()
+    uploading = controller
+    return checkedFetch(path+'/files?'+params,{method:'POST',body:file,signal:controller.signal})
+      .then(r=>r.json()).then(file=>{if(!room)fileThreads.set(file.id,thread);return file}).finally(()=>{if (uploading===controller) uploading=null})
+  }
+  async function download(id) {
+    const res = await checkedFetch(filePath(id))
+    const blob = await res.blob()
+    const base64 = await new Promise((resolve,reject)=>{
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result).split(',')[1])
+      reader.onerror = () => reject(reader.error)
+      reader.readAsDataURL(blob)
+    })
+    return {name:decodeURIComponent(res.headers.get('x-pods-filename')),mimeType:blob.type,base64}
+  }
+  let notices = '', stopped = false
+  async function refreshNotices() {
+    const items = await api('/api/workspace/unread'), next = JSON.stringify(items)
+    if (!stopped && next!==notices) {
+      notices = next
+      window.dispatchEvent(new CustomEvent('pods-notifications',{detail:items}))
+    }
+  }
   const unsupported = async () => { throw new Error('This action is unavailable on the local Pods server.') }
-  const stop = () => { clearInterval(timer); selected = null; watchedTask = null }
+  const stop = () => { stopped=true; uploading?.abort(); clearInterval(timer); selected = null; watchedTask = null }
   return {
     channels,
     watchPodThread(agentId, taskId) {
@@ -144,28 +195,46 @@ export function podsRuntime(_accountId, events) {
     },
     async podsThreadRequest(_method, path, decode, input) {
       const base = agentPath(input.agentId)
-      const data = await api(base)
       const asTask = (thread, runs) => {
         const candidates = runs.filter(run => run.conversationId === thread.id && !run.groupId)
-        const active = candidates.find(run => ['running','waiting'].includes(run.status)) || candidates.find(run => run.status === 'queued')
+        const active = candidates.find(run => ['running','waiting'].includes(run.status))
+        const queued = candidates.filter(run=>run.status==='queued').reverse()
+        const latest = candidates[0]
         return {id:thread.id, agentId:input.agentId,threadId:thread.id,origin:'user',title:thread.title,
-          state:active ? 'running' : 'idle',outcome:null,hold:null,activeTurnId:active?.id ?? null,
-          progress:null,error:null,queuedMessages:[],createdAt:thread.createdAt,updatedAt:thread.updatedAt,closedAt:null}
+          state:thread.archivedAt?'closed':active?'running':queued.length?'queued':'idle',outcome:latest?.status==='completed'?'completed':latest?.status==='failed'?'failed':['blocked','cancelled'].includes(latest?.status)?'interrupted':null,hold:null,activeTurnId:active?.id ?? null,
+          progress:active?.output?.slice(-500) || active?.status || (queued.length?'queued':latest?.output?.slice(-500)) || null,error:latest?.error?.slice(0,2000) ?? null,queuedMessages:queued.map(r=>({deliveryId:r.id,text:r.prompt?.slice(0,500) ?? '',createdAt:r.createdAt})),createdAt:thread.createdAt,updatedAt:thread.updatedAt,closedAt:thread.archivedAt ?? null}
       }
       switch (path) {
-        case '/v1/agent-tasks/list': return decode({agentId:input.agentId, tasks:data.conversations.filter(t=>t.id!==threads.get(input.agentId) && !t.deleting).map(t=>asTask(t,data.runs)),limit:16})
+        case '/v1/agent-tasks/list': case '/v1/agent-threads/list-archived': {
+          const archived=path.endsWith('list-archived'), query=new URLSearchParams()
+          if(archived) query.set('archived','1'); else query.set('includeClosed','1')
+          if(input.before) { query.set('before',input.before.updatedAt);query.set('id',input.before.threadId) }
+          const tasks=[]
+          for (;;) {
+            const page=await api(base+'/threads?'+query)
+            tasks.push(...page.tasks.map(({thread,runs})=>asTask(thread,runs)))
+            if (archived) return decode({tasks,hasMore:page.hasMore})
+            const last=page.tasks.at(-1)?.thread
+            if (!page.hasMore || !last) return decode({agentId:input.agentId,tasks,limit:1})
+            query.set('before',last.updatedAt); query.set('id',last.id)
+          }
+        }
+        case '/v1/agent-tasks/close': case '/v1/agent-tasks/reopen': {
+          await api(base+'/conversations/'+encodeURIComponent(input.taskId)+'/archive',{archived:path.endsWith('/close')})
+          return decode(undefined)
+        }
         case '/v1/agent-tasks/read': {
           return decode(await conversation(input.agentId, undefined, input.taskId))
         }
-        case '/v1/agent-tasks/start': {
-          const run = await api(base+'/messages',{message:input.text,occurrenceId:input.clientMessageId || crypto.randomUUID()})
+        case '/v1/agent-threads/start-with-files': case '/v1/agent-tasks/start': {
+          const run = await api(base+'/messages',{message:input.text,occurrenceId:input.clientMessageId || crypto.randomUUID(),attachments:input.attachmentDraftIds,sideThread:true})
           const refreshed = await api(base)
           const thread = refreshed.conversations.find(t=>t.id===run.conversationId)
           return decode(asTask(thread, refreshed.runs))
         }
-        case '/v1/agent-tasks/send': {
-          const run = await api(base+'/messages',{message:input.text,occurrenceId:input.clientMessageId || crypto.randomUUID(),conversationId:input.taskId})
-          return decode({messageId:run.id+'-prompt',deliveries:[{id:run.id,recipientAgentId:input.agentId,status:run.status,position:null}]})
+        case '/v1/agent-threads/send-with-files': case '/v1/agent-threads/send-reply': case '/v1/agent-tasks/send': {
+          const run = await api(base+'/messages',{message:input.text,occurrenceId:input.clientMessageId || crypto.randomUUID(),conversationId:input.taskId,attachments:input.attachmentDraftIds,replyToMessageId:input.replyToMessageId})
+          return decode({messageId:run.id+'-prompt',deliveries:[{id:run.id,recipientAgentId:input.agentId,status:({waiting:'running',blocked:'interrupted'})[run.status] ?? run.status,position:null}]})
         }
         case '/v1/agent-tasks/stop': {
           const page = await api(base+'/conversations/'+encodeURIComponent(input.taskId)+'/runs')
@@ -175,12 +244,12 @@ export function podsRuntime(_accountId, events) {
         default: return unsupported()
       }
     },
-    listHosts: async () => [host], currentMemberId: async () => 'local',
+    listHosts: async () => [host], currentMemberId: async () => memberId,
     connect: async () => {
       const config = await api('/api/settings/provider-profiles')
       profile = config.profiles.find(item => item.id === config.activeProfileId)
-      clearInterval(timer); timer = setInterval(poll, 2200)
-      return ['agent-create-model', 'channel-chats-v1', 'agent-tasks-v1']
+      stopped=false; void refreshNotices().catch(()=>{}); clearInterval(timer); timer = setInterval(poll, 2200)
+      return ['agent-create-model', 'channel-chats-v1','channel-task-cancel-v1','agent-tasks-v1','agent-thread-files-v1','agent-thread-replies-v1','agent-archived-threads-v1','sidebar-folders-v1','thread-message-search-v1','agent-duplication','sidebar-layout','agent-hidden-v1','conversation-file-search-v1']
     },
     disconnect: async () => stop(), dispose: async () => stop(),
     listAgents,
@@ -190,10 +259,10 @@ export function podsRuntime(_accountId, events) {
       if (selected !== id) { selected = id; lastMain = null }
     }, conversation, send,
     queue: async agentId => {
-      const {runs} = await api(agentPath(agentId))
-      return {agentId, deliveries:runs.filter(run=>run.status==='queued').map((run,index)=>({
+      const {runs,metadata} = await api(agentPath(agentId)+'/queue')
+      return {agentId, deliveries:runs.map((run,index)=>({
         id:run.id,messageId:run.id+'-prompt',recipientAgentId:agentId,sender:{kind:'user'},text:run.prompt,
-        attachments:[],replyToMessageId:null,status:'queued',position:index+1,turnId:null,error:null,createdAt:run.createdAt}))}
+        attachments:metadata[run.id+'-prompt']?.attachments ?? [],replyToMessageId:metadata[run.id+'-prompt']?.replyToMessageId ?? null,status:'queued',position:index+1,turnId:null,error:null,createdAt:run.createdAt}))}
     },
     cancelQueued: input => api('/api/runs/'+encodeURIComponent(input.deliveryId)+'/cancel',{}),
     approve: input => decide(input.requestId, input.decision==='accept'?'once':'deny'),
@@ -208,12 +277,8 @@ export function podsRuntime(_accountId, events) {
       const state = {...emptyRead, throughMessageId}; reads.set(id,state); return state
     },
     conversationReads: async () => Object.fromEntries(reads),
-    search: async (id, query) => {
-      if (query.trim().length < 2) return {results:[],total:0,nextCursor:null}
-      const hits = await api((id ? agentPath(id)+'/history' : '/api/history')+'?query='+encodeURIComponent(query.slice(0,128)))
-      const results = hits.map(hit=>({agentId:id || hit.botId, message:{id:hit.runId+'-prompt',turnId:hit.runId,text:hit.promptExcerpt,createdAt:hit.createdAt,author:'user',status:'completed'}}))
-      return {results,total:results.length,nextCursor:null}
-    },
+    search: async (id, query, cursor) => query.trim().length < 2 ? {results:[],total:0,nextCursor:null} :
+      api('/api/workspace/messages?'+new URLSearchParams({query:query.slice(0,128),...(id?{bot:id}:{}),...(cursor?{cursor}:{})})),
     setTyping() {}, setWorkflowSpot() {}, browser: {},
     createAgent: async input => {
       const bot = await api('/api/pods', {name:input.name, instructions:input.description || input.name,
@@ -237,7 +302,39 @@ export function podsRuntime(_accountId, events) {
         if (profileUpdates.get(agentId) === update) profileUpdates.delete(agentId)
       }
     },
-    upload:unsupported, react:unsupported, download:unsupported, duplicateAgent:unsupported,
-    previewInvite:unsupported, acceptInvite:unsupported, leaveHost:unsupported, setAvatar:unsupported,
+    upload, download, downloadPreview:download, cancelUpload:async()=>uploading?.abort(),
+    discard:id=>api(filePath(id,'/discard'),{}),
+    async react({agentId,taskId,messageId,emoji}) {
+      const room = agentId.startsWith('room:'), id = room ? agentId.slice(5) : agentId
+      const thread = taskId ?? threads.get(id)
+      await api((room?'/api/groups/'+encodeURIComponent(id):agentPath(id))+'/reactions'+(!room && thread?'?thread='+encodeURIComponent(thread):''),{messageId,emoji})
+      if (room) await channels.refresh()
+      else if (taskId) {
+        const snapshot=await conversation(id,undefined,taskId)
+        events.event(host.hostId,{type:'agent-task-conversation',taskId,snapshot})
+      } else { lastMain=null;lastTask=null;await poll() }
+    },
+    getSidebarLayout:()=>api('/api/workspace/sidebar'),
+    async mutateSidebarLayout(action) {
+      const current = await api('/api/workspace/sidebar')
+      return api('/api/workspace/sidebar',{...applyLayout(current,action),revision:current.revision})
+    },
+    async duplicateAgent(id) {
+      const copy = await api(agentPath(id)+'/duplicate',{})
+      return {agent:summary(copy),layout:await api('/api/workspace/sidebar')}
+    },
+    listHiddenAgents:()=>api('/api/workspace/hidden'),
+    setAgentHidden:({agentId,hidden})=>api(agentPath(agentId)+'/hidden',{hidden}),
+    async searchFiles(query,cursor) {
+      const data = await api('/api/workspace/files?'+new URLSearchParams({query,...(cursor?{cursor}:{})}))
+      for (const file of data.results) fileThreads.set(file.id,file.fileThread)
+      return {...data,results:data.results.map(f=>({agentId:f.botId,taskId:f.threadId,messageId:f.messageId,createdAt:f.createdAt,attachment:{id:f.id,name:f.name,size:f.size,mimeType:f.mime}}))}
+    },
+    async setAvatar(id,image) {
+      await checkedFetch(agentPath(id)+'/avatar',{method:'POST',body:image?new Blob([image.bytes],{type:image.mimeType}):null})
+      await refreshRoster()
+    },
+    agentAvatar:async(_id,url)=>url,
+    previewInvite:unsupported, acceptInvite:unsupported, leaveHost:unsupported,
   }
 }

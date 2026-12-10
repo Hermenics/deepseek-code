@@ -11,6 +11,8 @@ const TOC = [
 ];
 
 const CHECKS = [
+  ["Provider catalog", "Requests the configured provider model catalog.", "Check reachability and catalog access. No model completion is requested."],
+  ["MCP catalog", "Discovers tools from enabled, already-approved configurations. Pending configurations are skipped.", "Check approvals or the affected server. The diagnostic never invokes a tool."],
   [
     "Runtime",
     "Confirms that the process is running under Bun and prints the detected Bun version.",
@@ -44,12 +46,14 @@ const CHECKS = [
   [
     "MCP config",
     "Reads <project>/.deepseek/mcp.json when present, verifies that it is JSON, and counts entries under servers.",
-    "Correct the JSON syntax. Server startup, transport health, and tool discovery require a real session.",
+    "Fix the JSON or servers object. Check the separate MCP catalog result for discovery errors.",
   ],
 ];
 
 const FIXES = [
-  ["Runtime", "bun --version", "The global launcher requires Bun 1.1 or newer."],
+  ["Provider catalog", "deepseek doctor", "Check the configured endpoint, model catalog access and credentials."],
+  ["MCP catalog", "deepseek doctor", "Check the user-scoped enable setting, workspace approval and server configuration."],
+  ["Runtime", "bun --version", "The global launcher requires Bun 1.4.0 or newer."],
   ["Workspace", "pwd", "Confirm that the directory still exists and that your account can access it."],
   ["Git", "git --version", "Confirm installation and PATH visibility in the same shell that starts DeepSeek Code."],
   ["ripgrep", "rg --version", "Install ripgrep or accept slower fallback search."],
@@ -69,7 +73,7 @@ export default function Doctor() {
         <div className="hero">
           <h1>Doctor</h1>
           <p className="tagline">
-            Run a fast, offline-oriented health check for the runtime, workspace, local tools,
+            Run a health check for the runtime, workspace, local tools,
             credentials, settings, and project MCP configuration.
           </p>
         </div>
@@ -96,10 +100,10 @@ $ deepseek doctor
 
 # From an interactive DeepSeek Code session
 /doctor`}</CodeBlock>
-          <p>A healthy standalone report has this shape:</p>
+          <p>A standalone report includes checks like these:</p>
           <CodeBlock lang="text">{`DeepSeek Code doctor · /home/you/project
 
-✓ Runtime: Bun 1.3.13
+✓ Runtime: Bun 1.4.0
 ✓ Workspace: /home/you/project
 ✓ Git: available
 ✓ ripgrep: available
@@ -177,23 +181,9 @@ fi`}</CodeBlock>
 
         <section id="limits">
           <h2><span className="anchor">#</span>What it does not test</h2>
-          <p>
-            The doctor is deliberately quick and mostly local. A green report is evidence that the
-            workstation is shaped correctly, not proof that every external service is reachable.
-          </p>
-          <ul className="capabilities">
-            <li><b>No provider request.</b> It does not validate an API key, AWS profile, GCP service account, local endpoint, model access, quota, or billing.</li>
-            <li><b>No network probe.</b> DNS, proxies, TLS inspection, firewalls, and registry access are outside this report.</li>
-            <li><b>No Git repository validation.</b> It finds the executable but does not require the current directory to be a repository or inspect worktree health.</li>
-            <li><b>No write test.</b> Workspace access is checked, but the doctor does not create a file to prove write permission.</li>
-            <li><b>No complete settings audit.</b> Use the settings diagnostics screen for invalid fields, unknown keys, and scope origins.</li>
-            <li><b>No MCP connection.</b> Valid JSON and a server count do not prove that a configured process starts or that its tools load.</li>
-          </ul>
-          <p>
-            To test the missing layers, start a session and make a small provider request, use
-            <code className="inline">/tools</code> to confirm MCP tool registration, and use
-            <code className="inline">/worktree status</code> for isolated Git work.
-          </p>
+          <p>The provider catalog check can contact the configured endpoint using its configured authentication. A successful catalog request does not establish that a particular prompt, model or quota will succeed.</p>
+          <p>The MCP check can start approved servers and list their tools. With MCP disabled it starts none. A pending configuration is skipped. Run <code className="inline">/tools</code> in the workspace to inspect the tools available to your session.</p>
+          <p>The workspace check tests access. It does not write a file. Use a normal project build or test to check the dependencies and permissions it needs.</p>
         </section>
 
         <section id="fixes">

@@ -17,7 +17,7 @@ export default function Changelog() {
         <div className="hero">
           <h1>Changelog</h1>
           <p className="tagline">
-            Every release from {RELEASES[0]?.version} back to the very first commit — {RELEASES.length} versions, one product.
+            Changes by release, newest first. Unreleased entries describe the working tree.
           </p>
         </div>
 

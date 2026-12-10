@@ -9,7 +9,7 @@ import ChapterIII from "./components/landing/ChapterIII";
 import Marquee from "./components/landing/Marquee";
 import Quickstart from "./components/landing/Quickstart";
 import Footer from "./components/landing/Footer";
-import DocsApp from "./docs/DocsApp";
+import DocsRoute from "./docs/DocsRoute";
 
 function Landing() {
   useLenis();
@@ -34,7 +34,7 @@ function Landing() {
 export default function App() {
   return (
     <Routes>
-      <Route path="/docs/*" element={<DocsApp />} />
+      <Route path="/docs/*" element={<DocsRoute />} />
       <Route path="*" element={<Landing />} />
     </Routes>
   );

@@ -155,7 +155,7 @@ deepseek pods test-routine release-watch ROUTINE_ID`}</CodeBlock>
             of at least 32 characters; open the printed URL and sign in manually.
           </p>
           <p>
-            Type <code className="inline">/pods</code> in DeepSeek Code to open the OpenBot web workspace.
+            Type <code className="inline">/pods</code> in DeepSeek Code to open the DeepSeek Pods workspace in your browser.
             Select a teammate or room in the sidebar and send a message. On a phone, switch between Chat and Workspace.
             The browser uses the local Pods queue, stored conversations and the provider configured in DeepSeek Code.
             Use the CLI to manage routines, delivery targets, and browser procedures.

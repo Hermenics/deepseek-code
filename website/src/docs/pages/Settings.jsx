@@ -38,6 +38,8 @@ const PROVIDER = [
 const MODELS = [
   ["model", "string | ModelSettings", "A bare string is the default model. An object splits it out."],
   ["model.default", "string", "The model for your main session."],
+  ["model.maxOutputTokens", "number", "Output token ceiling for primary model requests. /btw has its own 2,048-token ceiling. The provider and model may impose a lower limit."],
+  ["model.temperature", "number", "Sampling temperature from 0 to 2 for primary model requests. Leave unset for the provider default. /btw omits this setting."],
   ["model.subagent", "string", "Compatibility fallback for workers; agents.subagentModel has priority."],
 ];
 
@@ -55,8 +57,10 @@ const AGENTS = [
   ["agents.maxRetries", "number", "1", "Bounded retries per task."],
   ["agents.timeoutMs", "number", "120000", "Per-attempt deadline."],
   ["agents.retryBackoffMs", "number", "—", "Base for exponential retry backoff."],
-  ["agents.maxTokens", "number", "—", "Token budget for the session's delegated work."],
-  ["agents.maxCostUsd", "number", "—", "Cost budget for the session's delegated work."],
+  ["agents.maxTokens", "number", "—", "Token limit for an individual task."],
+  ["agents.maxAggregateTokens", "number", "—", "Shared token limit for a group of related requests."],
+  ["agents.maxAggregateCostUsd", "number", "—", "Shared cost limit for the group. Missing cost data can block further admission under this cap."],
+  ["agents.maxCostUsd", "number", "—", "Cost limit for an individual task."],
 ];
 
 const PERMS = [
@@ -315,12 +319,7 @@ export default function Settings() {
             For example, settings may raise concurrency above its default of 5, but settings validation caps
             it at 16; lower-level runtime normalization provides additional absolute clamps for all limits.
           </p>
-          <p>
-            <code className="inline">maxTokens</code> and <code className="inline">maxCostUsd</code> are budgets
-            for delegated work. Exceeding them surfaces as{" "}
-            <code className="inline">BUDGET_EXCEEDED</code> rather than as a silent truncation. See{" "}
-            <a href="/docs/agent-teams#limits">Agent teams</a>.
-          </p>
+          <p>Use <code className="inline">agents.maxTokens</code> and <code className="inline">agents.maxCostUsd</code> for individual tasks. Set <code className="inline">agents.maxAggregateTokens</code> or <code className="inline">agents.maxAggregateCostUsd</code> for the whole group. Missing provider usage can stop further model calls under the affected cap. See <a href="/docs/agent-teams#limits">agent team limits</a>.</p>
         </section>
 
         <section id="permissions-risk">

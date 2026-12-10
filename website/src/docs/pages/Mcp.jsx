@@ -6,6 +6,7 @@ const TOC = [
   { id: "enabling", label: "Enabling MCP" },
   { id: "transports", label: "Transports: stdio and HTTP" },
   { id: "security", label: "Security hardening" },
+  { id: "forms", label: "Respond to a server form" },
   { id: "catalog", label: "Finding servers (/catalog)" },
   { id: "permissions", label: "Permissions in mode" },
 ];
@@ -163,6 +164,11 @@ export default function Mcp() {
               </tbody>
             </table>
           </div>
+        </section>
+
+        <section id="forms">
+          <h2><span className="anchor">#</span>Respond to a server form</h2>
+          <p>An approved MCP tool can request supported form fields during an interactive session. The terminal identifies the requesting server and lets you accept, decline or cancel. An unattended run cannot supply interactive consent. Use the settings and approval flow for server access separately.</p>
         </section>
 
         <section id="catalog">

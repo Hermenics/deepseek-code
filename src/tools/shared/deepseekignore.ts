@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import * as path from 'node:path'
 import ignore, { type Ignore } from 'ignore'
+import { escapesRoot } from '../../utils/pathContainment.js'
 
 /** Name of the ignore file read from the workspace root. */
 export const IGNORE_FILE_NAME = '.deepseekignore'
@@ -110,12 +111,13 @@ export function clearIgnoreCache(): void {
  */
 export function isPathIgnored(absolutePath: string, root: string): boolean {
   const relative = path.relative(root, absolutePath)
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return false
+  if (!relative || escapesRoot(relative)) return false
   const normalized = relative.split(path.sep).join('/')
   const matcher = loadMatcher(root).matcher
   if (matcher.ignores(normalized)) return true
+  if (!matcher.ignores(`${normalized}/`)) return false
   try {
-    return fs.statSync(absolutePath).isDirectory() && matcher.ignores(`${normalized}/`)
+    return fs.statSync(absolutePath).isDirectory()
   } catch {
     return false
   }

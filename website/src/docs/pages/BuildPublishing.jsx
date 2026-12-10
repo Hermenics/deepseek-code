@@ -14,7 +14,11 @@ const TOC = [
 
 const ARTIFACTS = [
   ["dist/cli.mjs", "Minified Bun-targeted ESM bundle produced from the CLI entry point.", "Executable"],
-  ["dist/deepseek", "Bash launcher exposed as the deepseek npm binary.", "Executable"],
+  ["dist/deepseek.mjs", "Node launcher exposed as the deepseek npm binary.", "Executable"],
+  ["dist/runtime.mjs, dist/runtime.bunfig.toml", "Bun runner and its explicit startup configuration.", "Runtime"],
+  ["dist/shell-supervisor.mjs, dist/browser-egress-worker.mjs", "Separate shell and browser helper processes.", "Runtime"],
+  ["dist/pods-web.tar.gz, dist/LICENSE-OpenBot, dist/NOTICE-OpenBot", "Bundled Pods workspace and its notices.", "Data"],
+  ["dist/emscripten-module.wasm, dist/quickjs-LICENSE", "Code Mode runtime and license.", "Data"],
   ["dist/*.wasm", "Parser/runtime assets emitted by dependencies used by the bundled CLI.", "Data"],
   ["dist/*.scm", "Tree-sitter query assets emitted alongside parser modules.", "Data"],
 ];
@@ -57,7 +61,7 @@ export default function BuildPublishing() {
             The CLI is authored as TypeScript and React but published as an npm package whose executable
             still runs on Bun. The production build bundles the application from
             <code className="inline">src/index.tsx</code>, targets Bun, minifies the result, emits it into
-            <code className="inline">dist/</code>, and creates a small shell launcher.
+            <code className="inline">dist/</code>, and creates a Node launcher.
           </p>
           <CodeBlock lang="bash">{`$ bun install --frozen-lockfile
 $ bun run typecheck
@@ -108,33 +112,18 @@ Build completed successfully!`}</CodeBlock>
             permissions by the build.
           </p>
           <CodeBlock lang="bash">{`$ ls -lah dist
-$ file dist/deepseek dist/cli.mjs
+$ file dist/deepseek.mjs dist/cli.mjs
 $ deepseek --version`}</CodeBlock>
           <p>
             The final command above checks the installed binary on PATH. To test the freshly built local
-            launcher specifically, use <code className="inline">./dist/deepseek --version</code>.
+            launcher specifically, use <code className="inline">node dist/deepseek.mjs --version</code>.
           </p>
         </section>
 
         <section id="launcher">
           <h2><span className="anchor">#</span>Launcher behavior</h2>
-          <p>
-            npm maps the command name <code className="inline">deepseek</code> to
-            <code className="inline">dist/deepseek</code>. The launcher resolves symlinks so a globally
-            linked package still finds the adjacent bundle, verifies that Bun exists, rejects versions
-            older than 1.1, and forwards every CLI argument to the bundle.
-          </p>
-          <p>
-            It also installs an exit trap that disables terminal mouse tracking and restores the cursor
-            when the shell can access a TTY. That is a last line of defense around the application&apos;s own
-            terminal cleanup. Like every process, it cannot run cleanup after an uncatchable kill or a
-            machine crash; use <code className="inline">reset</code> if a terminal is left in a broken mode.
-          </p>
-          <Note>
-            The published launcher is Bash. Linux and macOS are the direct target. On Windows, use an
-            environment that provides the required Unix shell and Bun behavior, such as WSL; do not infer
-            native Windows support from npm&apos;s generated command shim alone.
-          </Note>
+          <p>npm maps <code className="inline">deepseek</code> to <code className="inline">dist/deepseek.mjs</code>. Node.js 18 or later starts Bun 1.4.0 or later with the packaged configuration and forwards the command arguments. Run <code className="inline">node dist/deepseek.mjs --version</code> to test the launcher you just built.</p>
+          <p>Linux, macOS and Windows use the same launcher. The agent shell additionally requires Linux with a working bubblewrap sandbox.</p>
         </section>
 
         <section id="package">
@@ -200,12 +189,7 @@ Package smoke test passed: hermenics-deepseek-code-x.y.z.tgz`}</CodeBlock>
 
         <section id="ci">
           <h2><span className="anchor">#</span>CI gates</h2>
-          <p>
-            Pushes and pull requests targeting <code className="inline">main</code> run independent CLI
-            and website jobs. The CLI job runs on Ubuntu, installs with Bun&apos;s frozen lockfile, typechecks,
-            tests with coverage, builds, smoke-tests the package, and uploads
-            <code className="inline">coverage/lcov.info</code>.
-          </p>
+          <p>The CLI jobs on Ubuntu and Windows install the frozen lockfile, typecheck, run the suite, save JUnit reports and build the release artifacts. Ubuntu also collects coverage and runs the package smoke test. The macOS matrix entry is currently excluded.</p>
           <CodeBlock lang="bash">{`$ bun install --frozen-lockfile
 $ bun run typecheck
 $ bun run test:coverage
@@ -292,8 +276,8 @@ $ npm view @hermenics/deepseek-code version`}</CodeBlock>
             <li><b>No automated npm release:</b> CI builds and validates, but registry publication, tags, and release announcement remain maintainer actions.</li>
             <li><b>No clean-dist step:</b> the build writes into the existing directory, so release hygiene must remove stale artifacts first.</li>
             <li><b>No tarball allowlist assertion:</b> <code className="inline">pack:check</code> verifies installation and version, not the exact set of files.</li>
-            <li><b>No minimum-Bun matrix:</b> CI pins one Bun version even though the published contract supports Bun 1.1+.</li>
-            <li><b>Launcher platform support:</b> the shipped Bash launcher resolves the Bun entry point on Linux and macOS; Windows requires a Unix-shell environment such as WSL with Bun, and the generated npm shim does not make this Bash launcher native to Windows.</li>
+            <li><b>No minimum-Bun matrix:</b> CI pins one Bun version even though the published contract supports Bun 1.4.0+.</li>
+            <li><b>Platform coverage.</b> The native Windows launcher is covered by CI. macOS currently needs separate verification.</li>
             <li><b>No provider smoke in packaging:</b> the release check is deliberately credential-free and does not prove external model access.</li>
           </ul>
           <p>

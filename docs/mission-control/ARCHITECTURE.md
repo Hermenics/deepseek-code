@@ -1,6 +1,8 @@
 # Mission Control — Architecture
 
-## Current Architecture
+> Historical snapshot. See the [current documentation index](../README.md) for setup, usage and the running implementation.
+
+## Architecture at the start of the project
 
 ```
 TUI (App.tsx) — owns session, goal timers, save timers, continuation scheduling
@@ -17,7 +19,7 @@ TUI (App.tsx) — owns session, goal timers, save timers, continuation schedulin
   └── Session (agent/session.ts) — JSON file per session
 ```
 
-## Target Architecture
+## Proposed architecture at that revision
 
 ```
 Orchestration Kernel (src/kernel/) — framework-independent, no TUI imports

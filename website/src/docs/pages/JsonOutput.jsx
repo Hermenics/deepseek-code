@@ -4,6 +4,7 @@ const TOC = [
   { id: "contract", label: "The JSON contract" },
   { id: "success", label: "Success envelope" },
   { id: "failure", label: "Failure envelope" },
+  { id: "jsonl", label: "JSON Lines events" },
   { id: "tools", label: "What tools means" },
   { id: "streams", label: "stdout and stderr" },
   { id: "escaping", label: "Encoding and escaping" },
@@ -18,8 +19,8 @@ const SUCCESS_FIELDS = [
 ];
 
 const FAILURE_FIELDS = [
-  ["ok", "boolean", "False for a handled pipe-mode preflight failure."],
-  ["error", "string", "A human-readable setup or usage message."],
+  ["ok", "boolean", "False for a handled pipe failure."],
+  ["error", "string", "A human-readable error message."],
 ];
 
 const STATES = [
@@ -27,8 +28,8 @@ const STATES = [
   ["Missing provider credentials", "One failure object followed by a newline", "1"],
   ["No prompt after stdin trim", "One failure object followed by a newline", "1"],
   ["Confirmation denied or tool blocked", "Usually a success object; the model receives the block result", "Usually 0"],
-  ["Proxy error delivered as a stream chunk", "Success object whose output contains the warning", "0"],
-  ["Thrown runtime/provider error", "No guaranteed JSON envelope", "Runtime-defined nonzero"],
+  ["Reported provider failure or schema mismatch", "One failure object", "1"],
+  ["External termination or unavailable stdout", "The reader may receive incomplete or empty output", "Nonzero or signal"],
 ];
 
 export default function JsonOutput() {
@@ -85,11 +86,7 @@ export default function JsonOutput() {
 
         <section id="failure">
           <h2><span className="anchor">#</span>Failure envelope</h2>
-          <p>
-            The current pipe entry point creates a failure envelope for exactly two handled preflight cases:
-            no saved provider and no <code className="inline">DEEPSEEK_API_KEY</code>, or no prompt after both
-            argument parsing and stdin trimming.
-          </p>
+          <p>Argument, schema, input, provider and turn failures handled by the pipe runner produce <code className="inline">ok: false</code>. When <code className="inline">--output-schema</code> is set, an invalid final reply also fails.</p>
           <div className="doc-table-wrap">
             <table className="doc-table">
               <thead><tr><th style={{ width: "17%" }}>Field</th><th style={{ width: "18%" }}>Type</th><th>Meaning</th></tr></thead>
@@ -98,11 +95,15 @@ export default function JsonOutput() {
           </div>
           <CodeBlock lang="json">{"{\"ok\":false,\"error\":\"DEEPSEEK_API_KEY not set and no saved config found\"}"}</CodeBlock>
           <CodeBlock lang="json">{"{\"ok\":false,\"error\":\"Usage: echo \\\"task\\\" | deepseek --pipe OR deepseek --pipe \\\"task\\\"\"}"}</CodeBlock>
-          <Note>
-            This is not a universal exception envelope. Errors thrown while creating the agent, contacting the
-            provider, running initialization, executing the loop or shutting down are not caught and converted
-            to <code className="inline">{"{ ok: false, error }"}</code> by pipe mode.
-          </Note>
+          <Note>A killed process or a broken output stream can leave the consumer without a complete envelope. Check the exit status and parse the entire object.</Note>
+        </section>
+
+        <section id="jsonl">
+          <h2><span className="anchor">#</span>Stream events with JSON Lines</h2>
+          <p>Use <code className="inline">--pipe --jsonl</code> for one JSON object per line. Each event has <code className="inline">version: 1</code> and a type. A successful stream starts with <code className="inline">start</code>, emits <code className="inline">token</code> (text) and <code className="inline">tool_call</code> (name) events as needed, then ends with <code className="inline">done</code>.</p>
+          <p>The terminal <code className="inline">done</code> includes ok, output, tools and usage. An <code className="inline">error</code> includes ok, error, a boolean partialOutput and usage. Schema-validation errors also include issues with instancePath and keyword. Argument or schema preflight errors can arrive before start.</p>
+          <p>Usage reports nullable tokens and costUsd, independent tokenStatus and costStatus values (measured, partial or unavailable), and costEstimated. Choose one of <code className="inline">--json</code> and <code className="inline">--jsonl</code>.</p>
+          <CodeBlock lang="bash">{'deepseek --pipe --jsonl "summarize the changes" | jq -c .'}</CodeBlock>
         </section>
 
         <section id="tools">
@@ -178,11 +179,7 @@ export default function JsonOutput() {
               <tbody>{STATES.map(([state, stdout, status]) => <tr key={state}><td>{state}</td><td>{stdout}</td><td><code className="inline">{status}</code></td></tr>)}</tbody>
             </table>
           </div>
-          <p>
-            <code className="inline">ok</code> means the completion callback selected a success envelope. It
-            does not mean every tool executed, every requested edit happened, the answer met your policy, or
-            the provider reported complete usage metadata.
-          </p>
+          <p>A successful envelope describes the completed turn. Verify actual edits or command results separately when the outcome of a tool matters.</p>
           <Note>
             Pin consumers to the fields documented here and tolerate additional fields if they appear in a
             future version. Because the current envelope has no schema version, strict rejection of unknown

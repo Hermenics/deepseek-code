@@ -18,6 +18,18 @@ afterEach(async () => {
 })
 
 describe('Glob workspace boundary', () => {
+  it('counts all visible matches while returning only the first page', async () => {
+    const workspace = await temp('dsk-glob-cap-')
+    for (let i = 0; i < 503; i++) await writeFile(join(workspace, `file-${i}.ts`), '')
+    await writeFile(join(workspace, '.deepseekignore'), 'file-0.ts\n')
+    const output = await Glob.execute({ pattern: '*.ts' }, {
+      sessionId: 'glob-cap', projectRoot: workspace, workspacePath: workspace, permissionProfile: 'researcher-readonly',
+    })
+    expect(output.split('\n').filter(line => line.endsWith('.ts'))).toHaveLength(500)
+    expect(output).toContain('502 files, showing first 500')
+    expect(output).not.toContain('\nfile-0.ts\n')
+  })
+
   it('does not return ../ matches or symlinks outside the workspace', async () => {
     const workspace = await temp('dsk-glob-workspace-')
     const outside = await temp('dsk-glob-outside-')

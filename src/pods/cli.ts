@@ -3,6 +3,7 @@ import { openPodBrowser } from './launch.js'
 import { resolve } from 'node:path'
 import { cliStyle as ink } from '../utils/cli-style.js'
 import { BotStore } from './store.js'
+import { runIsolatedPods } from './isolated.js'
 import { serveBots } from './service.js'
 import { procedureSkill } from './procedures.js'
 import { installPodsHost } from './host.js'
@@ -11,6 +12,9 @@ const COMMANDS = `DeepSeek Pods
 
 deepseek pods create NAME --project PATH --instructions TEXT [--agent CONFIG --reviewer-model MODEL]
 deepseek pods list
+deepseek pods isolate init ROOT --name NAME --instructions TEXT
+deepseek pods isolate serve ROOT
+deepseek pods isolate exec ROOT list
 deepseek pods export POD
 deepseek pods delete POD --confirm NAME_OR_ID
 deepseek pods retention POD [--days 30|90|180|365|730|never]
@@ -57,7 +61,8 @@ deepseek pods group artifacts GROUP_ID
 deepseek pods group artifact GROUP_ID NAME
 deepseek pods group delete GROUP_ID --confirm NAME_OR_ID
 
-All commands accept --db PATH. Run serve under systemd for work that survives
+Regular Pods commands accept --db PATH. Isolation commands use their workspace database.
+Run serve under systemd for work that survives
 closing your terminal. Permission answers are "once" or "deny"; question answers
 are a JSON string map. Cancelling a run does not disable its routine.
 The panel opens your browser already signed in. Without DEEPSEEK_BOTS_TOKEN,
@@ -96,7 +101,8 @@ ${ink.dim('Development: bun run start pods serve --web')}`
   const commands = topics[topic] || [topic]
   const lines = COMMANDS.split('\n').filter(line => commands.some(command => line.startsWith('deepseek pods ' + command + ' ') || line === 'deepseek pods ' + command))
   if (!lines.length) throw new Error(`No help for '${topic}'. Try deepseek pods help all.`)
-  return `${title}\n\n${ink.bold(topic[0]!.toUpperCase() + topic.slice(1))}\n${lines.map(line => '  ' + ink.cyan(line)).join('\n')}\n\n${ink.dim('All commands accept --db PATH. Use --json for the full structured result.')}` + (topic === 'serve' ? '\n\nOpens your browser already signed in. Ctrl+C stops the service.\nUse --no-open with DEEPSEEK_BOTS_TOKEN on a headless host.\nRemote access: --public-url https://pods.example.com and an HTTPS reverse proxy.' : '')
+  const options = topic === 'isolate' ? 'Isolation commands use their workspace database. Put the command first after the workspace path for isolate exec.' : 'Use --db PATH to select a database and --json for the full structured result.'
+  return `${title}\n\n${ink.bold(topic[0]!.toUpperCase() + topic.slice(1))}\n${lines.map(line => '  ' + ink.cyan(line)).join('\n')}\n\n${ink.dim(options)}` + (topic === 'serve' ? '\n\nOpens your browser already signed in. Ctrl+C stops the service.\nUse --no-open with DEEPSEEK_BOTS_TOKEN on a headless host.\nRemote access: --public-url https://pods.example.com and an HTTPS reverse proxy.' : '')
 }
 
 export function formatPodsOutput(value: unknown, depth = 0): string {
@@ -119,6 +125,7 @@ export function formatPodsOutput(value: unknown, depth = 0): string {
 }
 
 export async function runPodsCli(args: string[]): Promise<void> {
+  if (args[0] === 'isolate') return runIsolatedPods(args.slice(1))
   const options = new Map<string, string>(), positionals: string[] = []
   const flags = new Set(['reconciled', 'help', 'web', 'share-browser', 'no-open', 'json'])
   const known = new Set(['db', 'project', 'instructions', 'agent', 'reviewer-model', 'model', 'occurrence', 'after', 'fingerprint', 'answer', 'name', 'prompt', 'schedule', 'payload', 'concurrency', 'evidence', 'host', 'port', 'public-url', 'run', 'procedure', 'inputs', 'source', 'expires-at', 'version', 'confirm', 'days', 'topics', 'members', 'recipients', 'limit', 'identity', 'ssh-port'])

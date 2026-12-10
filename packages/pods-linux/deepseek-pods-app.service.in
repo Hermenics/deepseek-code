@@ -1,0 +1,13 @@
+# Managed by DeepSeek Pods
+[Unit]
+Description=DeepSeek Pods local workspace
+After=graphical-session-pre.target
+
+[Service]
+ExecStart="@EXEC@" --service
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=default.target

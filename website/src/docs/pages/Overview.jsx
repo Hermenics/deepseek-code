@@ -10,58 +10,19 @@ const PROVIDERS = [
 ];
 
 const SLASH = [
-  ["/model", "Switch model"],
-  ["/agent", "Load a custom agent"],
-  ["/browser", "Inspect, show, hide, or close the agent browser"],
-  ["/memory", "Manage persistent memory"],
-  ["/plan", "Enter plan mode"],
-  ["/review", "Code review"],
-  ["/vim", "Toggle vim keybindings"],
-  ["/tools", "List available tools"],
-  ["/doctor", "Check runtime, workspace, credentials, settings, and MCP configuration"],
-  ["/verify", "Run the detected project test command"],
-  ["/sessions export <id> [json|md]", "Export a sanitized session transcript"],
-  ["/catalog, /marketplace", "Browse curated MCP, plugin, and skill integrations"],
-  ["/permissions", "Explain mode, allow/deny rules, risk checks, and session approvals"],
-  ["/config, /settings", "Open the fullscreen settings center"],
-  ["/help", "Show all commands"],
-  ["/btw", "Ask a quick side question without interrupting the agent"],
-  ["/checkpoint", "Manage checkpoints"],
-  ["/branch", "Fork this conversation into a new session"],
-  ["/background", "Run a prompt while keeping the TUI available"],
-  ["/batch", "Run independent prompts in parallel"],
-  ["/add-dir", "Approve another directory for this session"],
-  ["/compact", "Summarize history to save context"],
-  ["/clear", "Clear chat history"],
-  ["/context", "Show context window usage breakdown (estimated)"],
-  ["/cost", "Show estimated session cost"],
-  ["/cwd", "Show or change working directory"],
-  ["/effort", "Set reasoning effort level"],
-  ["/features", "Toggle experimental feature flags"],
-  ["/files", "List modified files this session"],
-  ["/goal", "Set, view, or manage a persistent goal"],
-  ["/logout", "Clear all stored credentials and API keys"],
-  ["/mobile", "Show QR code to download the DeepSeek mobile app"],
-  ["/plugin", "Manage plugins (install, list, remove, update)"],
-  ["/retry", "Re-run last message"],
-  ["/skill", "Manage skills (install, list, remove, update)"],
-  ["/stats", "Show session statistics"],
-  ["/system", "Show active mode and permission summary"],
+  ["/model", "Choose a model"],
+  ["/config", "Open settings and provider profiles"],
+  ["/btw", "Ask a side question during a turn"],
+  ["/sessions", "List recent sessions. Run deepseek --resume <id> to resume one."],
   ["/task", "Inspect or control a task"],
-  ["/tasks", "Inspect the session task DAG"],
-  ["/undo", "Restore last file modified by the agent (all | list)"],
-  ["/workflow", "Run or control a Dynamic Workflow"],
-  ["/workflows", "Monitor Dynamic Workflow runs"],
-  ["/worktree", "Create or manage an isolated project copy"],
-  ["/agents", "List available agents"],
-  ["/quit", "Exit application"],
+  ["/pods", "Open the Pods workspace"],
+  ["/tools", "List registered built-in and MCP tools"],
+  ["/doctor", "Check the runtime, workspace, credentials, settings, and MCP configuration"],
 ];
 
 const TOOLS = [
-  "ReadFile", "WriteFile", "PatchFile", "Shell", "Glob", "Grep", "Git",
-  "ReadFolder", "WebFetch", "SubAgent", "Memory", "Todo", "Introspect", "MoA",
-  "EditFile", "Lsp", "AskAgent", "Workflow", "UpdateKnowledge", "SubmitPlan", "Browser", "DevServer",
-  "WritePlan", "GetGoal", "CreateGoal", "UpdateGoal", "AskUserQuestions",
+  "read_file", "read_folder", "glob", "grep", "edit_file", "shell",
+  "git", "lsp", "todo", "subagent", "discover_tools", "web_fetch",
 ];
 
 const TOC = [
@@ -155,7 +116,7 @@ $ bun add -g @hermenics/deepseek-code`}</CodeBlock>
           <CodeBlock lang="bash">{`# Headless pipe mode
 $ echo "explain this project" | deepseek --pipe
 $ cat src/index.tsx | deepseek --pipe --json "summarize"`}</CodeBlock>
-          <Note>Requires <b>Bun 1.1+</b> and a supported LLM provider.</Note>
+          <Note>Requires <b>Node.js 18+</b>, <b>Bun 1.4.0+</b> and a supported LLM provider.</Note>
         </section>
 
         <section id="providers-sec">
@@ -210,7 +171,7 @@ $ cat src/index.tsx | deepseek --pipe --json "summarize"`}</CodeBlock>
 
         <section id="slash-sec">
           <h2><span className="anchor">#</span>Slash commands</h2>
-          <p className="lead">Type <code className="inline">/</code> in the TUI to open the command palette.</p>
+          <p className="lead">Type <code className="inline">/</code> to open the command palette. The <a href="/docs/slash-commands">slash command reference</a> lists every command and alias.</p>
           <div className="doc-table-wrap">
             <table className="doc-table">
               <thead>
@@ -233,7 +194,7 @@ $ cat src/index.tsx | deepseek --pipe --json "summarize"`}</CodeBlock>
 
         <section id="tools-sec">
           <h2><span className="anchor">#</span>Built-in tools</h2>
-          <p className="lead">Every tool ships enabled by default and can be gated, extended, or replaced.</p>
+          <p className="lead">These are common built-in tools. Permissions, feature flags, and the agent role determine which ones are available. The <a href="/docs/tools">tool reference</a> covers the full set.</p>
           <div className="tools-grid">
             {TOOLS.map((t) => (
               <span className="tool-chip" key={t}><span className="dot-tool" />{t}</span>

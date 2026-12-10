@@ -27,7 +27,7 @@ const COMMANDS = [
   ["/system", "Mode and raw permission-policy snapshot", "No", "No"],
   ["/permissions", "Explained tool-authorization decision layers", "No", "No"],
   ["/tools", "Names of currently registered built-in and MCP tools", "No", "No"],
-  ["/doctor", "Runtime, workspace, local executables, credentials-file presence, settings and MCP JSON", "Local probes", "No"],
+  ["/doctor", "Runtime, workspace, local executables, credentials-file presence, settings, provider catalog and MCP discovery", "Local and catalog probes", "No"],
   ["/context or /ctx", "Exact last provider total plus estimated category allocation", "No", "No"],
   ["/cost", "Cumulative token counters and estimated cost", "No", "No"],
   ["/stats", "Process duration, model/provider, token/activity/context and estimated cost", "No", "No"],
@@ -148,15 +148,10 @@ export default function SystemInspection() {
           <p>
             Run <code className="inline">/doctor</code> inside the TUI to check the <em>agent&apos;s active</em>
             working directory. The report covers Bun, workspace existence/access, Git and ripgrep availability,
-            saved-credentials-file presence, effective provider name and project MCP JSON syntax/server count.
+            saved-credentials-file presence, effective settings, provider catalog access and approved MCP tool discovery.
           </p>
-          <CodeBlock lang="text">{"> /doctor\nDeepSeek Code doctor · /home/you/acme\n\n✓ Runtime: Bun 1.3.13\n✓ Workspace: /home/you/acme\n✓ Git: available\n✓ ripgrep: available\n✓ Credentials: configured\n✓ Settings: provider: deepseek\n✓ MCP config: 2 servers configured\n\nEverything looks ready."}</CodeBlock>
-          <p>
-            Doctor is a fast local diagnostic. It does not authenticate to a provider, send a model request,
-            validate quota, start MCP servers, test Git repository health or prove write access. The standalone
-            <code className="inline">deepseek doctor</code> variant checks the shell working directory and exits
-            with status 1 if any line fails; the slash command only displays a message.
-          </p>
+          <CodeBlock lang="text">{"> /doctor\nDeepSeek Code doctor · /home/you/acme\n\n✓ Runtime: Bun 1.4.0\n✓ Workspace: /home/you/acme\n✓ Git: available\n✓ ripgrep: available\n✓ Credentials: configured\n✓ Settings: provider: deepseek\n✓ MCP config: 2 servers configured\n\nEverything looks ready."}</CodeBlock>
+          <p>Doctor checks the provider model catalog and can list tools from already-approved MCP configurations. It does not generate a model answer or invoke the listed tools. A disabled MCP configuration starts no servers.</p>
         </section>
 
         <section id="usage">

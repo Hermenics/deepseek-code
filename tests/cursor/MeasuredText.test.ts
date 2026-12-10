@@ -17,6 +17,17 @@ describe('MeasuredText', () => {
   })
 
   describe('nextOffset', () => {
+    it('moves from the start of the current grapheme when the offset is inside a flag', () => {
+      const text = new MeasuredText('A🇵🇱B', 20)
+      for (const offset of [1, 2, 3, 4]) {
+        expect(text.snapToGraphemeBoundary(offset)).toBe(1)
+        expect(text.prevOffset(offset)).toBe(0)
+        expect(text.nextOffset(offset)).toBe(5)
+      }
+      expect(text.snapToGraphemeBoundary(-1)).toBe(0)
+      expect(text.snapToGraphemeBoundary(Infinity)).toBe(6)
+    })
+
     it('should advance by one ASCII character', () => {
       const mt = new MeasuredText('abc', 80)
       expect(mt.nextOffset(0)).toBe(1)

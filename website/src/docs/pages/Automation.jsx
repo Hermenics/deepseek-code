@@ -10,7 +10,8 @@ const TOC = [
 const OUTPUT_MODES = [
   ["plain", "streamed tokens", "[tool] <name> lines", "0 on success"],
   ["--json", '{"ok":true,"output":"…","tools":["…"]}', "[tool] <name> lines", "0 on success"],
-  ["either", "error (JSON) / — (plain)", "error (plain)", "1 on setup failure"],
+  ["--jsonl", "start, token, tool_call and a terminal done or error event", "diagnostics", "0 on success"],
+  ["handled failures", "error object (JSON), error event (JSON Lines) or previously streamed text", "error details in text mode", "1"],
 ];
 
 const DOCTOR_CHECKS = [
@@ -20,6 +21,8 @@ const DOCTOR_CHECKS = [
   ["ripgrep", "rg is on PATH (missing only slows search)"],
   ["Credentials", "a saved provider config exists"],
   ["Settings", "merged settings resolve and the active provider"],
+  ["Provider catalog", "catalog reachability for the configured provider"],
+  ["MCP catalog", "tool discovery for enabled, approved configurations"],
   ["MCP config", ".deepseek/mcp.json exists and is valid JSON"],
 ];
 
@@ -51,7 +54,7 @@ deepseek --pipe "add a --dry-run flag to build.ts"`}</CodeBlock>
           <ul className="capabilities">
             <li>A prompt can come from argv, stdin, or both — when both are present, stdin becomes context wrapped in a fenced code block.</li>
             <li>Provider config comes from your saved setup or <code className="inline">DEEPSEEK_API_KEY</code>.</li>
-            <li>Because there is no one to approve commands interactively, pipe mode installs a shell-confirmation handler that always answers false — destructive shell operations that require confirmation are automatically denied.</li>
+            <li>Headless runs cannot answer interactive confirmations. A tool operation requiring one is refused.</li>
           </ul>
           <Note>
             Pipe mode awaits the agent's asynchronous initialization — MCP servers, steering rules,
@@ -69,12 +72,7 @@ deepseek --pipe "add a --dry-run flag to build.ts"`}</CodeBlock>
 
         <section id="output">
           <h2><span className="anchor">#</span>Output & exit handling</h2>
-          <p>
-            Plain mode streams tokens to stdout as they are generated and writes tool calls to stderr
-            as <code className="inline">[tool] &lt;name&gt;</code>, so the result stays clean.{" "}
-            <code className="inline">--json</code> keeps assistant text off stdout entirely and emits a single
-            JSON object when the turn finishes:
-          </p>
+          <p>Text mode streams tokens as they arrive. <code className="inline">--json</code> emits one final object, and <code className="inline">--jsonl</code> emits ordered token, tool-call and terminal events. <code className="inline">--output-schema</code> can validate the final reply in each format.</p>
           <CodeBlock lang="bash">{`echo "explain argv parsing" | deepseek --pipe --json | jq -r .output
 echo "find the bug" | deepseek --pipe --json | jq -r '.tools[]'`}</CodeBlock>
           <div className="doc-table-wrap">
@@ -98,12 +96,7 @@ echo "find the bug" | deepseek --pipe --json | jq -r '.tools[]'`}</CodeBlock>
 {"ok":true,"output":"…","tools":["shell","read_file"]}
 // setup failure — no key, no saved config, or no prompt
 {"ok":false,"error":"DEEPSEEK_API_KEY not set and no saved config found"}`}</CodeBlock>
-          <p>
-            On failure — no API key and no saved config, or no prompt supplied — JSON mode prints{" "}
-            <code className="inline">{"{\"ok\":false,\"error\":\"…\"}"}</code> to stdout, plain mode prints to
-            stderr, and both exit <code className="inline">1</code>, so <code className="inline">&&</code> chains in
-            scripts fail fast. Success exits <code className="inline">0</code> in both modes.
-          </p>
+          <p>Handled pipe errors exit with status 1. Read stderr in text mode, the error envelope in legacy JSON, or the terminal error event in JSON Lines.</p>
         </section>
 
         <section id="doctor">
@@ -129,10 +122,7 @@ echo "find the bug" | deepseek --pipe --json | jq -r '.tools[]'`}</CodeBlock>
               </tbody>
             </table>
           </div>
-          <Note>
-            The MCP check reports how many servers are configured and flags malformed JSON — handy
-            right after hand-editing <code className="inline">.deepseek/mcp.json</code>.
-          </Note>
+          <Note>Doctor validates the project MCP configuration and lists tools from enabled, approved servers. It can also probe the configured provider catalog without requesting a model completion.</Note>
         </section>
 
         <section id="verify">

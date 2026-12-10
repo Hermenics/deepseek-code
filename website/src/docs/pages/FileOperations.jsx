@@ -74,6 +74,7 @@ Preserve unrelated working-tree edits, then show and verify the resulting diff.`
             targets are rejected. Every line number and old substring is validated before any content is
             published, so a stale edit fails as a unit.
           </p>
+          <p>For a language-server edit proposal, pass its <code className="inline">text_edits</code> and <code className="inline">expected_hash</code> to <code className="inline">edit_file</code>. These ranges use zero-based line and UTF-16 character offsets. If the file has changed, reread it and regenerate the preview before applying the new proposal.</p>
           <p>
             A block patch requires the old content to occur exactly once. Zero matches means the file has
             changed or the context is wrong; multiple matches mean the requested target is ambiguous. The

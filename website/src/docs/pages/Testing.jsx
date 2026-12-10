@@ -269,7 +269,7 @@ $ bun run test:coverage
 $ bun run build
 $ bun run pack:check`}</CodeBlock>
           <p>
-            CI pins Bun 1.4.0 and runs on Linux, macOS, and Windows. The package requires Bun 1.4.0 or
+            CI pins Bun 1.4.0 and runs on Ubuntu and Windows. The package requires Bun 1.4.0 or
             newer. Each OS uploads a JUnit test report and records Bun, Node, and Git versions. A local
             Linux pass does not prove native macOS or Windows behavior.
           </p>
