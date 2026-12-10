@@ -4,7 +4,7 @@
 
 In a Pod's workspace, open **Desktop → Start desktop**. A private X display opens with a terminal. Click the picture to focus a window, type using the keyboard or text field, and use **Open files** to browse the Pod's own home. Leaving the tab or closing the browser keeps the applications running while the supervisor runs. **Stop desktop** and supervisor shutdown end the graphical session. Files in the Pod's desktop home survive either event.
 
-The operator panel must be authenticated and served through loopback. The desktop uses its own X server, session bus, PID and network namespaces. It does not attach to the operator's display or home. A supervisor can host four displays. Sharing with another Pod enables read-only viewing for fifteen minutes. Revocation and stopping the source end access; sharing does not create a new human login. Each operator with the panel credential already administers the workspace.
+The operator panel must be authenticated and served through loopback. The desktop uses its own X server, session bus, PID and network namespaces. It does not attach to the operator's display or home. A supervisor can host four displays. Sharing with another Pod enables read-only viewing for fifteen minutes. Expiry, revocation, or stopping the source prevents delivery of frames still waiting or in progress. Sharing does not create a new human login. Each operator with the panel credential already administers the workspace.
 
 The desktop requires Linux with unprivileged user namespaces, bubblewrap with nested-namespace disabling support, Xvfb, xauth, xset, xdotool, metacity, xterm, Nemo, session D-Bus, Python 3 and Pillow with XCB support. Desktop files live under the database directory in `actors/<pod-id>/desktop-home`. Keep that directory private. Display frames use JPEG with one outstanding request per viewer. Refresh speed depends on encoding, connection and workload.
 
@@ -29,8 +29,9 @@ Build and test packages on a matching Linux amd64 or arm64 host with Bun, a C co
 
 ```sh
 bun run build
-python3 scripts/package-pods-linux.py /tmp/pods-packages
-python3 tests/pods-linux-package.py /tmp/pods-packages
+packages=$(mktemp -d /tmp/pods-packages.XXXXXXXX)
+python3 scripts/package-pods-linux.py "$packages"
+python3 tests/pods-linux-package.py "$packages"
 ```
 
 The packager carries upstream Bun notices for version 1.4.3. Supply the matching notices with `--bun-license` for a different Bun release.
@@ -50,7 +51,7 @@ deepseek pods isolate serve ./analysis-pod
 
 Place project files in the new workspace's `project/` directory. Its inner path is `/workspace`. The service uses a new loopback port by default; supply `--port` to choose one. Interactive startup prints a local sign-in link. For unattended startup supply a private random `DEEPSEEK_BOTS_TOKEN` (at least 32 characters). Stop the foreground supervisor to terminate its workers. Launches and exit status are recorded in `audit.jsonl` outside the guest.
 
-Default `--limits group` requires a working user systemd manager with cgroup controllers. It enforces aggregate memory, CPU and task limits for the supervisor and its descendants. Set `--memory-mib`, `--cpu-percent` or `--tasks` when initializing. If the scope cannot start, no worker starts. Explicit `--limits process` instead applies per-process CPU time, file size, open-file and core-dump limits; it provides no aggregate memory, CPU-rate or process-count guarantee.
+Both modes apply per-process CPU time, file size, open-file and core-dump limits. Default `--limits group` also enforces aggregate memory, CPU and task limits for the supervisor and its descendants through a user systemd manager with cgroup controllers. Set `--memory-mib`, `--cpu-percent` or `--tasks` when initializing. If the scope cannot start, no worker starts. Explicit `--limits process` uses only the per-process limits.
 
 Network access is disabled by default. To route model requests to an operator-controlled local provider, specify `--provider-port PORT` at initialization and configure the private provider profile to use `http://127.0.0.1:8081/v1` inside the container. The relay forwards only POST requests to the chat completions and responses paths on the selected host loopback port. The container receives no other host network access. Supply any provider credentials in the Pod's private configuration; all processes within that Pod share its trust boundary.
 

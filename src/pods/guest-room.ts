@@ -58,7 +58,7 @@ export async function guestRoomRoute(store: BotStore, request: Request, url: URL
        RETURNING group_id groupId,expires_at expiresAt`, hash(session), hash(input.code), now,
     )[0]
     if (!consumed) return unauthorized()
-    return reply({ roomId: consumed.groupId }, 200, { 'Set-Cookie': `${name}=${session}; Path=/api/guest/rooms/${encodeURIComponent(consumed.groupId)}; HttpOnly; SameSite=Strict; Max-Age=${Math.floor((consumed.expiresAt - now) / 1000)}${origin.protocol === 'https:' ? '; Secure' : ''}` })
+    return reply({ roomId: consumed.groupId }, 200, { 'Set-Cookie': `${name}=${session}; Path=/api/guest/rooms/${encodeURIComponent(consumed.groupId)}; HttpOnly; SameSite=Strict; Max-Age=${Math.ceil((consumed.expiresAt - now) / 1000)}${origin.protocol === 'https:' ? '; Secure' : ''}` })
   }
   const roomPath = /^\/api\/guest\/rooms\/([a-zA-Z0-9_-]{1,128})$/.exec(url.pathname)
   if (request.method !== 'GET' || !roomPath) return reply({ error: 'Not found' }, 404)

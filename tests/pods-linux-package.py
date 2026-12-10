@@ -77,6 +77,9 @@ with tempfile.TemporaryDirectory() as folder:
             if launcher==app:
                 run('dbus-run-session','--','xvfb-run','-a','/usr/bin/python3',str(Path(__file__).resolve()),
                     '--gui-child',str(app),timeout=55)
+                run(app,'--stop')
+                run(app,'--start',timeout=90)
+                assert json.loads(run(app,'--status'))['running']
         finally:
             run(app,'--stop')
             for _ in range(100):

@@ -1436,6 +1436,7 @@ export class Agent {
   private costUsageObserved = false
   /** Observed usage grouped by the existing turn budget ID, retained while its background tasks can still report usage. */
   private aggregateTurnUsageByGroup = new Map<string, AggregateTurnUsageState>()
+  private readonly pendingMemoryUsage = new Set<string>()
   /** Latest reported cost per subagent task, so /cost and budgets include delegated spend. */
   private subagentCostUsd = new Map<string, number>()
   private subagentCostAvailable = new Map<string, boolean>()
@@ -3033,6 +3034,7 @@ export class Agent {
   getAggregateBudgetUsageSnapshot(budgetGroupId = this.turnBudgetGroupId): AggregateBudgetUsageSnapshot {
     const limits = this.orchestrator.registry.getLimits()
     const measured = budgetGroupId ? this.aggregateTurnUsageByGroup.get(budgetGroupId) : undefined
+    const memoryUsagePending = budgetGroupId !== undefined && this.pendingMemoryUsage.has(budgetGroupId)
     const taskUsage = budgetGroupId
       ? this.orchestrator.registry.listTasks().filter(task => task.budgetGroupId === budgetGroupId)
       : []
@@ -3043,7 +3045,7 @@ export class Agent {
       ? task.metrics.usageAvailable
       : task.metrics.costUsd === undefined && task.error?.code !== 'AGGREGATE_BUDGET_UNAVAILABLE')
     const tokens = (measured?.tokens ?? 0) + taskTokens
-    const tokenUsageAvailable = (measured?.tokenUsageAvailable ?? true) && taskTokenUsageAvailable
+    const tokenUsageAvailable = !memoryUsagePending && (measured?.tokenUsageAvailable ?? true) && taskTokenUsageAvailable
     const tokenUsageObserved = (measured?.tokenUsageObserved ?? false) || hasTaskTokenMeasurement
     const tokenUsageStatus: AggregateUsageStatus = !tokenUsageObserved
       ? 'unavailable'
@@ -3055,7 +3057,7 @@ export class Agent {
       ? task.metrics.costAvailable === true
       : task.metrics.tokens === undefined && task.error?.code !== 'AGGREGATE_BUDGET_UNAVAILABLE')
     const costUsd = (measured?.costUsd ?? 0) + taskCostUsd
-    const costUsageAvailable = (measured?.costUsageAvailable ?? true) && taskCostUsageAvailable
+    const costUsageAvailable = !memoryUsagePending && (measured?.costUsageAvailable ?? true) && taskCostUsageAvailable
     const costUsageObserved = (measured?.costUsageObserved ?? false) || hasTaskCostMeasurement
     const costUsageStatus: AggregateUsageStatus = !costUsageObserved && costUsd === 0
       ? 'unavailable'
@@ -6741,7 +6743,7 @@ export class Agent {
         ],
         max_tokens: 32,
       }, { signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]) })
-      this.recordResponseUsage(response.usage as Parameters<typeof this.recordResponseUsage>[0])
+      this.recordResponseUsage(response.usage as Parameters<typeof this.recordResponseUsage>[0], model)
       const verdict = response.choices[0]?.message.content
       return typeof verdict === 'string' && verdict.trim().toLowerCase() === 'low' ? 'low'
         : typeof verdict === 'string' && verdict.trim().toLowerCase() === 'elevated' ? 'elevated' : 'unknown'
@@ -6921,13 +6923,17 @@ export class Agent {
       })
       // ponytail: guard against non-thenable return (e.g. test mocks returning iterables)
       if (result && typeof result.then === 'function') {
-        result.then((res: any) => {
+        const budgetGroupId = this.turnBudgetGroupId
+        if (budgetGroupId) this.pendingMemoryUsage.add(budgetGroupId)
+        Promise.resolve(result).then((res: any) => {
           this.recordResponseUsage(res.usage)
           const memory = parseAutoMemoryFact(res.choices?.[0]?.message?.content)
           if (memory && projectRoot === this.orchestrator.projectRoot) {
             void this.orchestrator.memory.add('agent', memory.fact, { tier: 'archive', provenance: 'model-inference' }).catch(() => undefined)
           }
-        }).catch(() => {})
+        }).catch(() => {}).finally(() => {
+          if (budgetGroupId) this.pendingMemoryUsage.delete(budgetGroupId)
+        })
       }
     } catch {
       // ponytail: silent fail — never block user for memory sync

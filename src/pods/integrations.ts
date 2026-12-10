@@ -104,12 +104,30 @@ export function changeIntegration(store: BotStore, botId: string, input: Record<
   }).immediate()
 }
 
-export async function readIntegration(store: BotStore, botId: string, requested: unknown, opts: { fetch?: typeof fetch; masterKey?: string; signal?: AbortSignal } = {}) {
+type ConnectionVersion = Pick<Connection, 'revision' | 'secret'>
+
+function saveCheckStatus(store: BotStore, botId: string, provider: string, expected: ConnectionVersion, status: string, scheduled: boolean) {
+  return store.store.db.transaction(() => {
+    const current = store.store.query<{ status: string }>(`SELECT i.status FROM pod_integrations i
+      WHERE i.bot_id=? AND i.provider=? AND i.revision=? AND i.secret=? AND (?=0 OR EXISTS (
+        SELECT 1 FROM pod_operator_settings p JOIN bot_instances b ON b.id=p.bot_id
+        WHERE p.bot_id=i.bot_id AND p.monitor_connections=1 AND p.check_in_hours>0 AND b.enabled=1 AND b.deleting=0
+      ))`, botId, provider, expected.revision, expected.secret, Number(scheduled))[0]
+    if (!current) return false
+    store.store.run('UPDATE pod_integrations SET checked_at=?,status=? WHERE bot_id=? AND provider=?', Date.now(), status, botId, provider)
+    if (status !== current.status) store.events(botId).emit('BotIntegrationChecked', { provider, status })
+    return true
+  }).immediate()
+}
+
+export async function readIntegration(store: BotStore, botId: string, requested: unknown, opts: { fetch?: (url: string, init: RequestInit) => Promise<Response>; masterKey?: string; signal?: AbortSignal; scheduled?: ConnectionVersion } = {}) {
   const provider = typedProvider(requested)
   const record = store.store.query<Connection>(
     'SELECT provider,revision,status,checked_at checkedAt,secret FROM pod_integrations WHERE bot_id=? AND provider=?', botId, provider,
   )[0]
   if (!record) throw new Error('Connect this service first')
+  if (opts.scheduled && (record.revision !== opts.scheduled.revision || record.secret !== opts.scheduled.secret))
+    throw new Error('Connection changed before it could be checked')
   let token: string
   try {
     token = decrypt(record.secret, aad(botId, provider, record.revision), opts.masterKey)
@@ -161,12 +179,7 @@ export async function readIntegration(store: BotStore, botId: string, requested:
     }
   } catch { /* Never disclose request URLs, authentication headers, or upstream error bodies. */ }
   opts.signal?.throwIfAborted()
-  const saved = store.store.db.transaction(() => {
-    const changed = store.store.run(`UPDATE pod_integrations SET checked_at=?,status=? WHERE bot_id=? AND provider=? AND revision=? AND secret=?`,
-      Date.now(), status, botId, provider, record.revision, record.secret)
-    if (changed && status !== record.status) store.events(botId).emit('BotIntegrationChecked', { provider, status })
-    return changed
-  }).immediate()
+  const saved = saveCheckStatus(store, botId, provider, record, status, Boolean(opts.scheduled))
   if (!saved) throw new Error('Connection changed while it was being checked')
   return { status, data }
 }
@@ -249,8 +262,8 @@ export async function integrationWebhook(
 /** One connection per pass. Read credentials only in the supervisor. */
 export async function checkDueIntegration(store: BotStore, signal: AbortSignal) {
   if (!/^[A-Fa-f0-9]{64}$/.test(process.env.DEEPSEEK_PODS_VAULT_KEY ?? '')) return
-  const next = store.store.query<{ botId: string; provider: string; revision: number }>(
-    `SELECT i.bot_id botId,i.provider,i.revision FROM pod_integrations i
+  const next = store.store.query<{ botId: string; provider: string } & ConnectionVersion>(
+    `SELECT i.bot_id botId,i.provider,i.revision,i.secret FROM pod_integrations i
     JOIN pod_operator_settings p ON p.bot_id=i.bot_id JOIN bot_instances b ON b.id=i.bot_id
     WHERE p.monitor_connections=1 AND p.check_in_hours>0 AND b.enabled=1 AND b.deleting=0
     AND coalesce(i.checked_at,0)<=?-(p.check_in_hours*3600000)
@@ -258,16 +271,8 @@ export async function checkDueIntegration(store: BotStore, signal: AbortSignal) 
   )[0]
   if (!next) return
   try {
-    await readIntegration(store, next.botId, next.provider, { signal })
+    await readIntegration(store, next.botId, next.provider, { signal, scheduled: next })
   } catch {
-    if (!signal.aborted) store.store.db.transaction(() => {
-      const changed = store.store.run(
-        "UPDATE pod_integrations SET checked_at=?,status='unavailable' WHERE bot_id=? AND provider=? AND revision=? AND status<>'unavailable'",
-        Date.now(), next.botId, next.provider, next.revision,
-      )
-      if (changed) store.events(next.botId).emit('BotIntegrationChecked', { provider: next.provider, status: 'unavailable' })
-      else store.store.run('UPDATE pod_integrations SET checked_at=? WHERE bot_id=? AND provider=? AND revision=?',
-        Date.now(), next.botId, next.provider, next.revision)
-    }).immediate()
+    if (!signal.aborted) saveCheckStatus(store, next.botId, next.provider, next, 'unavailable', true)
   }
 }

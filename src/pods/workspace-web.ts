@@ -129,7 +129,9 @@ export async function workspaceRoute(
         if (Object.hasOwn(input, 'proposalId')) reviewSharedMemory(store, input.proposalId, input.accept)
         else changeSharedMemory(store, input)
       }
-      const results = await searchSharedMemory(store, (url.searchParams.get('query') ?? '').slice(0, 128), url.searchParams.get('semantic') === '1', request.signal)
+      const cursor = get ? Number(url.searchParams.get('cursor') ?? 0) : 0
+      if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('Invalid memory cursor')
+      const results = await searchSharedMemory(store, get ? (url.searchParams.get('query') ?? '').slice(0, 128) : '', get && url.searchParams.get('semantic') === '1', request.signal, undefined, cursor)
       return json({ ...results, proposals: memoryProposals(store) })
     }
     if (id === 'agents' && get)
@@ -281,6 +283,12 @@ export async function workspaceRoute(
       })
     }
   }
+  if (isRoom && action === 'run-controls' && item && verb === 'cancel' && parts.length === 6 && post) {
+    const group = store.getGroup(id), run = store.getRun(item)
+    if (run.groupId !== group.id || run.retentionPending) throw new Error('Task does not belong to this room')
+    store.cancel(run.id)
+    return json({ ok: true })
+  }
   if (isRoom && action === 'search' && get && parts.length === 4) {
     store.getGroup(id)
     const query = url.searchParams.get('query')?.trim()
@@ -300,24 +308,18 @@ export async function workspaceRoute(
     })
   }
   if (isRoom && action === 'archive' && post && parts.length === 4) {
-    const group = store.getGroup(id),
-      input = await body(request)
-    if (typeof input.archived !== 'boolean') throw new Error('Invalid archive setting')
-    if (
-      input.archived &&
-      db.query(
+    const { archived } = await body(request)
+    if (typeof archived !== 'boolean') throw new Error('Invalid archive setting')
+    return json(db.db.transaction(() => {
+      const group = store.getGroup(id)
+      if (archived && db.query(
         "SELECT 1 FROM bot_runs WHERE group_id=? AND (owner IS NOT NULL OR status IN ('running','queued','waiting','blocked')) LIMIT 1",
-        id,
-      ).length
-    )
-      throw new Error('Finish room tasks before archiving')
-    db.run(
-      'UPDATE bot_groups SET archived_at=?,updated_at=? WHERE id=?',
-      input.archived ? new Date().toISOString() : null,
-      new Date().toISOString(),
-      group.id,
-    )
-    return json(store.getGroup(id))
+        group.id,
+      ).length) throw new Error('Finish room tasks before archiving')
+      const time = new Date().toISOString()
+      db.run('UPDATE bot_groups SET archived_at=?,updated_at=? WHERE id=?', archived ? time : null, time, group.id)
+      return store.getGroup(group.id)
+    }).immediate())
   }
   if (
     isRoom &&
@@ -501,32 +503,26 @@ export async function workspaceRoute(
     }
   }
   if (parts.length === 6 && action === 'conversations' && verb === 'archive' && post) {
-    const input = await body(request)
-    if (typeof input.archived !== 'boolean' || bot.mainConversationId === item)
-      throw new Error('Choose a side thread')
-    if (
-      input.archived &&
-      db.query(
+    const { archived } = await body(request)
+    if (typeof archived !== 'boolean') throw new Error('Choose a side thread')
+    db.db.transaction(() => {
+      if (store.getBot(bot.id).mainConversationId === item) throw new Error('Choose a side thread')
+      if (archived && db.query(
         "SELECT 1 FROM bot_runs WHERE conversation_id=? AND bot_id=? AND (owner IS NOT NULL OR status IN ('queued','waiting','running','blocked')) LIMIT 1",
         item,
         bot.id,
-      ).length
-    )
-      throw new Error('Finish the thread before archiving')
-    if (
-      !db.run(
-        'UPDATE bot_conversations SET archived_at=?,updated_at=? WHERE id=? AND bot_id=? AND deleting=0',
-        input.archived ? new Date().toISOString() : null,
-        new Date().toISOString(),
-        item,
-        bot.id,
-      )
-    )
-      throw new Error('Unknown thread')
+      ).length) throw new Error('Finish the thread before archiving')
+      const time = new Date().toISOString()
+      if (!db.run('UPDATE bot_conversations SET archived_at=?,updated_at=? WHERE id=? AND bot_id=? AND deleting=0',
+        archived ? time : null, time, item, bot.id)) throw new Error('Unknown thread')
+    }).immediate()
     return json({ ok: true })
   }
   if (parts.length === 4 && action === 'usage' && get) return json(workspaceUsage(store, bot.id))
   if (parts.length === 4 && (action === 'activity' || action === 'notifications')) {
+    const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER)
+    if ((get || post && action === 'notifications') && (!Number.isSafeInteger(before) || before < 1))
+      throw new Error('Invalid activity cursor')
     if (post && action === 'notifications') {
       const input = await body(request)
       if (typeof input.muted === 'boolean')
@@ -541,8 +537,6 @@ export async function workspaceRoute(
       else throw new Error('Invalid notification preference')
     }
     if (get || (post && action === 'notifications')) {
-      const before = Number(url.searchParams.get('before') ?? Number.MAX_SAFE_INTEGER)
-      if (!Number.isSafeInteger(before) || before < 1) throw new Error('Invalid activity cursor')
       const events = db.query(
         `SELECT event_seq seq,type,created_at time,json_extract(payload,'$.status') status,json_extract(payload,'$.runId') runId
         FROM events WHERE session_id=? AND event_seq<? ${action === 'notifications' ? `AND type IN (${OPERATOR_NOTICE_TYPES})` : ''} ORDER BY event_seq DESC LIMIT 51`,

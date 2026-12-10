@@ -52,7 +52,7 @@ export function botControl(store: BotStore, current: () => BotRun, signal?: Abor
             if (job.botId !== recipient || !visible(job)) throw new Error('Run is outside this conversation or its handoffs')
             return JSON.stringify(state(job))
           }
-          return JSON.stringify(store.listRuns(recipient, 50).filter(visible).slice(0, 20).map(state))
+          return JSON.stringify(store.listRelatedRuns(recipient, run).map(state))
         }
         case 'history_search':
           if (run.groupId) throw new Error('Use group_context to read the current room instead of private history')

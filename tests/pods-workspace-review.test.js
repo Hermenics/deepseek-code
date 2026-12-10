@@ -25,7 +25,7 @@ test('conversation pages keep older runs accessible and prefer the running turn 
   } finally { store.close() }
 })
 
-test('native room settings preserve the lead and instructions without opting into a shared browser profile', async () => {
+test('native room settings preserve the lead, instructions and explicit browser choice', async () => {
   const calls = []
   const channels = podChannels(async (path,body)=>{
     calls.push({path,body})
@@ -35,11 +35,13 @@ test('native room settings preserve the lead and instructions without opting int
   const result = await channels.channelCommand({type:'save',channelId:'room-1',draft})
   expect(result).toMatchObject({title:'Research',instructions:'Review notes.',leadAgentId:'a'})
   expect(calls[0].path).toBe('/api/groups')
-  expect(calls[0].body).not.toHaveProperty('shareBrowser')
+  expect(calls[0].body.shareBrowser).toBe(true)
   await channels.channelCommand({type:'save',channelId:'room-1',draft,update:true})
   expect(calls[1].body.shareBrowser).toBe(true)
   await channels.channelCommand({type:'save',channelId:'room-1',draft:{...draft,browser:{kind:'none'}},update:true})
   expect(calls[2].body.shareBrowser).toBe(false)
+  await channels.channelCommand({type:'save',channelId:'room-1',draft:{...draft,browser:undefined}})
+  expect(calls[3].body).not.toHaveProperty('shareBrowser')
 })
 
 const originalFetch = globalThis.fetch

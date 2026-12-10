@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -97,9 +98,11 @@ if (process.argv.includes('create')) {
                          (1000,'/home/pod',False,False,False))
         self.assertRegex(result['limits'],r'Max open files\s+1024\s+1024')
     def test_persistent_pod_and_authenticated_bridge(self):
-        self.initialize('--limits','process')
+        self.initialize('--limits','process','--name','Fixture ')
+        sqlite3.connect(Path(self.root)/'state/pods.sqlite').close()
         first=json.loads(self.run_cli('exec',self.root,'list','--json').stdout)
         self.assertEqual(len(first),1)
+        self.assertEqual(first[0]['name'],'Fixture')
         self.assertEqual(first[0]['projectRoot'],'/workspace')
         self.assertEqual(json.loads(self.run_cli('exec',self.root,'list','--json').stdout),first)
         p=subprocess.Popen([*runner,'serve',self.root],env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)

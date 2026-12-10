@@ -1,5 +1,6 @@
 """Launch a dedicated Pods database and all its workers in a Linux user namespace."""
 import argparse
+from contextlib import suppress
 import datetime
 import http.client
 import json
@@ -28,7 +29,14 @@ cli = ['/opt/bun','--env-file=/opt/app/runtime.bunfig.toml','--config=/opt/app/r
 db='/state/pods.sqlite'
 lock=open('/state/initialize.lock','a')
 fcntl.flock(lock,fcntl.LOCK_EX)
-if not Path(db).exists():
+needs_create = not Path(db).exists()
+if not needs_create:
+    with sqlite3.connect(db) as conn:
+        initialized = conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='capsule_single_pod'").fetchone()
+        has_table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_instances'").fetchone()
+        has_pod = has_table and conn.execute('SELECT 1 FROM bot_instances LIMIT 1').fetchone()
+        needs_create = not initialized and not has_pod
+if needs_create:
     subprocess.run([*cli,'create',name,'--instructions',instructions,'--project','/workspace','--db',db],stdout=subprocess.DEVNULL,check=True)
 with sqlite3.connect(db) as conn:
     rows=conn.execute('SELECT name,project_root FROM bot_instances').fetchall()
@@ -47,6 +55,20 @@ os.execv(cli[0],[*cli,*argv,'--db',db])
 
 
 class Provider(BaseHTTPRequestHandler):
+    def handle(self):
+        # Bound the full header and body read, even if bytes keep trickling in.
+        self.read_deadline = threading.Timer(15, self.end_request_read)
+        self.read_deadline.daemon = True
+        self.read_deadline.start()
+        try:
+            super().handle()
+        finally:
+            self.read_deadline.cancel()
+
+    def end_request_read(self):
+        with suppress(OSError):
+            self.connection.shutdown(socket.SHUT_RD)
+
     def do_POST(self):
         if self.path not in ('/v1/chat/completions', '/v1/responses'):
             self.send_error(403)
@@ -58,12 +80,22 @@ class Provider(BaseHTTPRequestHandler):
         if not 0 <= size <= 8 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
             self.send_error(413)
             return
+        try:
+            payload = self.rfile.read(size)
+        except OSError:
+            self.close_connection = True
+            return
+        finally:
+            self.read_deadline.cancel()
+        if len(payload) != size:
+            self.send_error(408)
+            return
         connection = http.client.HTTPConnection('127.0.0.1', self.server.provider_port, timeout=90)
         try:
             headers = {'Content-Type': 'application/json'}
             if 'Authorization' in self.headers:
                 headers['Authorization'] = self.headers['Authorization']
-            connection.request('POST', self.path, self.rfile.read(size), headers)
+            connection.request('POST', self.path, payload, headers)
             upstream = connection.getresponse()
             self.send_response(upstream.status)
             self.send_header('Content-Type', upstream.getheader('Content-Type','application/json'))
@@ -153,7 +185,7 @@ def run(args):
     if root.resolve()!=root:
         raise ValueError('Use a canonical private workspace path')
     if args.action=='init':
-        policy={'name':args.name,'instructions':args.instructions,'limits':args.limits,'memoryMiB':args.memory_mib,'cpuPercent':args.cpu_percent,'tasks':args.tasks,'providerPort':args.provider_port}
+        policy={'name':args.name.strip(),'instructions':args.instructions,'limits':args.limits,'memoryMiB':args.memory_mib,'cpuPercent':args.cpu_percent,'tasks':args.tasks,'providerPort':args.provider_port}
         validate(policy)
         root.mkdir(mode=0o700)
         for name in ('state','project','home'): (root/name).mkdir(mode=0o700)
@@ -164,11 +196,12 @@ def run(args):
     if not (root/'policy.json').is_file() or (root/'policy.json').is_symlink(): raise ValueError('Missing isolation policy')
     policy=json.loads((root/'policy.json').read_text())
     validate(policy)
+    policy['name'] = policy['name'].strip()
     if args.action=='show':
         print(json.dumps(policy,indent=2))
         return 0
     attached = getattr(args,'args',[])
-    if args.action=='exec' and (not attached or attached[0] in ('serve','host','isolate','create','delete') or '--db' in attached):
+    if args.action=='exec' and (not attached or attached[0].startswith('-') or attached[0] in ('serve','host','isolate','create','delete') or '--db' in attached):
         raise ValueError('Use a Pod command such as list, show or send; this capsule owns its database and service')
     if not (Path(DIST)/'runtime.mjs').is_file(): raise ValueError('Build the CLI before launching an isolated workspace')
     with tempfile.TemporaryDirectory(prefix='pods-isolation-') as stage:

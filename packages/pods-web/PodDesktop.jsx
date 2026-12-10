@@ -1,9 +1,11 @@
-import { createEffect, createSignal, onCleanup, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, onCleanup, Show } from 'solid-js'
 
 export function PodDesktop(props) {
   const [state, setState] = createSignal({}), [frame, setFrame] = createSignal(''), [error, setError] = createSignal('')
+  const [frameError, setFrameError] = createSignal(''), [statusError, setStatusError] = createSignal('')
   const [watch, setWatch] = createSignal(false), [input, setInput] = createSignal(''), [viewer, setViewer] = createSignal('')
-  let revision = 0
+  const running = createMemo(() => state().running), sharedFrom = createMemo(() => state().sharedFrom)
+  let revision = 0, statusRequest = 0
   const path = () => '/api/pods/' + encodeURIComponent(props.botId) + '/desktop/'
   async function call(action, data) {
     const response = await fetch(path()+action, data===undefined ? {} : {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)})
@@ -14,19 +16,39 @@ export function PodDesktop(props) {
     const generation = revision
     try {
       await call(op,data)
-      if (!['start','stop','share','revoke'].includes(op)) {if(generation===revision)setError('');return}
-      const next = await (await call('status')).json()
-      if (generation===revision) {setState(next);setError('')}
+      if (['start','stop','share','revoke'].includes(op)) await refreshState(path(), generation)
+      if (generation===revision) {setError('');return true}
     } catch(e) {if (generation===revision) setError(e.message)}
+    return false
+  }
+  async function refreshState(root, generation, signal) {
+    const request = ++statusRequest
+    try {
+      const response = await fetch(root+'status', {signal})
+      const next = await response.json()
+      if (!response.ok) throw Error(next.error || 'Desktop status unavailable')
+      if(generation!==revision || request!==statusRequest) return
+      if (next.sharedFrom !== state().sharedFrom) setWatch(false)
+      setState(next)
+      setStatusError('')
+    } catch (err) {
+      if (!signal?.aborted && generation===revision && request===statusRequest) setStatusError(err.message)
+    }
   }
   createEffect(path, root=>{
     const generation = ++revision
-    setState({}); setWatch(false); setInput(''); setViewer(''); setError('')
-    fetch(root+'status').then(async r=>{const data=await r.json();if (!r.ok) throw Error(data.error);if(generation===revision)setState(data)})
-      .catch(e=>{if(generation===revision)setError(e.message)})
+    setState({}); setWatch(false); setInput(''); setViewer(''); setError(''); setStatusError('')
+    const controller = new AbortController()
+    let timer
+    async function poll() {
+      await refreshState(root, generation, controller.signal)
+      if (!controller.signal.aborted) timer=setTimeout(poll,1500)
+    }
+    void poll()
+    return ()=>{controller.abort();clearTimeout(timer)}
   })
-  createEffect(()=>[path(),watch() ? state().sharedFrom : null,state().running], ([root,from,running])=>{
-    setFrame('')
+  createEffect(()=>[path(),watch() ? sharedFrom() : null,running()], ([root,from,running])=>{
+    setFrame(''); setFrameError('')
     if (!from && !running) return
     const controller = new AbortController()
     let url, timer
@@ -36,9 +58,9 @@ export function PodDesktop(props) {
         if(!r.ok) throw Error((await r.json()).error || 'Display unavailable')
         const blob = await r.blob()
         if(controller.signal.aborted) return
-        const old = url; url=URL.createObjectURL(blob);setFrame(url);if(old)URL.revokeObjectURL(old)
+        const old = url; url=URL.createObjectURL(blob);setFrame(url);setFrameError('');if(old)URL.revokeObjectURL(old)
         timer=setTimeout(refresh,180)
-      } catch(e) {if(!controller.signal.aborted){setError(e.message);setFrame('');timer=setTimeout(refresh,1500)}}
+      } catch(e) {if(!controller.signal.aborted){setFrameError(e.message);setFrame('');timer=setTimeout(refresh,1500)}}
     }
     void refresh()
     return ()=>{controller.abort();clearTimeout(timer);if(url)URL.revokeObjectURL(url)}
@@ -60,6 +82,8 @@ export function PodDesktop(props) {
   return <section aria-label="Private desktop">
     <h3>Private desktop</h3>
     <Show when={error()}><p role="alert">{error()}</p></Show>
+    <Show when={statusError()}><p role="alert">{statusError()}</p></Show>
+    <Show when={frameError()}><p role="alert">{frameError()}</p></Show>
     <button type="button" onClick={()=>action(state().running?'stop':'start')}>{state().running?'Stop desktop':'Start desktop'}</button>
     <Show when={state().sharedFrom}><button type="button" onClick={()=>setWatch(!watch())}>{watch()?'My desktop':'View shared desktop'}</button></Show>
     <Show when={state().running && !watch()}>
@@ -86,7 +110,7 @@ export function PodDesktop(props) {
         if(watch() || !e.deltaY || Date.now()-lastScroll<100)return
         lastScroll=Date.now();void action('pointer',{...point(e),button:e.deltaY<0?4:5})
       }}/></Show>
-    <Show when={state().running && !watch()}><form onSubmit={e=>{e.preventDefault();void action('text',{text:input()});setInput('')}}>
+    <Show when={state().running && !watch()}><form onSubmit={async e=>{e.preventDefault();const text=input();if(await action('text',{text}) && input()===text)setInput('')}}>
       <label>Type into focused window<input value={input()} maxlength="2000" onInput={e=>setInput(e.currentTarget.value)}/></label><button>Type text</button>
     </form><form onSubmit={e=>{e.preventDefault();void action('share',{target:viewer()})}}>
       <label>Viewer Pod ID<input required value={viewer()} onInput={e=>setViewer(e.currentTarget.value)}/></label><button>Share view for 15 minutes</button>

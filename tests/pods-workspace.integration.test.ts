@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BotStore } from '../src/pods/store'
 import { startBotWebServer } from '../src/pods/web'
+import { operatorSettings, saveOperatorSettings } from '../src/pods/operator-features'
 
 let folder: string, store: BotStore, server: ReturnType<typeof startBotWebServer>, token: string
 const start = () => {
@@ -52,6 +53,81 @@ const raw = (path: string, bytes: Uint8Array, type = 'application/octet-stream')
 const bytes = new Uint8Array([0, 13, 127, 128, 255, 0])
 const send = (id: string, text: string, extra: Record<string, unknown> = {}) =>
   value(post(p(id) + '/messages', { message: text, occurrenceId: crypto.randomUUID(), ...extra }))
+
+test('room retries retain original recipients and stop scopes do not depend on the latest page', async () => {
+  const a = pod('Alpha'), b = pod('Beta')
+  const room = await value(post('/api/groups', { name: 'Studio', botIds: [a.id, b.id], leadAgentId: a.id }))
+  const other = store.createGroup({ name: 'Other', botIds: [a.id, b.id] })
+  const message = { messageId: 'keep-recipient', message: 'Review the file' }
+  const original = await value(post(g(room.id) + '/messages', message))
+  await value(post(g(room.id) + '/settings', { name: 'Studio', botIds: [a.id, b.id], leadAgentId: b.id }))
+  expect((await value(post(g(room.id) + '/messages', message))).runs[0].id).toBe(original.runs[0].id)
+  expect((await post(g(room.id) + '/messages', { ...message, recipients: [b.id] })).status).toBe(400)
+  for (let i = 0; i < 101; i++) store.sendGroupMessage(room.id, 'Newer task ' + i, 'task-' + i)
+  expect((await value(get(g(room.id)))).runs.some((run: { id: string }) => run.id === original.runs[0].id)).toBe(false)
+  const action = '/run-controls/' + original.runs[0].id + '/cancel'
+  expect((await post(g(other.id) + action, {})).status).toBe(400)
+  await value(post(g(room.id) + action, {}))
+  expect(store.getRun(original.runs[0].id).status).toBe('cancelled')
+})
+
+test('archiving and queueing preserve the room and side-thread lifecycle', async () => {
+  const a = pod('Alpha'), b = pod('Beta')
+  const room = store.createGroup({ name: 'Studio', botIds: [a.id, b.id] })
+  const roomRun = store.sendGroupMessage(room.id, 'Room task', 'room-task', [a.id]).runs[0]!
+  expect((await post(g(room.id) + '/archive', { archived: true })).status).toBe(400)
+  expect(store.claim(a.id, 'fixture')?.id).toBe(roomRun.id)
+  store.finish(roomRun.id, 'fixture', 'failed', '', 'Fixture failure')
+  store.acknowledgeStop(roomRun.id, 'fixture')
+  await value(post(g(room.id) + '/archive', { archived: true }))
+  expect(() => store.retry(roomRun.id)).toThrow('Restore the room')
+  expect(() => store.sendGroupMessage(room.id, 'New task', 'new-task')).toThrow('Restore the room')
+
+  const side = await send(a.id, 'Side task', { sideThread: true })
+  const archive = p(a.id) + '/conversations/' + side.conversationId + '/archive'
+  expect(store.claim(a.id, 'fixture')?.id).toBe(side.id)
+  store.finish(side.id, 'fixture', 'failed', '', 'Fixture failure')
+  store.acknowledgeStop(side.id, 'fixture')
+  await value(post(archive, { archived: true }))
+  expect(() => store.retry(side.id)).toThrow('Restore the conversation')
+  await value(post(archive, { archived: false }))
+  store.retry(side.id)
+  expect(store.getRun(side.id).status).toBe('queued')
+  expect((await post(archive, { archived: true })).status).toBe(400)
+})
+
+test('an attachment uploaded before the main thread exists can follow the first message from another tab', async () => {
+  const bot = pod('Alpha'), path = p(bot.id)
+  const draft = await value(raw(path + '/files?name=draft.bin', bytes))
+  const main = await send(bot.id, 'Message from another tab', { main: true })
+  const side = await send(bot.id, 'Side task', { sideThread: true })
+  expect((await post(path + '/messages', {
+    message: 'Do not move this draft to a side thread', occurrenceId: 'side-draft',
+    conversationId: side.conversationId, main: true, attachments: [draft.id],
+  })).status).toBe(400)
+  const run = await send(bot.id, 'Attach the draft', {
+    main: true, conversationId: main.conversationId, attachments: [draft.id],
+  })
+  expect(run.conversationId).toBe(main.conversationId)
+  const attachment = await get(path + '/files/' + encodeURIComponent(draft.id) + '?thread=' + main.conversationId)
+  expect(new Uint8Array(await attachment.arrayBuffer())).toEqual(bytes)
+})
+
+test('large images remain downloadable without embedding them in model context', async () => {
+  const bot = pod('Alpha'), path = p(bot.id)
+  const signature = [137, 80, 78, 71, 13, 10, 26, 10]
+  const large = new Uint8Array(3 * 1024 * 1024)
+  large.set(signature)
+  const largeFile = await value(raw(path + '/files?name=large.png', large, 'image/png'))
+  const smallFile = await value(raw(path + '/files?name=small.png', new Uint8Array(signature), 'image/png'))
+  const run = await send(bot.id, 'Review two images', { main: true, attachments: [largeFile.id, smallFile.id] })
+  const context = store.chat.context(store.getRun(run.id))
+  expect(context.images.map(image => image.data)).toEqual([Buffer.from(signature).toString('base64')])
+  expect(context.text).toContain(largeFile.id)
+  expect(context.text).toContain('Image kept as an attachment')
+  const download = await get(path + '/files/' + encodeURIComponent(largeFile.id) + '?thread=' + run.conversationId)
+  expect((await download.arrayBuffer()).byteLength).toBe(large.length)
+})
 
 test('binary and text attachments, links and reactions survive restart and remain in their own thread', async () => {
   const a = pod('Alpha'),
@@ -155,7 +231,7 @@ test('room leads, artifacts, messages, reactions, drafts and search stay inside 
   expect(room.shareBrowser).toBe(false)
   const icon = { name: 'rocket', hue: 45 }
   await value(post(g(room.id) + '/settings', { name: 'Studio', botIds: [a.id, b.id], icon }))
-  expect(await value(post(g(room.id) + '/settings', { name: 'Studio', botIds: [a.id, b.id] }))).toMatchObject(
+  expect(await value(post(g(room.id) + '/settings', { name: 'Studio', botIds: [a.name, b.name] }))).toMatchObject(
     {
       icon,
       leadAgentId: b.id,
@@ -234,7 +310,7 @@ test('room leads, artifacts, messages, reactions, drafts and search stay inside 
   expect(store.updateGroupMembers(room.id, [a.id, c.id]).leadAgentId).toBeNull()
 })
 
-test('copies carry appearance and instructions only; organization and unread state persist', async () => {
+test('copies carry configuration without conversations; organization and unread state persist', async () => {
   const a = pod('Alpha'),
     b = pod('Beta'),
     path = p(a.id)
@@ -252,11 +328,17 @@ test('copies carry appearance and instructions only; organization and unread sta
   await value(post(path + '/notes', { content: 'Only Alpha', source: 'operator' }))
   store.setRetentionDays(a.id, 45)
   store.setEnabled(a.id, false)
+  saveOperatorSettings(store, a.id, { checkInHours: 2, reviewModel: '', blockedTools: ['shell'] })
+  saveOperatorSettings(store, a.id, { revision: 1, checkInHours: 2, reviewModel: '', blockedTools: ['shell'] })
   const copy = await value(post(path + '/duplicate', {})),
     copyPath = p(copy.id)
   expect(copy).toMatchObject({ retentionDays: 45, enabled: false })
   expect(copy.name).toBe('Alpha copy')
   expect(copy.id).not.toBe(a.id)
+  expect(operatorSettings(store, copy.id)).toMatchObject({ revision: 1, checkInHours: 2, blockedTools: ['shell'] })
+  const longName = pod('𐐀'.repeat(40))
+  expect(store.duplicateBot(longName.id).name).toBe('𐐀'.repeat(37) + ' copy')
+  expect(store.duplicateBot(longName.id).name).toBe('𐐀'.repeat(36) + ' copy 2')
   expect(new Uint8Array(await (await get(copyPath + '/avatar')).arrayBuffer())).toEqual(pic)
   expect((await value(get(copyPath + '/workspace'))).notes).toEqual([])
   expect((await value(get(copyPath + '/workspace'))).runs).toEqual([])
@@ -272,6 +354,8 @@ test('copies carry appearance and instructions only; organization and unread sta
   expect((await post('/api/workspace/sidebar', next)).status).toBe(400)
   await value(post(copyPath + '/hidden', { hidden: true }))
   const notices = await value(get(path + '/notifications'))
+  expect((await post(path + '/notifications?before=0', { muted: true })).status).toBe(400)
+  expect((await value(get(path + '/notifications'))).muted).toBe(notices.muted)
   expect(notices.events.some((event: any) => event.type === 'BotRunFinished')).toBe(true)
   await value(post(path + '/notifications', { through: notices.events[0].seq }))
   await value(post(path + '/notifications', { muted: true }))

@@ -156,12 +156,11 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
         const group = store.store.db.transaction(() => {
           const target = creating ? store.createGroup({id:input.id===undefined?undefined:string(input,'id'),...base}) : store.getGroup(parts[2]!)
           if (creating && !['leadAgentId','title','instructions','icon'].some(k=>Object.hasOwn(input,k))) return target
-          const currentLead = base.botIds.includes(target.leadAgentId ?? '') ? target.leadAgentId : null
           return store.configureGroup(target.id, {
             ...base, shareBrowser: input.shareBrowser === undefined ? target.shareBrowser : base.shareBrowser,
             title: input.title === undefined ? target.title : string(input, 'title'),
             instructions: input.instructions === undefined ? target.instructions : string(input, 'instructions'),
-            leadAgentId: input.leadAgentId === undefined ? currentLead : input.leadAgentId === null ? null : string(input, 'leadAgentId'),
+            leadAgentId: input.leadAgentId == null ? input.leadAgentId : string(input, 'leadAgentId'),
             icon: (input.icon === undefined ? target.icon : input.icon) as BotGroup['icon'],
           })
         }).immediate()
@@ -428,7 +427,8 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
             }
             const target = draftThread ?? (input.main===true ? main : null)
             const sent = store.enqueue(bot.id,content.trim() || (files.length?'Attached files':''),'user',string(input,'occurrenceId'),false,target)
-            store.chat.bind({bot:bot.id,group:null,thread:sent.conversationId},sent.id+'-prompt',files,input.replyToMessageId,draftThread)
+            const mainSend = input.main === true && input.sideThread !== true && sent.conversationId === main
+            store.chat.bind({bot:bot.id,group:null,thread:sent.conversationId},sent.id+'-prompt',files,input.replyToMessageId,draftThread,mainSend)
             if (!main && !input.sideThread) store.store.run('UPDATE bot_instances SET main_thread=? WHERE id=?',sent.conversationId,bot.id)
             return sent
           }).immediate(),201)

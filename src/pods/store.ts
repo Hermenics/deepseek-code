@@ -13,6 +13,7 @@ import { GUEST_ROOM_MIGRATION } from './guest-room.js'
 import { EventBus } from '../kernel/events/eventBus.js'
 import { hashWorkflowValue } from '../workflows/storage.js'
 import { isSafeMemoryEntry, normalizeMemoryEntry } from '../agent/memory.js'
+import { safeGraphemeEnd } from '../utils/textBoundaries.js'
 import { redactSecrets } from '../orchestration/events.js'
 import { nextOccurrence, validateSchedule } from './schedule.js'
 import { materializeProcedure, procedureStep, validateProcedureInputs } from './procedures.js'
@@ -615,22 +616,23 @@ export class BotStore {
       return this.getGroup(groupId)
     })
   }
-  configureGroup(id: string, input: { name: string; title: string; instructions: string; botIds: string[]; leadAgentId: string | null; shareBrowser: boolean; icon: BotGroup['icon'] }): BotGroup {
+  configureGroup(id: string, input: { name: string; title: string; instructions: string; botIds: string[]; leadAgentId?: string | null; shareBrowser: boolean; icon: BotGroup['icon'] }): BotGroup {
     return this.transaction(() => {
       const current = this.getGroup(id)
       const name = text(input.name, 'name', 64)
       if (!/^[a-zA-Z0-9][a-zA-Z0-9 _-]*$/.test(name)) throw new Error('Invalid group name')
       if (typeof input.title !== 'string' || input.title.length > 160 || typeof input.instructions !== 'string' || input.instructions.length > 10000 || redactSecrets(input.instructions) !== input.instructions) throw new Error('Invalid room title or instructions')
-      if (input.leadAgentId !== null && !input.botIds.includes(input.leadAgentId)) throw new Error('The lead must belong to the room')
       if (input.icon !== null && (!input.icon || typeof input.icon.name !== 'string' || !/^[a-z-]{1,32}$/.test(input.icon.name) || !Number.isInteger(input.icon.hue) || input.icon.hue < 0 || input.icon.hue > 360)) throw new Error('Invalid room icon')
       if (typeof input.shareBrowser !== 'boolean') throw new Error('Invalid browser sharing setting')
       if (input.shareBrowser !== current.shareBrowser) {
         if (input.shareBrowser && this.store.path === ':memory:') throw new Error('Shared browser profiles require a file-backed bot database')
         if (this.store.query("SELECT 1 FROM bot_runs WHERE group_id=? AND (owner IS NOT NULL OR status IN ('queued','running','waiting','blocked')) LIMIT 1",id).length) throw new Error('Finish room tasks before changing the browser')
       }
-      this.updateGroupMembers(id,input.botIds)
+      const group = this.updateGroupMembers(id,input.botIds)
+      const lead = input.leadAgentId === undefined ? group.leadAgentId : input.leadAgentId === null ? null : this.getBot(input.leadAgentId).id
+      if (lead !== null && !group.members.some(member => member.botId === lead)) throw new Error('The lead must belong to the room')
       this.store.run('UPDATE bot_groups SET name=?,title=?,instructions=?,lead_id=?,share_browser=?,icon=?,updated_at=? WHERE id=?',
-        name,input.title.trim(),input.instructions.trim(),input.leadAgentId,Number(input.shareBrowser),input.icon && JSON.stringify(input.icon),now(),id)
+        name,input.title.trim(),input.instructions.trim(),lead,Number(input.shareBrowser),input.icon && JSON.stringify(input.icon),now(),id)
       return this.getGroup(id)
     })
   }
@@ -707,19 +709,20 @@ export class BotStore {
     return this.transaction(() => {
       const group = this.getGroup(groupId), content = text(message, 'group message'), key = text(messageId, 'messageId', 256)
       if (redactSecrets(content) !== content) throw new Error('Use a secure connection for credentials; do not put them in group messages')
-      if (group.archivedAt) throw new Error('Restore the room before sending a message')
-      const members = new Map(group.members.map(member => [member.botId, member]))
-      const selected = recipients === undefined ? (group.leadAgentId && members.has(group.leadAgentId) ? [group.leadAgentId] : [...members.keys()]) : [...new Set(recipients.map(id => this.getBot(id).id))]
-      if (!selected.length || selected.length > 16 || selected.some(id => !members.has(id)) || (recipients && selected.length !== recipients.length)) throw new Error('Choose one or more distinct bots that belong to this group')
-      for (const id of selected) if (!members.get(id)!.enabled) throw new Error(`Bot '${members.get(id)!.name}' is disabled`)
-      const targetList = [...selected].sort(), existing = this.store.query<Row>('SELECT * FROM bot_group_messages WHERE group_id=? AND message_key=?', groupId, key)[0]
+      const explicit = recipients?.map(id => this.getBot(id).id)
+      const existing = this.store.query<Row>('SELECT * FROM bot_group_messages WHERE group_id=? AND message_key=?', groupId, key)[0]
       if (existing) {
-        if (existing.sender !== 'user' || existing.content !== content || JSON.stringify(JSON.parse(String(existing.recipients)).sort()) !== JSON.stringify(targetList)) throw new Error('Group message ID collision with different work')
-        // Match the original recipient ordering so an idempotent retry returns a
-        // stable result even when several runs share the same millisecond timestamp.
+        if (existing.sender !== 'user' || existing.content !== content || explicit && JSON.stringify(JSON.parse(String(existing.recipients)).sort()) !== JSON.stringify(explicit.sort()))
+          throw new Error('Group message ID collision with different work')
         const priorRuns = this.store.query<Row>('SELECT * FROM bot_runs WHERE group_message_id=? ORDER BY bot_id,id', existing.id).map(run)
         return { message: groupMessage(existing), runs: priorRuns }
       }
+      if (group.archivedAt) throw new Error('Restore the room before sending a message')
+      const members = new Map(group.members.map(member => [member.botId, member]))
+      const selected = explicit ?? (group.leadAgentId && members.has(group.leadAgentId) ? [group.leadAgentId] : [...members.keys()])
+      if (!selected.length || selected.length > 16 || selected.some(id => !members.has(id)) || new Set(selected).size !== selected.length) throw new Error('Choose one or more distinct bots that belong to this group')
+      for (const id of selected) if (!members.get(id)!.enabled) throw new Error(`Bot '${members.get(id)!.name}' is disabled`)
+      const targetList = [...selected].sort()
       const id = randomUUID(), createdAt = now()
       this.store.run(`INSERT INTO bot_group_messages (id,group_id,sender,message_key,recipients,content,created_at)
         VALUES (?,?,'user',?,?,?,?)`, id, groupId, key, JSON.stringify(targetList), content, createdAt)
@@ -1080,12 +1083,15 @@ export class BotStore {
   duplicateBot(id: string): Bot {
     return this.transaction(() => {
       const original = this.getBot(id)
-      const stem = Array.from(original.name).slice(0,67).join('').trimEnd()
-      let name = stem+' copy', index = 2
-      while (this.store.query('SELECT 1 FROM bot_instances WHERE name=?', name).length) name = stem+' copy '+index++
+      const copyName = (suffix: string) => (original.name.slice(0, safeGraphemeEnd(original.name, 80 - suffix.length)).trimEnd()+suffix).trim()
+      let name = copyName(' copy'), index = 2
+      while (this.store.query('SELECT 1 FROM bot_instances WHERE name=?', name).length) name = copyName(' copy '+index++)
       const duplicate = this.createBot({...original,name,openbotAvatar:original.openbotAvatar ?? {seed:original.id,hue:null,color:null}})
       this.store.run('INSERT INTO pod_avatars(bot_id,bytes,mime) SELECT ?,bytes,mime FROM pod_avatars WHERE bot_id=?',duplicate.id,original.id)
       this.store.run('UPDATE bot_instances SET profile_title=?,avatar_revision=?,retention_days=?,enabled=? WHERE id=?',original.title ?? null,original.avatarRevision ?? 0,original.retentionDays,Number(original.enabled),duplicate.id)
+      this.store.run(`INSERT INTO pod_operator_settings(bot_id,check_in_hours,next_check,monitor_connections,review_model,review_guidance,blocked_tools)
+        SELECT ?,check_in_hours,CASE WHEN check_in_hours>0 THEN ? ELSE NULL END,monitor_connections,review_model,review_guidance,blocked_tools
+        FROM pod_operator_settings WHERE bot_id=?`, duplicate.id, Date.now(), original.id)
       return this.getBot(duplicate.id)
     })
   }
@@ -1311,6 +1317,13 @@ export class BotStore {
   }
   listRuns(botId: string, limit = 100): BotRun[] {
     return this.store.query<Row>("SELECT * FROM bot_runs WHERE bot_id = ? AND source<>'conversation-deleted' ORDER BY created_at DESC,rowid DESC LIMIT ?", this.getBot(botId).id, limit).map(run)
+  }
+  listRelatedRuns(botId: string, current: BotRun): BotRun[] {
+    return this.store.query<Row>(`SELECT * FROM bot_runs WHERE bot_id=? AND retention_pending=0 AND source<>'conversation-deleted'
+      AND (parent_run_id=? OR (? IS NOT NULL AND group_id=?) OR
+        (? IS NULL AND bot_id=? AND group_id IS NULL AND conversation_id IS ? AND (conversation_id IS NOT NULL OR id=?)))
+      ORDER BY created_at DESC,rowid DESC LIMIT 20`, botId, current.id, current.groupId, current.groupId,
+    current.groupId, current.botId, current.conversationId, current.id).map(run)
   }
   browserRun(botId: string): BotRun | null {
     const row = this.store.query<Row>("SELECT * FROM bot_runs WHERE bot_id=? AND status IN ('running','waiting') ORDER BY rowid LIMIT 1", botId)[0]
@@ -1548,6 +1561,9 @@ export class BotStore {
       if (r.owner !== null) throw new Error('The worker is still stopping; wait for its acknowledgement')
       if (r.retentionPending) throw new Error('This run is being removed by its configured retention policy')
       if (!['failed', 'blocked'].includes(r.status)) throw new Error('Only failed or blocked runs can be retried')
+      if (r.groupId && this.getGroup(r.groupId).archivedAt) throw new Error('Restore the room before retrying a task')
+      if (r.conversationId && this.store.query('SELECT 1 FROM bot_conversations WHERE id=? AND archived_at IS NOT NULL', r.conversationId).length)
+        throw new Error('Restore the conversation before retrying a task')
       if ((r.status === 'blocked' || this.hasUncertainActions(runId)) && !reconciled) throw new Error('Reconcile completed or uncertain effects before retrying this run')
       if (this.hasUncertainActions(runId)) throw new Error('Reconcile uncertain effects with observed evidence before retrying this run')
       this.store.run("UPDATE bot_runs SET status = 'queued',error = NULL,updated_at = ? WHERE id = ?", now(), runId)

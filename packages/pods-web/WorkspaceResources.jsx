@@ -8,6 +8,7 @@ function localDate(value) {
   const date = new Date(value)
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
 }
+const readDate = (input, saved) => !input ? null : input === localDate(saved) ? saved : new Date(input).getTime()
 const entry = (event) => {
   event.preventDefault()
   return Object.fromEntries(new FormData(event.currentTarget))
@@ -26,7 +27,7 @@ export function Notes(props) {
         api(n.id ? sub(base, n.id) : base, {
           content: f.content,
           source: f.source,
-          expiresAt: f.expires ? new Date(f.expires).getTime() : null,
+          expiresAt: readDate(f.expires, n.expiresAt),
           version: n.version,
         }),
       'Note saved.',
@@ -107,7 +108,7 @@ function RoutineForm(props) {
     const form = event.currentTarget,
       f = entry(event),
       schedule = { kind: kind() }
-    if (kind() === 'once') schedule.at = new Date(f.at).getTime()
+    if (kind() === 'once') schedule.at = readDate(f.at, s.at)
     if (kind() === 'interval') schedule.everyMs = Math.round(Number(f.minutes) * 60000)
     if (kind() === 'event') schedule.topic = f.topic
     if (kind() === 'daily') {
@@ -116,7 +117,7 @@ function RoutineForm(props) {
       const days = [...new FormData(form).getAll('day')].map(Number)
       if (days.length !== 7) schedule.weekdays = days
     }
-    if (kind() !== 'once' && f.ends) schedule.endsAt = new Date(f.ends).getTime()
+    if (kind() !== 'once' && f.ends) schedule.endsAt = readDate(f.ends, s.endsAt)
     const payload = {
       name: f.name,
       prompt: f.prompt,
@@ -335,8 +336,9 @@ export function Routines(props) {
   )
 }
 export function Skills(props) {
-  const [manifest, setManifest] = createSignal(''),
+  const [manifest, setManifest] = createSignal(null),
     [issue, setIssue] = createSignal('')
+  let readRevision = 0
   const base = props.path + '/procedures'
   const runs = props.data.runs.filter((r) => r.status === 'completed')
   return (
@@ -374,13 +376,16 @@ export function Skills(props) {
             <div>
               <button
                 onClick={async () => {
+                  const revision = ++readRevision
+                  setManifest(null)
+                  setIssue('')
                   try {
                     const r = await fetch(sub(base, p.id))
                     if (!r.ok) throw Error('Skill unavailable')
-                    setManifest(await r.text())
-                    setIssue('')
+                    const content = await r.text()
+                    if (revision === readRevision) setManifest({ name: p.name, content })
                   } catch (err) {
-                    setIssue(err.message)
+                    if (revision === readRevision) setIssue(err.message)
                   }
                 }}
               >
@@ -397,7 +402,7 @@ export function Skills(props) {
         <p role="alert">{issue()}</p>
       </Show>
       <Show when={manifest()}>
-        <pre>{manifest()}</pre>
+        {(skill) => <><h3>{skill().name}</h3><pre>{skill().content}</pre></>}
       </Show>
       <Show when={!props.data.procedures.length}>
         <p>No saved skills. A completed run with a recorded browser demonstration can become a reusable skill.</p>
@@ -410,17 +415,25 @@ export function Artifacts(props) {
   const base = props.path + '/artifacts',
     [editing, edit] = createSignal(null),
     [issue, setIssue] = createSignal('')
+  let openRevision = 0
+  function select(artifact) {
+    openRevision++
+    edit(artifact)
+    setIssue('')
+  }
   async function open(name) {
+    const revision = ++openRevision
+    setIssue('')
     try {
-      edit(await api(sub(base, name)))
-      setIssue('')
+      const artifact = await api(sub(base, name))
+      if (revision === openRevision) edit(artifact)
     } catch (err) {
-      setIssue(err.message)
+      if (revision === openRevision) setIssue(err.message)
     }
   }
   return (
     <>
-      <button onClick={() => edit({ name: '', content: '', version: 0 })}>New artifact</button>
+      <button onClick={() => select({ name: '', content: '', version: 0 })}>New artifact</button>
       <Show when={issue()}>
         <p role="alert">{issue()}</p>
       </Show>
@@ -445,7 +458,7 @@ export function Artifacts(props) {
             </label>
             <div>
               <button>Save artifact</button>
-              <button type="button" onClick={() => edit(null)}>
+              <button type="button" onClick={() => select(null)}>
                 {t('common.cancel')}
               </button>
               <Show when={a.version}>

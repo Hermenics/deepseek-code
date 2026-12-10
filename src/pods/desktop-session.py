@@ -14,6 +14,9 @@ from PIL import ImageGrab
 
 WIDTH, HEIGHT = 1280, 800
 children = []
+# Keep desktop and D-Bus diagnostics off the control pipe.
+os.set_inheritable(3, False)
+protocol = os.fdopen(3, "w")
 
 
 def launch(*argv):
@@ -35,7 +38,13 @@ def handle(data):
         return base64.b64encode(output.getvalue()).decode("ascii")
     if op == "app":
         app = {"terminal": ["xterm", "-ls"], "files": ["nemo", "--no-desktop", "/home/pod"]}[data["app"]]
-        launch(*app)
+        child = launch(*app)
+        try:
+            code = child.wait(timeout=0.4)
+        except subprocess.TimeoutExpired:
+            return True
+        if code:
+            raise subprocess.CalledProcessError(code, app)
     elif op == "pointer":
         x, y, button = data["x"], data["y"], data["button"]
         if type(x) is not int or type(y) is not int or not 0 <= x < WIDTH or not 0 <= y < HEIGHT or button not in (1, 2, 3, 4, 5):
@@ -63,7 +72,7 @@ def handle(data):
 
 
 def respond(data):
-    print(json.dumps(data, separators=(",", ":")), flush=True)
+    print(json.dumps(data, separators=(",", ":")), file=protocol, flush=True)
 
 
 def main():

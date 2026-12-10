@@ -53,7 +53,7 @@ export function podChannels(api, changed, memberId) {
           const draft = input.draft
           if (draft.browser?.kind === 'member') throw new Error('Choose a private browser or a browser shared by all room members.')
           const settings = {name:draft.name,title:draft.title,instructions:draft.instructions,leadAgentId:draft.leadAgentId ?? null,
-            icon:draft.icon,botIds,...(input.update && draft.browser ? {shareBrowser:draft.browser.kind === 'members'} : {})}
+            icon:draft.icon,botIds,...(draft.browser ? {shareBrowser:draft.browser.kind === 'members'} : {})}
           return channel(await api(input.update ? path+'/settings' : '/api/groups',input.update ? settings : {id:input.channelId,...settings}))
         }
         case 'send':
@@ -61,9 +61,7 @@ export function podChannels(api, changed, memberId) {
           break
         case 'archive': case 'restore': return channel(await api(path+'/archive',{archived:input.type==='archive'}))
         case 'stop': case 'cancel': {
-          const {runs} = await api(path)
-          if (!runs.some(r=>r.id===input.taskId)) throw new Error('Task does not belong to this room')
-          await api('/api/runs/'+encodeURIComponent(input.taskId)+'/cancel',{})
+          await api(path+'/run-controls/'+encodeURIComponent(input.taskId)+'/cancel',{})
           break
         }
         default: throw new Error('This room action is unavailable on the local Pods server.')

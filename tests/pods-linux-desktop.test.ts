@@ -14,6 +14,9 @@ test.skipIf(process.platform!=='linux' || !Bun.which('Xvfb') || !Bun.which('bwra
   }
   try {
     expect((await call(a!.id,'status')).status).toBe(200)
+    const cancelledStart = call(a!.id,'start',{})
+    expect(await (await call(a!.id,'stop',{})).json()).toEqual({running:false})
+    await expect(cancelledStart).rejects.toThrow('Desktop startup was cancelled')
     expect((await call(a!.id,'start',{})).status).toBe(200)
     const marker = join(root,'actors',a!.id,'desktop-home','persistent.txt')
     for(let attempt=0;attempt<15;attempt++) {
@@ -30,12 +33,17 @@ test.skipIf(process.platform!=='linux' || !Bun.which('Xvfb') || !Bun.which('bwra
     const frame=await call(b!.id,'frame',undefined,'?from='+a!.id)
     expect(frame.headers.get('content-type')).toBe('image/jpeg')
     expect([...new Uint8Array(await frame.arrayBuffer()).slice(0,2)]).toEqual([255,216])
-    expect((await call(b!.id,'key',{key:'Return'},'?from='+a!.id)).status).not.toBe(200)
+    expect((await call(b!.id,'start',{})).status).toBe(200)
+    const denied = await call(b!.id,'key',{key:'Return'},'?from='+a!.id)
+    expect(denied.status).toBe(403)
+    expect(await denied.json()).toEqual({error:'Shared displays are view only'})
     await call(a!.id,'revoke',{target:b!.id})
     expect((await call(b!.id,'frame',undefined,'?from='+a!.id)).status).toBe(403)
     await call(a!.id,'stop',{})
     expect(await (await call(a!.id,'status')).json()).toMatchObject({running:false})
     expect((await call(a!.id,'start',{})).status).toBe(200)
     expect(await readFile(marker,'utf8')).toBe('retained')
+    stopPodDesktops(store)
+    expect((await call(a!.id,'start',{})).status).toBe(409)
   } finally {stopPodDesktops(store);store.close();await rm(root,{recursive:true,force:true})}
 },30000)

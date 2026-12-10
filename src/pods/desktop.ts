@@ -6,8 +6,10 @@ import type { BotStore } from './store.js'
 import helper from './desktop-session.py' with { type: 'text' }
 
 const MAX_SESSIONS = 4
-const desktops = new WeakMap<BotStore, Map<string, Desktop>>()
-const grants = new WeakMap<BotStore, Map<string, { owner: string; expires: number }>>()
+type DesktopSlot = { ready: Promise<Desktop>; desktop?: Desktop }
+const desktops = new WeakMap<BotStore, Map<string, DesktopSlot>>()
+const grants = new WeakMap<BotStore, Map<string, { owner: string; slot: DesktopSlot; expires: number }>>()
+const stopping = new WeakSet<BotStore>()
 
 function sessions(store: BotStore) {
   if (!desktops.has(store)) desktops.set(store, new Map())
@@ -17,13 +19,14 @@ function sessions(store: BotStore) {
 export function prunePodDesktops(store: BotStore, bots: {id:string}[]) {
   const objects = sessions(store)
   const live = new Set(bots.map(bot => bot.id))
-  for (const [id, session] of objects) if (!live.has(id)) { session.stop(); objects.delete(id) }
+  for (const [id, slot] of objects) if (!live.has(id)) { objects.delete(id); slot.desktop?.stop() }
   const viewers = grants.get(store)
   for (const [id, grant] of viewers ?? []) if (!live.has(id) || !live.has(grant.owner)) viewers?.delete(id)
 }
 
 export function stopPodDesktops(store: BotStore) {
-  for (const session of sessions(store).values()) session.stop()
+  stopping.add(store)
+  for (const slot of sessions(store).values()) slot.desktop?.stop()
   sessions(store).clear()
   grants.delete(store)
 }
@@ -38,13 +41,14 @@ export function desktopArguments(home: string) {
     '--setenv', 'HOME', '/home/pod', '--setenv', 'USER', 'pod', '--setenv', 'PATH', '/usr/bin:/bin',
     '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'SHELL', '/bin/sh', '--setenv', 'DISPLAY', ':1',
     '--setenv', 'XAUTHORITY', '/tmp/authority', '--setenv', 'XDG_RUNTIME_DIR', '/tmp/runtime',
-    '/bin/sh', '-ec', 'umask 077; mkdir -p /tmp/runtime; printf "%s\\n" "pod:x:1000:1000:Pod:/home/pod:/bin/sh" > /etc/passwd; printf "%s\\n" "pod:x:1000:" > /etc/group; dbus-uuidgen > /etc/machine-id; exec dbus-run-session -- "$@"', 'session',
+    '/bin/sh', '-ec', 'umask 077; mkdir -p /tmp/runtime; printf "%s\\n" "pod:x:1000:1000:Pod:/home/pod:/bin/sh" > /etc/passwd; printf "%s\\n" "pod:x:1000:" > /etc/group; dbus-uuidgen > /etc/machine-id; exec 3>&1; exec dbus-run-session -- "$@" >&2', 'session',
     '/usr/bin/python3', '-I', '-u', '-c', helper]
 }
 
 class Desktop {
   private reply?: { resolve(value: unknown): void; reject(error: Error): void }
   private queued = 0
+  private closed = false
   private tail = Promise.resolve()
   private readonly child
   readonly ready: Promise<unknown>
@@ -63,34 +67,40 @@ class Desktop {
       } catch { pending.reject(new Error('Invalid display response')); this.stop() }
     })
     void child.exited.finally(() => {
-      this.reply?.reject(new Error('Private display exited. Check the Linux desktop dependencies and namespace support.'))
+      this.close()
       lines.close()
       onExit()
     })
   }
   private wait() {
     return new Promise<unknown>((resolve, reject) => {
-      const timer = setTimeout(() => { this.stop(); reject(new Error('Private display timed out')) }, 10_000)
+      const timer = setTimeout(() => { this.reply?.reject(new Error('Private display timed out')); this.stop() }, 10_000)
       const done = () => { clearTimeout(timer); this.reply = undefined }
       this.reply = { resolve: data => { done(); resolve(data) }, reject: error => { done(); reject(error) } }
     })
   }
-  request(data: object) {
+  request(data: object, allowed?: () => boolean) {
     if (this.queued >= 8) throw new Error('Display is busy')
     this.queued++
-    const next = this.tail.then(() => this.exchange(data)).finally(() => { this.queued-- })
+    const next = this.tail.then(() => this.exchange(data, allowed)).finally(() => { this.queued-- })
     this.tail = next.then(() => {}, () => {})
     return next
   }
-  private async exchange(data: object) {
+  private async exchange(data: object, allowed?: () => boolean) {
     await this.ready
+    if (allowed && !allowed()) return null
+    if (this.closed || this.child.exitCode !== null) throw new Error('Private display exited')
     if (this.reply) throw new Error('Display is busy')
     const response = this.wait()
     try { this.child.stdin.write(JSON.stringify(data)+'\n'); await this.child.stdin.flush() }
     catch { this.stop() }
     return response
   }
-  stop() { this.child.kill('SIGKILL') }
+  private close() {
+    this.closed = true
+    this.reply?.reject(new Error('Private display exited. Check the Linux desktop dependencies and namespace support.'))
+  }
+  stop() { this.close(); this.child.kill('SIGKILL') }
 }
 
 async function privateHome(store: BotStore, botId: string) {
@@ -120,48 +130,68 @@ export async function podDesktopRoute(store: BotStore, req: Request, parts: stri
   if (req.method === 'GET' && action === 'status') return json({running:objects.has(bot.id),sharedFrom:granted?.owner ?? null, viewers:[...viewers].filter(([,g])=>g.owner===bot.id && g.expires>Date.now()).map(([id])=>id)})
   if (req.method === 'GET' && action==='frame') {
     const owner = url.searchParams.get('from') ?? bot.id
-    if (owner !== bot.id && granted?.owner !== owner) return json({error:'Display is not shared'},403)
-    const session = objects.get(owner)
-    if (!session) return json({error:'Display is stopped'},409)
-    const frame = await session.request({op:'frame'})
+    const slot = objects.get(owner)
+    const allowed = () => owner === bot.id || Boolean(granted && granted.owner === owner && granted.slot === slot &&
+      viewers.get(bot.id) === granted && objects.get(owner) === slot && granted.expires > Date.now())
+    if (!allowed()) return json({error:'Display is not shared'},403)
+    if (!slot) return json({error:'Display is stopped'},409)
+    const session = await slot.ready
+    const frame = await session.request({op:'frame'}, allowed)
+    if (!allowed()) return json({error:'Display is not shared'},403)
     if (typeof frame !== 'string') throw new Error('Invalid desktop frame')
     return new Response(Buffer.from(frame,'base64'), {headers:{'content-type':'image/jpeg','cache-control':'no-store','x-content-type-options':'nosniff'}})
   }
   if (req.method!=='POST') return json({error:'Unknown desktop action'},404)
   if (action==='start') {
     if (process.platform!=='linux') return json({error:'Private desktops require Linux'},409)
-    const home = await privateHome(store,bot.id)
-    if (!objects.has(bot.id)) {
+    if (stopping.has(store)) return json({error:'The desktop service is stopping'},409)
+    let slot = objects.get(bot.id)
+    if (!slot) {
       if (objects.size>=MAX_SESSIONS) return json({error:'Four desktops are already active'},409)
-      const session = new Desktop(home,()=>{
-        if(objects.get(bot.id)===session) {
-          objects.delete(bot.id)
-          for(const [viewer,g] of viewers) if(g.owner===bot.id) viewers.delete(viewer)
-        }
-      })
-      objects.set(bot.id,session)
+      const pending: DesktopSlot = {
+        ready: privateHome(store,bot.id).then(async home => {
+          if (objects.get(bot.id) !== pending) throw new Error('Desktop startup was cancelled')
+          const desktop = new Desktop(home, () => {
+            if (objects.get(bot.id) === pending) objects.delete(bot.id)
+            for (const [viewer, grant] of viewers) if (grant.slot === pending) viewers.delete(viewer)
+          })
+          pending.desktop = desktop
+          await desktop.ready
+          return desktop
+        }).catch(error => {
+          if (objects.get(bot.id) === pending) objects.delete(bot.id)
+          throw error
+        }),
+      }
+      objects.set(bot.id,pending)
+      slot = pending
     }
-    await objects.get(bot.id)!.ready
+    await slot.ready
+    if (objects.get(bot.id) !== slot) return json({error:'Desktop startup was cancelled'},409)
     return json({running:true})
   }
   if (action==='stop') {
-    objects.get(bot.id)?.stop(); objects.delete(bot.id)
+    const slot = objects.get(bot.id)
+    objects.delete(bot.id)
+    slot?.desktop?.stop()
     for(const [id,g] of viewers) if(g.owner===bot.id) viewers.delete(id)
     return json({running:false})
   }
-  if (!objects.has(bot.id)) return json({error:'Start the desktop first'},409)
+  const slot = objects.get(bot.id)
+  if (!slot?.desktop) return json({error:'Start the desktop first'},409)
   if (action==='share' || action==='revoke') {
     const input = await req.json()
+    if (objects.get(bot.id) !== slot) return json({error:'Display is stopped'},409)
     if (typeof input.target!=='string') return json({error:'Select a viewer Pod'},400)
     const target=store.getBot(input.target).id
     if (target===bot.id) return json({error:'Select another Pod'},400)
-    if (action==='share') viewers.set(target,{owner:bot.id,expires:Date.now()+15*60_000})
+    if (action==='share') viewers.set(target,{owner:bot.id,slot,expires:Date.now()+15*60_000})
     else if(viewers.get(target)?.owner===bot.id) viewers.delete(target)
     return json({ok:true})
   }
   if (!['app','pointer','key','text'].includes(action)) return json({error:'Unknown desktop action'},404)
   if (url.searchParams.has('from')) return json({error:'Shared displays are view only'},403)
   const input = await req.json()
-  await objects.get(bot.id)!.request({...input,op:action})
+  await slot.desktop.request({...input,op:action})
   return json({ok:true})
 }

@@ -61,6 +61,9 @@ Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1, gir1.2-notify-
 Recommends: bubblewrap, xvfb, xterm, nemo, metacity, python3-pil, xdotool, xauth, x11-xserver-utils, dbus-daemon, socat, util-linux, systemd
 Description: Local desktop and service for the DeepSeek Pods workspace
 """)
+    for path in [tree, *tree.rglob('*')]:
+        if not path.is_symlink():
+            path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
     subprocess.run(['dpkg-deb','--threads-max=2','-Zzstd','-z3','--root-owner-group','--build',tree,temp/'package.deb'], check=True)
     shutil.rmtree(meta)
     (tree/'AppRun').symlink_to('usr/bin/deepseek-pods')
@@ -95,5 +98,6 @@ int main(int argc, char **argv) {
     with (temp/'image').open('wb') as stream, (temp/'payload').open('rb') as payload:
         stream.write(elf); shutil.copyfileobj(payload,stream)
     (temp/'image').chmod(0o755)
+    (temp/'package.deb').chmod(0o644)
     (temp/'image').rename(image); (temp/'package.deb').rename(deb)
     print(image,deb,sep='\n')

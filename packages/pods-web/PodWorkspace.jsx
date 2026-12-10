@@ -86,6 +86,13 @@ function WorkspacePage(props) {
     void act(() => Promise.resolve())
   })
   const View = (props.room ? roomTabs : podTabs)[tab]
+  const keepView = ['Integrations', 'Notifications', 'Activity'].includes(tab)
+  const fallback = () => <p>{busy() ? t('common.loading') : ''}</p>
+  const render = (value) => (
+    <fieldset disabled={busy()}>
+      <View data={value()} path={path} tab={tab} act={act} bots={props.bots} initial={props.initial} />
+    </fieldset>
+  )
   return (
     <section class="pods-workspace-page" aria-label={sectionName(t, tab)}>
       <header>
@@ -100,13 +107,9 @@ function WorkspacePage(props) {
       <Show when={notice()}>
         <p role="status">{notice()}</p>
       </Show>
-      <Show when={data()} keyed fallback={<p>{busy() ? t('common.loading') : ''}</p>}>
-        {(value) => (
-          <fieldset disabled={busy()}>
-            <View data={value} path={path} tab={tab} act={act} bots={props.bots} initial={props.initial} />
-          </fieldset>
-        )}
-      </Show>
+      {keepView
+        ? <Show when={data()} fallback={fallback()}>{render}</Show>
+        : <Show when={data()} keyed fallback={fallback()}>{(value) => render(() => value)}</Show>}
     </section>
   )
 }

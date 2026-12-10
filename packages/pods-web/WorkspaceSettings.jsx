@@ -167,6 +167,7 @@ export function Connections(props) {
     [busy, setBusy] = createSignal(false)
   const delivery = props.path + '/deliveries',
     hooks = props.path + '/webhooks'
+  let openRevision = 0
   async function refresh(fn) {
     if (busy()) return
     setBusy(true)
@@ -184,13 +185,14 @@ export function Connections(props) {
   return (
     <details
       onToggle={(e) => {
-        if (e.currentTarget.open && !data()) void refresh()
-        if (!e.currentTarget.open) setToken('')
+        if (e.currentTarget.open && (!data() || issue())) void refresh()
+        if (!e.currentTarget.open) { openRevision++; setToken('') }
       }}
     >
       <summary>Event credentials and deliveries</summary>
       <Show when={issue()}>
         <p role="alert">{issue()}</p>
+        <button type="button" disabled={busy()} onClick={() => refresh()}>Refresh connections</button>
       </Show>
       <Show when={data()}>
         {(d) => (
@@ -199,11 +201,17 @@ export function Connections(props) {
             <form
               onSubmit={(e) => {
                 e.preventDefault()
-                const topic = new FormData(e.currentTarget).get('topic')
+                const topic = String(new FormData(e.currentTarget).get('topic') ?? '').trim()
+                if (!topic) {
+                  setIssue('Enter an event topic.')
+                  return
+                }
                 if (d().hooks.some((h) => h.topic === topic) && !confirm('Replace the credential for this topic?'))
                   return
+                const revision = openRevision, panel = e.currentTarget.closest('details')
                 return refresh(async () => {
-                  setToken((await api(hooks + '/' + encodeURIComponent(topic), {})).secret)
+                  const response = await api(hooks + '/' + encodeURIComponent(topic), {})
+                  if (revision === openRevision && panel?.open) setToken(response.secret)
                 })
               }}
             >

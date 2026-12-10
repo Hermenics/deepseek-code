@@ -1,5 +1,5 @@
 import { useText } from '@openbot/ui/text'
-import { createSignal, Show } from 'solid-js'
+import { createEffect, createSignal, Show } from 'solid-js'
 import { api } from './runtime'
 import { PodComputer } from './PodComputer'
 import { Settings, Connections } from './WorkspaceSettings'
@@ -17,6 +17,19 @@ export function Activity(props) {
     [more, setMore] = createSignal(props.data.hasMore)
   const [issue, setIssue] = createSignal(''),
     [loading, setLoading] = createSignal(false)
+  let loadedOlder = false
+  createEffect(() => props.data, (page) => {
+    if (!loadedOlder) {
+      setRows(page.events)
+      setMore(page.hasMore)
+      return
+    }
+    const oldest = rows().at(-1)?.seq ?? 0
+    const bySequence = new Map(rows().map(event => [event.seq, event]))
+    for (const event of page.events) bySequence.set(event.seq, event)
+    setRows([...bySequence.values()].sort((left,right) => right.seq - left.seq))
+    if ((page.events.at(-1)?.seq ?? 0) < oldest) setMore(page.hasMore)
+  })
   async function older() {
     if (loading()) return
     setLoading(true)
@@ -24,6 +37,7 @@ export function Activity(props) {
       const p = await api(path + '?before=' + rows().at(-1).seq)
       setRows([...rows(), ...p.events])
       setMore(p.hasMore)
+      loadedOlder = true
       setIssue('')
     } catch (err) {
       setIssue(err.message)

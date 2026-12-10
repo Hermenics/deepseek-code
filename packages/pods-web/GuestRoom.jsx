@@ -6,12 +6,14 @@ export function GuestRoom() {
   const [problem, setProblem] = createSignal('')
   const [busy, setBusy] = createSignal(false)
   let roomId = new URL(location.href).searchParams.get('room')
-  async function load(older = false, code) {
+  let invite = new URLSearchParams(location.hash.slice(1)).get('invite')
+  async function load(older = false) {
     if (busy()) return
     setBusy(true)
     try {
-      if (code) {
-        roomId = (await api('/api/guest/redeem', { code })).roomId
+      if (invite) {
+        roomId = (await api('/api/guest/redeem', { code: invite })).roomId
+        invite = null
         history.replaceState(null, '', location.pathname + '?room=' + encodeURIComponent(roomId))
       }
       if (!roomId) throw new Error('Open a room invitation to continue')
@@ -25,15 +27,16 @@ export function GuestRoom() {
     } finally { setBusy(false) }
   }
   onSettled(() => {
-    const code = new URLSearchParams(location.hash.slice(1)).get('invite')
     if (location.hash) history.replaceState(null, '', location.pathname + location.search)
-    void load(false, code)
+    void load()
   })
   return (
     <main class="pods-room-guest">
       <h1>{room()?.name ?? 'DeepSeek Pods'}</h1>
       <p>Read-only room access</p>
-      <Show when={problem()}><p role="alert">{problem()}</p></Show>
+      <Show when={problem()}><p role="alert">{problem()}</p>
+        <Show when={!room() && (roomId || invite)}><button type="button" disabled={busy()} onClick={() => load()}>Retry</button></Show>
+      </Show>
       <Show when={room()}>
         <div>
           <button type="button" disabled={busy()} onClick={() => load()}>Refresh</button>

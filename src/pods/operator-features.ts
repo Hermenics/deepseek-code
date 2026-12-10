@@ -69,9 +69,11 @@ export function recallSharedMemory(store: BotStore, botId: string, prompt: strin
   return [...new Set([...relevant, ...visible])].slice(0, 12).map(entry => entry.content)
 }
 
-export function listSharedMemory(store: BotStore, query = '') {
-  const notes = store.store.query<Memory>('SELECT id,content,scope,revision FROM pod_memory ORDER BY created_at DESC,id LIMIT 500')
-  return (query ? rankMemoryText(notes, query, note => note.content).map(hit => hit.item) : notes)
+export function listSharedMemory(store: BotStore, query = '', offset = 0, limit = 500) {
+  const sql = 'SELECT id,content,scope,revision FROM pod_memory ORDER BY created_at DESC,id'
+  const notes = query ? rankMemoryText(store.store.query<Memory>(sql), query, note => note.content)
+    .slice(offset, offset + limit).map(hit => hit.item) : store.store.query<Memory>(sql + ' LIMIT ? OFFSET ?', limit, offset)
+  return notes
     .map(note => ({ ...note, botIds: store.store.query<{ bot_id: string }>(
       'SELECT bot_id FROM pod_memory_shares WHERE memory_id=? ORDER BY bot_id', note.id,
     ).map(row => row.bot_id) }))
@@ -89,6 +91,7 @@ export function proposeSharedMemory(store: BotStore, botId: string, entry: unkno
   const content = memoryContent(entry)
   return store.store.db.transaction(() => {
     if (sharedMemory(store, botId).some(note => note.content === content)) return false
+    if (store.store.query('SELECT 1 FROM pod_memory_proposals WHERE bot_id=? AND content=?', botId, content).length) return false
     if (store.store.query<{ count: number }>('SELECT count(*) count FROM pod_memory_proposals WHERE bot_id=?', botId)[0]!.count >= 20)
       throw new Error('The operator must review pending memory suggestions first')
     return Boolean(store.store.run('INSERT OR IGNORE INTO pod_memory_proposals VALUES(?,?,?,?)', randomUUID(), botId, content, Date.now()))
@@ -185,14 +188,16 @@ export function publishDueCheckIns(store: BotStore, time: number) {
 }
 
 export async function searchSharedMemory(
-  store: BotStore, query: string, semantic: boolean, signal?: AbortSignal, transport: typeof fetch = fetch,
+  store: BotStore, query: string, semantic: boolean, signal?: AbortSignal, transport: typeof fetch = fetch, offset = 0,
 ) {
   const model = process.env.DEEPSEEK_PODS_EMBEDDING_MODEL
-  const entries = listSharedMemory(store, query)
-  if (!semantic || !query.trim() || !model) return { entries, semanticAvailable: !!model }
+  if (!semantic || !query.trim() || !model) {
+    const entries = listSharedMemory(store, query.trim(), offset, 51)
+    return { entries: entries.slice(0, 50), nextCursor: entries.length > 50 ? offset + 50 : null, semanticAvailable: !!model }
+  }
   if (/:cloud$|-cloud$/i.test(model)) throw new Error('Choose a local embedding model for shared memory')
-  const candidates = listSharedMemory(store).slice(0, 100)
-  if (!candidates.length) return { entries: [], semanticAvailable: true }
+  const candidates = listSharedMemory(store, '', 0, 100)
+  if (!candidates.length) return { entries: [], nextCursor: null, semanticAvailable: true }
   const response = await transport('http://127.0.0.1:11434/api/embed', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
     body: JSON.stringify({ model, input: [query, ...candidates.map(entry => entry.content)] }),
@@ -215,5 +220,5 @@ export async function searchSharedMemory(
     entry: candidates[index]!,
     score: vector.reduce((sum, value, column) => sum + value * target![column]!, 0) / (norm(vector) * targetNorm || 1),
   }))
-  return { entries: scored.sort((left, right) => right.score - left.score).slice(0, 20).map(hit => hit.entry), semanticAvailable: true }
+  return { entries: scored.sort((left, right) => right.score - left.score).slice(0, 20).map(hit => hit.entry), nextCursor: null, semanticAvailable: true }
 }

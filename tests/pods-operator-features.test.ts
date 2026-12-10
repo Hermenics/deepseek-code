@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BotStore } from '../src/pods/store'
-import { changeSharedMemory, listSharedMemory, operatorSettings, saveOperatorSettings, sharedMemory } from '../src/pods/operator-features'
+import { changeSharedMemory, listSharedMemory, operatorSettings, proposeSharedMemory, saveOperatorSettings, searchSharedMemory, sharedMemory } from '../src/pods/operator-features'
 import { changeIntegration, listIntegrations, readIntegration } from '../src/pods/integrations'
 import { startBotWebServer } from '../src/pods/web'
 
@@ -37,6 +37,24 @@ test('shared preferences are consolidated and versioned, with explicit Pod acces
   expect(() => changeSharedMemory(store, { id: entry!.id, revision: 1, remove: true })).toThrow('Memory changed')
   changeSharedMemory(store, { id: entry!.id, revision: 2, remove: true })
   expect(store.notesRevision(second.id)).toBe(before)
+})
+
+test('older shared memory is searchable and pending preference retries stay idempotent at capacity', async () => {
+  const first = pod('First')
+  changeSharedMemory(store, { entries: ['Original umbrella reminder'], scope: 'global' })
+  const seededAt = Date.now() + 1000
+  store.store.db.transaction(() => {
+    for (let i = 0; i < 505; i++) store.store.run('INSERT INTO pod_memory(id,content,scope,created_at) VALUES(?,?,?,?)',
+      crypto.randomUUID(), 'Preference ' + i, 'global', seededAt + i)
+  })()
+  const head = await searchSharedMemory(store, '', false)
+  expect(head.entries).toHaveLength(50)
+  expect(head.nextCursor).toBe(50)
+  expect((await searchSharedMemory(store, '', false, undefined, undefined, 500)).entries.at(-1)?.content).toBe('Original umbrella reminder')
+  expect((await searchSharedMemory(store, 'umbrella', false)).entries.map(item => item.content)).toEqual(['Original umbrella reminder'])
+  for (let i = 0; i < 20; i++) expect(proposeSharedMemory(store, first.id, 'Use heading style ' + i)).toBe(true)
+  expect(proposeSharedMemory(store, first.id, 'Use heading style 0')).toBe(false)
+  expect(() => proposeSharedMemory(store, first.id, 'Use another heading style')).toThrow('pending memory suggestions')
 })
 
 test('opt-in check-ins appear only for private Pod work and are throttled', () => {
@@ -83,6 +101,30 @@ test('a connector token is encrypted, bound to its Pod, and replaceable through 
   expect(() => changeIntegration(store, first.id, { provider: 'github', secret, revision: 0 }, master)).toThrow('Connection changed')
   changeIntegration(store, first.id, { provider: 'github', revision: listIntegrations(store, first.id).connections[0]!.revision, remove: true })
   expect(listIntegrations(store, first.id).connections).toEqual([])
+})
+
+test('concurrent checks report a status transition once and disabled monitoring cannot save a late result', async () => {
+  const bot = pod('First')
+  changeIntegration(store, bot.id, { provider: 'github', secret: 'test-fixture-token', revision: 0 }, master)
+  const replies = Promise.withResolvers<void>()
+  const unauthorized = async () => { await replies.promise; return new Response(null, { status: 401 }) }
+  const first = readIntegration(store, bot.id, 'github', { masterKey: master, fetch: unauthorized })
+  const second = readIntegration(store, bot.id, 'github', { masterKey: master, fetch: unauthorized })
+  replies.resolve()
+  await Promise.all([first, second])
+  const transitions = () => store.store.query('SELECT 1 FROM events WHERE session_id=? AND type=?', bot.id, 'BotIntegrationChecked').length
+  expect(transitions()).toBe(1)
+
+  saveOperatorSettings(store, bot.id, { checkInHours: 1, reviewModel: '', blockedTools: [], monitorConnections: true })
+  const scheduled = store.store.query<{ revision: number; secret: string }>('SELECT revision,secret FROM pod_integrations WHERE bot_id=?', bot.id)[0]!
+  const late = Promise.withResolvers<Response>()
+  const fetchLate = () => late.promise
+  const check = readIntegration(store, bot.id, 'github', { masterKey: master, fetch: fetchLate, scheduled })
+  saveOperatorSettings(store, bot.id, { revision: 1, checkInHours: 1, reviewModel: '', blockedTools: [], monitorConnections: false })
+  late.resolve(Response.json({ connected: true }))
+  await expect(check).rejects.toThrow()
+  expect(listIntegrations(store, bot.id).connections[0]?.status).toBe('authorization required')
+  expect(transitions()).toBe(1)
 })
 
 test('operator routes require a panel credential and do not accept a scoped webhook credential', async () => {
@@ -209,6 +251,8 @@ test('a room worker sees status only in its room and cannot read private or othe
   store.addNote(here.botId, 'Private note', 'operator')
   const control = botControl(store, () => here)
   const scope = { bot: store.getBot(here.botId).name }
+  for (let i = 0; i < 55; i++) store.enqueue(here.botId, 'Other direct task ' + i)
+  expect(JSON.parse(await control.execute({ action: 'status', ...scope })).map((run: { id: string }) => run.id)).toEqual([here.id])
   const status = JSON.parse(await control.execute({ action: 'status', ...scope, runId: here.id }))
   expect(status.id).toBe(here.id)
   expect(status).not.toHaveProperty('prompt')

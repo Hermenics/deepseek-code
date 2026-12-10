@@ -61,7 +61,8 @@ deepseek pods group artifacts GROUP_ID
 deepseek pods group artifact GROUP_ID NAME
 deepseek pods group delete GROUP_ID --confirm NAME_OR_ID
 
-All commands accept --db PATH. Run serve under systemd for work that survives
+Regular Pods commands accept --db PATH. Isolation commands use their workspace database.
+Run serve under systemd for work that survives
 closing your terminal. Permission answers are "once" or "deny"; question answers
 are a JSON string map. Cancelling a run does not disable its routine.
 The panel opens your browser already signed in. Without DEEPSEEK_BOTS_TOKEN,
@@ -100,7 +101,8 @@ ${ink.dim('Development: bun run start pods serve --web')}`
   const commands = topics[topic] || [topic]
   const lines = COMMANDS.split('\n').filter(line => commands.some(command => line.startsWith('deepseek pods ' + command + ' ') || line === 'deepseek pods ' + command))
   if (!lines.length) throw new Error(`No help for '${topic}'. Try deepseek pods help all.`)
-  return `${title}\n\n${ink.bold(topic[0]!.toUpperCase() + topic.slice(1))}\n${lines.map(line => '  ' + ink.cyan(line)).join('\n')}\n\n${ink.dim('All commands accept --db PATH. Use --json for the full structured result.')}` + (topic === 'serve' ? '\n\nOpens your browser already signed in. Ctrl+C stops the service.\nUse --no-open with DEEPSEEK_BOTS_TOKEN on a headless host.\nRemote access: --public-url https://pods.example.com and an HTTPS reverse proxy.' : '')
+  const options = topic === 'isolate' ? 'Isolation commands use their workspace database. Put the command first after the workspace path for isolate exec.' : 'Use --db PATH to select a database and --json for the full structured result.'
+  return `${title}\n\n${ink.bold(topic[0]!.toUpperCase() + topic.slice(1))}\n${lines.map(line => '  ' + ink.cyan(line)).join('\n')}\n\n${ink.dim(options)}` + (topic === 'serve' ? '\n\nOpens your browser already signed in. Ctrl+C stops the service.\nUse --no-open with DEEPSEEK_BOTS_TOKEN on a headless host.\nRemote access: --public-url https://pods.example.com and an HTTPS reverse proxy.' : '')
 }
 
 export function formatPodsOutput(value: unknown, depth = 0): string {

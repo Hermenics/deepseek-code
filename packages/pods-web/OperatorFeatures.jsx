@@ -8,16 +8,26 @@ export function SharedMemory(props) {
   const [scope, setScope] = createSignal('global')
   const [search, setSearch] = createSignal('')
   const [semantic, setSemantic] = createSignal(false)
-  const [matches, setMatches] = createSignal(null)
+  const [page, setPage] = createSignal(null)
   const [error, setError] = createSignal('')
-  const visible = () => matches() ?? props.data.entries
-  async function find(event) {
-    event.preventDefault()
+  const [loading, setLoading] = createSignal(false)
+  const visible = () => page()?.entries ?? props.data.entries
+  const cursor = () => (page() ?? props.data).nextCursor
+  let requestId = 0
+  async function load(query, byMeaning, next, append) {
+    const request = ++requestId
+    setLoading(true)
     try {
-      const data = await api(memoryPath + '?query=' + encodeURIComponent(search()) + (semantic() ? '&semantic=1' : ''))
-      setMatches(data.entries)
+      const params = new URLSearchParams({ query, semantic: byMeaning ? '1' : '0', cursor: String(next) })
+      const data = await api(memoryPath + '?' + params)
+      if (request !== requestId) return
+      setPage({ ...data, query, byMeaning, entries: append ? [...visible(), ...data.entries] : data.entries })
       setError('')
-    } catch (err) { setError(err.message) }
+    } catch (err) {
+      if (request === requestId) setError(err.message)
+    } finally {
+      if (request === requestId) setLoading(false)
+    }
   }
   function save(event) {
     event.preventDefault()
@@ -43,13 +53,13 @@ export function SharedMemory(props) {
           }</For>
         </ul>
       </Show>
-      <form onSubmit={find}>
+      <form onSubmit={event => { event.preventDefault(); void load(search(), semantic(), 0, false) }}>
         <label>Search shared memory<input type="search" value={search()} onInput={e => setSearch(e.currentTarget.value)} /></label>
         <Show when={props.data.semanticAvailable}>
-          <label><input type="checkbox" checked={semantic()} onChange={e => setSemantic(e.currentTarget.checked)} /> Search by meaning</label>
+          <label><input type="checkbox" checked={semantic()} onChange={e => setSemantic(e.currentTarget.checked)} /> Search recent entries by meaning</label>
         </Show>
         <button type="submit">Search</button>
-        <Show when={matches()}><button type="button" onClick={() => { setMatches(null); setSearch('') }}>Clear search</button></Show>
+        <Show when={search() || page()?.query}><button type="button" onClick={() => { requestId++; setPage(null); setSearch(''); setError(''); setLoading(false) }}>Clear search</button></Show>
       </form>
       <Show when={error()}><p role="alert">{error()}</p></Show>
       <ul>
@@ -65,7 +75,10 @@ export function SharedMemory(props) {
           </li>
         }</For>
       </ul>
-      <Show when={!visible().length}><p>{matches() ? 'No matching memory.' : 'No shared memory yet.'}</p></Show>
+      <Show when={!visible().length}><p>{page()?.query ? 'No matching memory.' : 'No shared memory yet.'}</p></Show>
+      <Show when={cursor() != null}>
+        <button type="button" disabled={loading()} onClick={() => load(page()?.query ?? '', page()?.byMeaning ?? false, cursor(), true)}>Load more memory</button>
+      </Show>
       <form onSubmit={save}>
         <label>
           {editing() ? 'Edit shared memory' : 'Add or import memories, one per line'}

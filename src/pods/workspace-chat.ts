@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { BotStore } from './store.js'
 import type { Migration } from '../kernel/store/migrations.js'
+import { CONVERSATION_MESSAGE_BYTES } from '../agent/toolOutputBudget.js'
 import type { PromptImage } from '../types/input.js'
 import type { BotRun } from './types.js'
 
@@ -103,7 +104,8 @@ export class WorkspaceChat {
     return this.pods.store
   }
   private message(scope: ChatScope, id: string) {
-    if (typeof id !== 'string' || id.length > 256) throw new Error('Invalid message ID')
+    if (typeof id !== 'string' || (id.startsWith('guidance:') ? id.length - 'guidance:'.length : id.length) > 256)
+      throw new Error('Invalid message ID')
     if (scope.group) {
       const row = this.db.query<{ text: string; author: string; createdAt: string }>(
         `SELECT content text, CASE sender WHEN 'user' THEN 'user' ELSE 'assistant' END author,created_at createdAt
@@ -203,12 +205,8 @@ export class WorkspaceChat {
       id,
     )
   }
-  bind(scope: ChatScope, id: string, files: string[], reply: unknown, draftThread: string | null) {
+  bind(scope: ChatScope, id: string, files: string[], reply: unknown, draftThread: string | null, allowUnscopedDraft = false) {
     const target = this.message(scope, id)
-    if (reply != null) {
-      if (typeof reply !== 'string' || id === reply) throw new Error('Invalid reply target')
-      this.message(scope, reply)
-    }
     const previous = this.db.query<{ reply_to: string | null }>(
       'SELECT reply_to FROM pod_chat_meta WHERE message_id=?',
       id,
@@ -225,6 +223,10 @@ export class WorkspaceChat {
         throw new Error('Message already sent with different attachments or reply')
       return
     }
+    if (reply != null) {
+      if (typeof reply !== 'string' || id === reply) throw new Error('Invalid reply target')
+      this.message(scope, reply)
+    }
     this.db.run(
       'INSERT INTO pod_chat_meta(message_id,run_id,group_message,reply_to) VALUES(?,?,?,?)',
       id,
@@ -235,13 +237,15 @@ export class WorkspaceChat {
     for (const file of files) {
       if (
         !this.db.run(
-          'UPDATE pod_files SET message_id=?,thread_id=? WHERE id=? AND bot_id IS ? AND group_id IS ? AND thread_id IS ? AND message_id IS NULL',
+          `UPDATE pod_files SET message_id=?,thread_id=? WHERE id=? AND bot_id IS ? AND group_id IS ?
+          AND (thread_id IS ? OR (? AND thread_id IS NULL)) AND message_id IS NULL`,
           id,
           scope.thread,
           file,
           scope.bot,
           scope.group,
           draftThread,
+          Number(allowUnscopedDraft),
         )
       )
         throw new Error('Attachment is missing or belongs to another conversation')
@@ -313,12 +317,14 @@ export class WorkspaceChat {
       nextOffset: Number(offset) + row.chunk.length < row.size ? Number(offset) + row.chunk.length : null,
     }
   }
-  context(run: BotRun) {
+  context(run: BotRun, occupiedRequestBytes = 0) {
     const scope = { bot: run.groupId ? null : run.botId, group: run.groupId, thread: run.conversationId }
     const id = run.groupMessageId ?? run.id + '-prompt',
       meta = this.metadata([id])[id]
     const text: string[] = [],
       images: PromptImage[] = []
+    // Reserve half the request for tool schemas and other context added by the agent.
+    let remainingImageBytes = CONVERSATION_MESSAGE_BYTES / 2 - occupiedRequestBytes
     if (meta?.replyToMessageId) {
       const original = this.references(scope, { [id]: meta })[meta.replyToMessageId]
       if (original) text.push('Reply to ' + original.author + ': ' + original.text.slice(0, 4000))
@@ -342,6 +348,12 @@ export class WorkspaceChat {
         )
       }
       if (imageTypes.includes(item.mimeType)) {
+        const encodedBytes = 4 * Math.ceil(item.size / 3) + 128
+        if (encodedBytes > remainingImageBytes) {
+          text.push('Image kept as an attachment because it exceeds the inline image budget.')
+          continue
+        }
+        remainingImageBytes -= encodedBytes
         const file = this.file(scope, item.id)
         images.push({
           mediaType: item.mimeType as PromptImage['mediaType'],

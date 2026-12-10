@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 
 APP = Path(__file__).resolve().parent
 ID = 'org.deepseekcode.Pods'
+SERVICE_READY_SECONDS = 20
+SERVICE_SHUTDOWN_SECONDS = 30
 
 
 def private_dir(path):
@@ -45,7 +47,9 @@ def control(action):
         _,uid,_=struct.unpack('3i',peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
         if uid!=os.getuid(): raise RuntimeError('Untrusted local service')
         peer.sendall((action+'\n').encode())
-        with peer.makefile('rb') as f: data=json.loads(f.readline(8192))
+        with peer.makefile('rb') as f: reply=f.readline(8192)
+        if not reply: raise ConnectionResetError('The Pods service closed its control connection.')
+        data=json.loads(reply)
         if data.get('error'): raise RuntimeError(data['error'])
         return data
 
@@ -74,7 +78,7 @@ def service():
     for sig in (signal.SIGINT,signal.SIGTERM): signal.signal(sig,stop)
     endpoint=root/'service.sock'
     try:
-        if not ready.wait(20) or not origin or child.poll() is not None: raise RuntimeError('The local Pods service did not become ready.')
+        if not ready.wait(SERVICE_READY_SECONDS) or not origin or child.poll() is not None: raise RuntimeError('The local Pods service did not become ready.')
         endpoint.unlink(missing_ok=True)
         with socket.socket(socket.AF_UNIX) as server:
             server.bind(str(endpoint));os.chmod(endpoint,0o600);server.listen(8);server.settimeout(0.4)
@@ -97,22 +101,27 @@ def service():
         return 0 if stopping.is_set() else child.wait()
     finally:
         stop()
-        try: child.wait(8)
+        # The service waits up to 10 seconds for workers before settling deliveries and releasing its lease.
+        try: child.wait(SERVICE_SHUTDOWN_SECONDS)
         except subprocess.TimeoutExpired: child.kill();child.wait()
         endpoint.unlink(missing_ok=True)
         lock.close()
 
 
 def ensure():
-    try: return control('attach')
-    except (FileNotFoundError,ConnectionRefusedError): pass
     # Re-exec the installed launcher or the AppImage, not a temporary extraction path.
     executable=os.environ.get('APPIMAGE') or str(APP/'app.py')
-    proc=subprocess.Popen([executable,'--service'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,start_new_session=True)
-    for _ in range(150):
+    deadline=time.monotonic()+SERVICE_SHUTDOWN_SECONDS+SERVICE_READY_SECONDS+5
+    proc=None
+    next_launch=0
+    while time.monotonic()<deadline:
         try: return control('attach')
-        except (FileNotFoundError,ConnectionRefusedError): time.sleep(0.1)
-        if proc.poll() not in (None,0): break
+        except (FileNotFoundError,ConnectionRefusedError,ConnectionResetError,TimeoutError): pass
+        if proc is not None and proc.poll() not in (None,0): break
+        if (proc is None or proc.returncode==0) and time.monotonic()>=next_launch:
+            proc=subprocess.Popen([executable,'--service'],stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,start_new_session=True)
+            next_launch=time.monotonic()+1
+        time.sleep(0.1)
     raise RuntimeError('Could not start the local Pods service.')
 
 
@@ -155,9 +164,27 @@ def desktop():
     window=Gtk.Window(title='DeepSeek Pods');window.set_wmclass('deepseek-pods',ID)
     window.set_default_size(1100,760);window.add(view)
     icon=APP/'pods.svg';window.set_icon_from_file(str(icon))
-    def attach():
-        info.update(ensure())
+    def attach(details):
+        nonlocal info
+        info=details
         view.load_uri(info['url']+'/#token='+info['token'])
+    reconnecting=False
+    def reconnect():
+        nonlocal reconnecting
+        if reconnecting: return
+        reconnecting=True
+        def complete(details,error):
+            nonlocal reconnecting
+            reconnecting=False
+            if error: Notify.Notification.new('DeepSeek Pods',error,None).show()
+            else: attach(details)
+            return False
+        def work():
+            try: details=ensure()
+            except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as error:
+                GLib.idle_add(complete,None,str(error))
+            else: GLib.idle_add(complete,details,None)
+        threading.Thread(target=work,daemon=True).start()
     def decide(_view,decision,kind):
         if kind==WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
             decision.ignore();return True
@@ -178,7 +205,7 @@ def desktop():
             except Exception as error: Notify.Notification.new('DeepSeek Pods',str(error),None).show()
         action.connect('activate',click);menu.append(action)
     item('Open workspace',lambda:(window.show_all(),window.present()))
-    item('Start or reconnect service',attach)
+    item('Start or reconnect service',reconnect)
     item('Stop service',lambda:control('stop'))
     item('Enable service at login',lambda:autostart(True))
     item('Disable service at login',lambda:autostart(False))
@@ -196,8 +223,9 @@ def desktop():
         def work():
             connection=None
             try:
-                connection=http.client.HTTPConnection('127.0.0.1',urlsplit(info['url']).port,timeout=2)
-                connection.request('GET','/api/workspace/unread',headers={'Authorization':'Bearer '+info['token']})
+                current=info
+                connection=http.client.HTTPConnection('127.0.0.1',urlsplit(current['url']).port,timeout=2)
+                connection.request('GET','/api/workspace/unread',headers={'Authorization':'Bearer '+current['token']})
                 response=connection.getresponse()
                 if response.status==200:
                     rows=json.loads(response.read(1024*1024))
@@ -214,7 +242,7 @@ def desktop():
         threading.Thread(target=work,daemon=True).start()
         return True
     GLib.timeout_add_seconds(15,poll)
-    attach();window.show_all();Gtk.main()
+    attach(info);window.show_all();Gtk.main()
     return 0
 
 
