@@ -6,6 +6,10 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Store, type StoreOptions } from '../kernel/store/store.js'
 import { MIGRATIONS, type Migration } from '../kernel/store/migrations.js'
+import { WORKSPACE_MIGRATION, WorkspaceChat } from './workspace-chat.js'
+import { OPERATOR_MIGRATION, publishDueCheckIns, sharedMemory } from './operator-features.js'
+import { INTEGRATIONS_MIGRATION } from './integrations.js'
+import { GUEST_ROOM_MIGRATION } from './guest-room.js'
 import { EventBus } from '../kernel/events/eventBus.js'
 import { hashWorkflowValue } from '../workflows/storage.js'
 import { isSafeMemoryEntry, normalizeMemoryEntry } from '../agent/memory.js'
@@ -371,6 +375,16 @@ function dashboardRun(row: Row): DashboardRun {
     promptExcerpt: prompt.length > 240 ? prompt.slice(0, 239).trimEnd() + '…' : prompt,
   }
 }
+// Remember the highest deleted revision without retaining file names or contents.
+const ARTIFACT_REVISION_MIGRATION: Migration = {
+  version: 37, name: 'room-artifact-revisions', up: `
+    ALTER TABLE bot_groups ADD COLUMN deleted_artifact_version INTEGER NOT NULL DEFAULT 0;
+    CREATE TRIGGER remember_deleted_artifact AFTER DELETE ON bot_group_artifacts BEGIN
+      UPDATE bot_groups SET deleted_artifact_version=max(deleted_artifact_version, OLD.version) WHERE id=OLD.group_id;
+    END;
+  `,
+}
+
 function text(value: unknown, field: string, max = 100_000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${field} must be nonempty text of at most ${max} characters`)
   return value.trim()
@@ -387,13 +401,13 @@ function bot(row: Row): Bot {
   let appearance: PodAppearance | undefined
   try { if (typeof row.appearance === 'string') appearance = validatePodAppearance(JSON.parse(row.appearance)) }
   catch { /* Missing or invalid legacy appearances use the panel default. */ }
-  return { ...(avatar ? {openbotAvatar: avatar} : {}), ...(typeof row.profile_title === 'string' ? {title:row.profile_title} : {}), id: String(row.id), name: String(row.name), projectRoot: String(row.project_root), instructions: String(row.instructions), agentConfig: row.agent_config ? String(row.agent_config) : undefined, ...(typeof row.reviewer_model === 'string' ? { reviewerModel: row.reviewer_model } : {}), ...(appearance ? { appearance } : {}), enabled: row.enabled === 1, deleting: row.deleting === 1, retentionDays: row.retention_days === null ? null : Number(row.retention_days), createdAt: String(row.created_at), updatedAt: String(row.updated_at) }
+  return { notificationsMuted: row.muted === 1, mainConversationId: row.main_thread as string | null, avatarRevision: Number(row.avatar_revision), ...(avatar ? {openbotAvatar: avatar} : {}), ...(typeof row.profile_title === 'string' ? {title:row.profile_title} : {}), id: String(row.id), name: String(row.name), projectRoot: String(row.project_root), instructions: String(row.instructions), agentConfig: row.agent_config ? String(row.agent_config) : undefined, ...(typeof row.reviewer_model === 'string' ? { reviewerModel: row.reviewer_model } : {}), ...(appearance ? { appearance } : {}), enabled: row.enabled === 1, deleting: row.deleting === 1, retentionDays: row.retention_days === null ? null : Number(row.retention_days), createdAt: String(row.created_at), updatedAt: String(row.updated_at) }
 }
 function run(row: Row): BotRun {
   return { id: String(row.id), botId: String(row.bot_id), conversationId: row.conversation_id as string | null, prompt: String(row.prompt), source: String(row.source), occurrenceId: String(row.occurrence_id), status: row.status as RunStatus, attempt: Number(row.attempt), owner: row.owner as string | null, leaseUntil: row.lease_until as number | null, output: String(row.output), error: row.error as string | null, createdAt: String(row.created_at), updatedAt: String(row.updated_at), procedureId: row.procedure_id as string | null, procedureInputs: JSON.parse(String(row.procedure_inputs)), procedureCursor: Number(row.procedure_cursor), browserStepCount: JSON.parse(String(row.browser_steps)).length, steeringCursor: Number(row.steering_cursor), acceptingMessages: row.accepting_messages === 1, testMode: row.test_mode === 1, retentionPending: row.retention_pending === 1, parentRunId: row.parent_run_id as string | null, handoffMessageId: row.handoff_message_id as string | null, groupId: row.group_id as string | null, groupMessageId: row.group_message_id as string | null }
 }
 function conversationThread(row: Row): BotConversationThread {
-  return { id: String(row.id), botId: String(row.bot_id), title: String(row.title), createdAt: String(row.created_at), updatedAt: String(row.updated_at), deleting: row.deleting === 1 }
+  return { id: String(row.id), botId: String(row.bot_id), title: String(row.title), archivedAt: row.archived_at as string | null, createdAt: String(row.created_at), updatedAt: String(row.updated_at), deleting: row.deleting === 1 }
 }
 function groupMessage(row: Row): BotGroupMessage {
   return { id: String(row.id), groupId: String(row.group_id), sequence: Number(row.sequence), sender: row.sender as BotGroupMessage['sender'], botId: row.sender_bot_id as string | null, runId: row.sender_run_id as string | null, content: String(row.content), createdAt: String(row.created_at) }
@@ -495,6 +509,7 @@ function safeEventPayload(value: unknown): string {
 /** Durable outer work queue; actual tool/subagent execution remains in Agent/OrchestratorSession. */
 export class BotStore {
   readonly store: Store
+  readonly chat = new WorkspaceChat(this)
   constructor(options: StoreOptions = {}) {
     const path = options.path ?? join(homedir(), '.deepseek', 'bots', 'state.db')
     if (!options.memory) {
@@ -504,7 +519,7 @@ export class BotStore {
     }
     this.store = new Store({ ...options, path })
     try {
-      this.store.migrate([...MIGRATIONS, BOT_MIGRATION, BOT_EXECUTION_MIGRATION, BOT_RUNTIME_MIGRATION, BOT_ROUTINE_MIGRATION, BOT_PROCEDURE_MIGRATION, BOT_RUN_RUNTIME_MIGRATION, BOT_HUMAN_RECORDING_MIGRATION, BOT_NOTE_SOURCE_MIGRATION, BOT_STEERING_MIGRATION, BOT_NOTE_VERSION_MIGRATION, BOT_DECISION_MEMORY_MIGRATION, BOT_EVENT_RECEIPT_MIGRATION, BOT_WEBHOOK_CREDENTIAL_MIGRATION, BOT_ROUTINE_VERSION_MIGRATION, BOT_WEBHOOK_RATE_MIGRATION, BOT_RUN_TRANSCRIPT_MIGRATION, BOT_DATA_LIFECYCLE_MIGRATION, BOT_ROUTINE_TEST_MIGRATION, BOT_RETENTION_MIGRATION, BOT_HANDOFF_ROUTING_MIGRATION, BOT_OUTBOUND_DELIVERY_MIGRATION, BOT_GROUP_COLLABORATION_MIGRATION, BOT_RUN_HISTORY_INDEX_MIGRATION, BOT_REVIEWER_MODEL_MIGRATION, BOT_APPEARANCE_MIGRATION, BOT_CONVERSATION_MIGRATION, BOT_CONVERSATION_DELETION_MIGRATION, BOT_RECENT_RUN_INDEX_MIGRATION, BOT_CONVERSATION_RECENCY_MIGRATION, OPENBOT_AVATAR_MIGRATION])
+      this.store.migrate([...MIGRATIONS, BOT_MIGRATION, BOT_EXECUTION_MIGRATION, BOT_RUNTIME_MIGRATION, BOT_ROUTINE_MIGRATION, BOT_PROCEDURE_MIGRATION, BOT_RUN_RUNTIME_MIGRATION, BOT_HUMAN_RECORDING_MIGRATION, BOT_NOTE_SOURCE_MIGRATION, BOT_STEERING_MIGRATION, BOT_NOTE_VERSION_MIGRATION, BOT_DECISION_MEMORY_MIGRATION, BOT_EVENT_RECEIPT_MIGRATION, BOT_WEBHOOK_CREDENTIAL_MIGRATION, BOT_ROUTINE_VERSION_MIGRATION, BOT_WEBHOOK_RATE_MIGRATION, BOT_RUN_TRANSCRIPT_MIGRATION, BOT_DATA_LIFECYCLE_MIGRATION, BOT_ROUTINE_TEST_MIGRATION, BOT_RETENTION_MIGRATION, BOT_HANDOFF_ROUTING_MIGRATION, BOT_OUTBOUND_DELIVERY_MIGRATION, BOT_GROUP_COLLABORATION_MIGRATION, BOT_RUN_HISTORY_INDEX_MIGRATION, BOT_REVIEWER_MODEL_MIGRATION, BOT_APPEARANCE_MIGRATION, BOT_CONVERSATION_MIGRATION, BOT_CONVERSATION_DELETION_MIGRATION, BOT_RECENT_RUN_INDEX_MIGRATION, BOT_CONVERSATION_RECENCY_MIGRATION, OPENBOT_AVATAR_MIGRATION, WORKSPACE_MIGRATION, ARTIFACT_REVISION_MIGRATION, OPERATOR_MIGRATION, INTEGRATIONS_MIGRATION, GUEST_ROOM_MIGRATION])
       if (!options.memory) {
         for (const file of [path, `${path}-wal`, `${path}-shm`]) {
           try { chmodSync(file, 0o600) } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
@@ -545,7 +560,7 @@ export class BotStore {
     const id = String(row.id)
     const members = this.store.query<Row>(`SELECT b.id,b.name,b.enabled FROM bot_group_members m
       JOIN bot_instances b ON b.id=m.bot_id WHERE m.group_id=? ORDER BY b.name,b.id`, id)
-    return { id, name: String(row.name), shareBrowser: row.share_browser === 1, deleting: row.deleting === 1,
+    return { id, name: String(row.name), title: String(row.title), instructions: String(row.instructions), leadAgentId: row.lead_id as string | null, icon: row.icon ? JSON.parse(String(row.icon)) : null, archivedAt: row.archived_at as string | null, shareBrowser: row.share_browser === 1, deleting: row.deleting === 1,
       createdAt: String(row.created_at), updatedAt: String(row.updated_at),
       members: members.map(member => ({ botId: String(member.id), name: String(member.name), enabled: member.enabled === 1 })) }
   }
@@ -565,7 +580,7 @@ export class BotStore {
       const botIds = [...new Set(input.botIds.map(id => this.getBot(id).id))]
       if (botIds.length < 2 || botIds.length > 16 || botIds.length !== input.botIds.length) throw new Error('A group needs 2 to 16 distinct bots')
       const id = input.id ?? randomUUID(), time = now()
-      if (!ROOM_ID.test(id)) throw new Error('Invalid room ID')
+      if (!ROOM_ID.test(id) || this.store.query('SELECT 1 FROM bot_instances WHERE id=?',id).length) throw new Error('Invalid room ID')
       const existing = this.listGroups().find(group => group.id === id)
       if (existing) {
         if (existing.name !== name || existing.shareBrowser !== Boolean(input.shareBrowser) || existing.members.length !== botIds.length || existing.members.some(member => !botIds.includes(member.botId))) throw new Error('Room ID already exists')
@@ -594,10 +609,29 @@ export class BotStore {
       for (const botId of current) if (!next.has(botId)) this.store.run('DELETE FROM bot_group_members WHERE group_id=? AND bot_id=?', groupId, botId)
       for (const botId of next) if (!current.has(botId)) this.store.run('INSERT INTO bot_group_members (group_id,bot_id,joined_at) VALUES (?,?,?)', groupId, botId, now())
       if ([...current].some(id => !next.has(id)) || [...next].some(id => !current.has(id))) {
-        this.store.run('UPDATE bot_groups SET updated_at=? WHERE id=?', now(), groupId)
+        this.store.run('UPDATE bot_groups SET updated_at=?,lead_id=? WHERE id=?', now(), group.leadAgentId && next.has(group.leadAgentId) ? group.leadAgentId : null, groupId)
         this.events(groupId).emit('BotGroupMembersChanged', { groupId, members: botIds })
       }
       return this.getGroup(groupId)
+    })
+  }
+  configureGroup(id: string, input: { name: string; title: string; instructions: string; botIds: string[]; leadAgentId: string | null; shareBrowser: boolean; icon: BotGroup['icon'] }): BotGroup {
+    return this.transaction(() => {
+      const current = this.getGroup(id)
+      const name = text(input.name, 'name', 64)
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9 _-]*$/.test(name)) throw new Error('Invalid group name')
+      if (typeof input.title !== 'string' || input.title.length > 160 || typeof input.instructions !== 'string' || input.instructions.length > 10000 || redactSecrets(input.instructions) !== input.instructions) throw new Error('Invalid room title or instructions')
+      if (input.leadAgentId !== null && !input.botIds.includes(input.leadAgentId)) throw new Error('The lead must belong to the room')
+      if (input.icon !== null && (!input.icon || typeof input.icon.name !== 'string' || !/^[a-z-]{1,32}$/.test(input.icon.name) || !Number.isInteger(input.icon.hue) || input.icon.hue < 0 || input.icon.hue > 360)) throw new Error('Invalid room icon')
+      if (typeof input.shareBrowser !== 'boolean') throw new Error('Invalid browser sharing setting')
+      if (input.shareBrowser !== current.shareBrowser) {
+        if (input.shareBrowser && this.store.path === ':memory:') throw new Error('Shared browser profiles require a file-backed bot database')
+        if (this.store.query("SELECT 1 FROM bot_runs WHERE group_id=? AND (owner IS NOT NULL OR status IN ('queued','running','waiting','blocked')) LIMIT 1",id).length) throw new Error('Finish room tasks before changing the browser')
+      }
+      this.updateGroupMembers(id,input.botIds)
+      this.store.run('UPDATE bot_groups SET name=?,title=?,instructions=?,lead_id=?,share_browser=?,icon=?,updated_at=? WHERE id=?',
+        name,input.title.trim(),input.instructions.trim(),input.leadAgentId,Number(input.shareBrowser),input.icon && JSON.stringify(input.icon),now(),id)
+      return this.getGroup(id)
     })
   }
   listGroups(): BotGroup[] {
@@ -652,10 +686,17 @@ export class BotStore {
     this.transaction(() => { this.groupRow(groupId, true); this.store.run('DELETE FROM bot_groups WHERE id=? AND deleting=1', groupId) })
     return { deleted: true }
   }
-  groupMessages(groupId: string, limit = 100): BotGroupMessage[] {
+  groupPreview(group: BotGroup) {
+    const activeTasks = this.store.query<{ count: number }>(
+      "SELECT COUNT(*) AS count FROM bot_runs WHERE group_id=? AND status IN ('queued','running','waiting')", group.id,
+    )[0]!.count
+    return { ...group, activeTasks, lastMessage: this.groupMessages(group.id, 1)[0] ?? null }
+  }
+  groupMessages(groupId: string, limit = 100, before?: number): BotGroupMessage[] {
     this.groupRow(groupId)
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) throw new Error('Group history limit must be from 1 to 200')
-    return this.store.query<Row>('SELECT * FROM bot_group_messages WHERE group_id=? ORDER BY sequence DESC LIMIT ?', groupId, limit).reverse().map(groupMessage)
+    if (before !== undefined && (!Number.isSafeInteger(before) || before < 1)) throw new Error('Invalid group cursor')
+    return this.store.query<Row>('SELECT * FROM bot_group_messages WHERE group_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?', groupId, before ?? Number.MAX_SAFE_INTEGER, limit).reverse().map(groupMessage)
   }
   groupRuns(groupId: string, limit = 100): BotRun[] {
     this.groupRow(groupId)
@@ -666,8 +707,9 @@ export class BotStore {
     return this.transaction(() => {
       const group = this.getGroup(groupId), content = text(message, 'group message'), key = text(messageId, 'messageId', 256)
       if (redactSecrets(content) !== content) throw new Error('Use a secure connection for credentials; do not put them in group messages')
+      if (group.archivedAt) throw new Error('Restore the room before sending a message')
       const members = new Map(group.members.map(member => [member.botId, member]))
-      const selected = recipients === undefined ? [...members.keys()] : [...new Set(recipients.map(id => this.getBot(id).id))]
+      const selected = recipients === undefined ? (group.leadAgentId && members.has(group.leadAgentId) ? [group.leadAgentId] : [...members.keys()]) : [...new Set(recipients.map(id => this.getBot(id).id))]
       if (!selected.length || selected.length > 16 || selected.some(id => !members.has(id)) || (recipients && selected.length !== recipients.length)) throw new Error('Choose one or more distinct bots that belong to this group')
       for (const id of selected) if (!members.get(id)!.enabled) throw new Error(`Bot '${members.get(id)!.name}' is disabled`)
       const targetList = [...selected].sort(), existing = this.store.query<Row>('SELECT * FROM bot_group_messages WHERE group_id=? AND message_key=?', groupId, key)[0]
@@ -729,8 +771,15 @@ export class BotStore {
   }
   writeGroupArtifact(groupId: string, botId: string, runId: string, name: string, content: string, expectedVersion: number): BotGroupArtifact {
     return this.transaction(() => {
-      const bot = this.getBot(botId), group = this.getGroup(groupId), run = this.getRun(runId), key = this.artifactName(name), value = text(content, 'artifact content', 128 * 1024)
+      const bot = this.getBot(botId), group = this.getGroup(groupId), run = this.getRun(runId)
       if (!group.members.some(member => member.botId === bot.id) || run.botId !== bot.id || run.groupId !== groupId || !['running','waiting'].includes(run.status)) throw new Error('Artifact writes require an active group run from a member bot')
+      return this.saveGroupArtifact(groupId,name,content,expectedVersion,{botId:bot.id,runId:run.id})
+    })
+  }
+  saveGroupArtifact(groupId: string, name: string, content: string, expectedVersion: number, author?: {botId:string;runId:string}): BotGroupArtifact {
+    return this.transaction(() => {
+      this.getGroup(groupId)
+      const key = this.artifactName(name), value = text(content, 'artifact content', 128 * 1024)
       if (redactSecrets(value) !== value) throw new Error('Group artifacts cannot contain credentials')
       if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw new Error('Artifact version must be zero for creation or the current positive version for an edit')
       const existing = this.store.query<Row>('SELECT * FROM bot_group_artifacts WHERE group_id=? AND name=?', groupId, key)[0]
@@ -741,12 +790,12 @@ export class BotStore {
       }
       const total = this.store.query<{ content: string }>('SELECT content FROM bot_group_artifacts WHERE group_id=? AND name<>?', groupId, key).reduce((sum, row) => sum + Buffer.byteLength(row.content, 'utf8'), 0)
       if (total + Buffer.byteLength(value, 'utf8') > 4 * 1024 * 1024) throw new Error('Group artifacts are limited to 4 MiB total')
-      const version = expectedVersion + 1, updatedAt = now()
+      const version = (existing ? expectedVersion : Number(this.groupRow(groupId).deleted_artifact_version)) + 1, updatedAt = now()
       this.store.run(`INSERT INTO bot_group_artifacts (group_id,name,content,version,updated_by_bot_id,updated_by_run_id,updated_at)
         VALUES (?,?,?,?,?,?,?) ON CONFLICT(group_id,name) DO UPDATE SET content=excluded.content,version=excluded.version,
-        updated_by_bot_id=excluded.updated_by_bot_id,updated_by_run_id=excluded.updated_by_run_id,updated_at=excluded.updated_at`, groupId, key, value, version, bot.id, run.id, updatedAt)
-      this.events(groupId).emit('BotGroupArtifactUpdated', { groupId, name: key, version, botId: bot.id, runId: run.id })
-      return { groupId, name: key, content: value, version, updatedByBotId: bot.id, updatedByRunId: run.id, updatedAt }
+        updated_by_bot_id=excluded.updated_by_bot_id,updated_by_run_id=excluded.updated_by_run_id,updated_at=excluded.updated_at`, groupId, key, value, version, author?.botId ?? null, author?.runId ?? null, updatedAt)
+      this.events(groupId).emit('BotGroupArtifactUpdated', { groupId, name: key, version, ...author })
+      return { groupId, name: key, content: value, version, updatedByBotId: author?.botId ?? null, updatedByRunId: author?.runId ?? null, updatedAt }
     })
   }
   private artifactName(value: string): string {
@@ -1006,9 +1055,12 @@ export class BotStore {
     this.store.run('DELETE FROM bot_decisions WHERE run_id=?', runId)
     this.store.run('DELETE FROM bot_actions WHERE run_id=?', runId)
     this.store.run('DELETE FROM bot_run_messages WHERE run_id=?', runId)
-    if (keepProcedureSource) this.store.run(`UPDATE bot_runs SET conversation_id=NULL,source='conversation-deleted',prompt='Deleted conversation',output='',error=NULL,
+    if (keepProcedureSource) {
+      this.store.run('DELETE FROM pod_chat_meta WHERE run_id=?',runId)
+      this.store.run('DELETE FROM pod_turn_usage WHERE run_id=?',runId)
+      this.store.run(`UPDATE bot_runs SET conversation_id=NULL,source='conversation-deleted',prompt='Deleted conversation',output='',error=NULL,
       transcript='[]',browser_steps='[]',procedure_inputs='{}',procedure_cursor=0,retention_pending=0,updated_at=? WHERE id=? AND bot_id=? AND retention_pending=1`, now(), runId, botId)
-    else this.store.run('DELETE FROM bot_runs WHERE id=? AND bot_id=? AND retention_pending=1', runId, botId)
+    } else this.store.run('DELETE FROM bot_runs WHERE id=? AND bot_id=? AND retention_pending=1', runId, botId)
   }
   createBot(input: { name: string; projectRoot: string; instructions: string; agentConfig?: string; reviewerModel?: string; appearance?: PodAppearance; openbotAvatar?: unknown }): Bot {
     return this.transaction(() => {
@@ -1023,6 +1075,18 @@ export class BotStore {
       this.store.run('INSERT INTO bot_instances (id,name,project_root,instructions,agent_config,reviewer_model,appearance,openbot_avatar,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)', id, name, root, instructions, input.agentConfig ?? null, reviewerModel, appearance, input.openbotAvatar === undefined ? null : JSON.stringify(openbotAvatar(input.openbotAvatar)), time, time)
       this.events(id).emit('BotCreated', { name, projectRoot: root, reviewerModel })
       return this.getBot(id)
+    })
+  }
+  duplicateBot(id: string): Bot {
+    return this.transaction(() => {
+      const original = this.getBot(id)
+      const stem = Array.from(original.name).slice(0,67).join('').trimEnd()
+      let name = stem+' copy', index = 2
+      while (this.store.query('SELECT 1 FROM bot_instances WHERE name=?', name).length) name = stem+' copy '+index++
+      const duplicate = this.createBot({...original,name,openbotAvatar:original.openbotAvatar ?? {seed:original.id,hue:null,color:null}})
+      this.store.run('INSERT INTO pod_avatars(bot_id,bytes,mime) SELECT ?,bytes,mime FROM pod_avatars WHERE bot_id=?',duplicate.id,original.id)
+      this.store.run('UPDATE bot_instances SET profile_title=?,avatar_revision=?,retention_days=?,enabled=? WHERE id=?',original.title ?? null,original.avatarRevision ?? 0,original.retentionDays,Number(original.enabled),duplicate.id)
+      return this.getBot(duplicate.id)
     })
   }
   setOpenBotProfile(id: string, input: Record<string, unknown>): Bot {
@@ -1076,6 +1140,7 @@ export class BotStore {
     return this.transaction(() => {
       const b = this.getBot(botId), id = randomUUID(), time = now()
       this.store.run('INSERT INTO bot_conversations (id,bot_id,title,created_at,updated_at) VALUES (?,?,?,?,?)', id, b.id, text(title, 'title', 80), time, time)
+      this.store.run('UPDATE bot_instances SET main_thread=? WHERE id=? AND main_thread IS NULL',id,b.id)
       this.events(b.id).emit('BotConversationCreated', { conversationId: id })
       return conversationThread(this.store.query<Row>('SELECT * FROM bot_conversations WHERE id=?', id)[0]!)
     })
@@ -1158,8 +1223,9 @@ export class BotStore {
       source = text(source, 'source', 4096)
       const threadId = conversationId == null ? null : text(conversationId, 'conversationId', 64)
       if (threadId) {
-        const conversation = this.store.query<Row>('SELECT deleting FROM bot_conversations WHERE id=? AND bot_id=?', threadId, b.id)[0]
+        const conversation = this.store.query<Row>('SELECT deleting,archived_at FROM bot_conversations WHERE id=? AND bot_id=?', threadId, b.id)[0]
         if (!conversation) throw new Error('Conversation does not belong to this Pod')
+        if (conversation.archived_at) throw new Error('Restore the conversation before sending a message')
         if (conversation.deleting === 1) throw new Error('Conversation is being deleted')
       }
       if (redactSecrets(content) !== content) throw new Error('Use a secure connection for credentials; do not put them in chat')
@@ -1262,7 +1328,10 @@ export class BotStore {
     const active = this.store.query<Row>(`SELECT id FROM bot_runs WHERE ${scope} AND status IN ('running','waiting','queued')
       ORDER BY CASE WHEN status='queued' THEN 1 ELSE 0 END,rowid LIMIT 1`, botId, threadId)[0]
     const latest = this.store.query<Row>(`SELECT MAX(updated_at) AS updated FROM bot_runs WHERE ${scope}`, botId, threadId)[0]
-    return { runs, guidance: runs.flatMap(item => this.steeringMessages(item.id)), activeTurnId: active ? String(active.id) : null,
+    const guidance = runs.flatMap(item => this.steeringMessages(item.id))
+    const metadata = this.chat.metadata([...runs.flatMap(r => [r.id+'-prompt',r.id+'-reply']), ...guidance.map(m => 'guidance:'+m.id)])
+    const references = this.chat.references({bot:botId,thread:threadId,group:null},metadata)
+    return { runs, guidance, metadata, references, activeTurnId: active ? String(active.id) : null,
       revision: Date.parse(String(latest?.updated ?? thread.updated_at)), olderCursor: rows.length > 50 ? runs.at(-1)!.id : null }
   }
   listRecentRuns(limit = 8): DashboardRun[] {
@@ -1289,9 +1358,9 @@ export class BotStore {
       ORDER BY CASE status WHEN 'waiting' THEN 0 WHEN 'blocked' THEN 1 WHEN 'running' THEN 2 ELSE 3 END LIMIT 1`, this.getBot(botId).id)[0]
     return row?.status ?? null
   }
-  searchHistory(botId: string, query: string, limit = 10): Array<{ runId: string; status: RunStatus; source: string; createdAt: string; promptExcerpt: string; resultExcerpt: string }> {
+  searchHistory(botId: string, query: string, limit = 10, privateOnly = false): Array<{ runId: string; status: RunStatus; source: string; createdAt: string; promptExcerpt: string; resultExcerpt: string }> {
     const botIdSafe = this.getBot(botId).id
-    return this.searchHistoryRows(query, limit, botIdSafe).map(({ row, promptExcerpt, resultExcerpt }) => ({
+    return this.searchHistoryRows(query, limit, botIdSafe, privateOnly).map(({ row, promptExcerpt, resultExcerpt }) => ({
       runId: String(row.id), status: row.status as RunStatus, source: String(row.source), createdAt: String(row.created_at), promptExcerpt, resultExcerpt,
     }))
   }
@@ -1301,7 +1370,7 @@ export class BotStore {
       source: String(row.source), createdAt: String(row.created_at), promptExcerpt, resultExcerpt,
     }))
   }
-  private searchHistoryRows(query: string, limit: number, botId?: string): Array<{ row: Row; promptExcerpt: string; resultExcerpt: string }> {
+  private searchHistoryRows(query: string, limit: number, botId?: string, privateOnly = false): Array<{ row: Row; promptExcerpt: string; resultExcerpt: string }> {
     const term = text(query, 'history query', 128)
     if (term.length < 2) throw new Error('History query must contain at least two characters')
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw new Error('History search limit must be from 1 to 20')
@@ -1310,7 +1379,7 @@ export class BotStore {
     const rows = this.store.query<Row>(`SELECT r.*, b.name AS bot_name FROM bot_run_search search JOIN bot_runs r ON r.id=search.run_id
       JOIN bot_instances b ON b.id=r.bot_id
       WHERE bot_run_search MATCH ? ${botId ? 'AND r.bot_id=?' : ''} AND r.status IN ('completed','failed','blocked','cancelled')
-        AND r.source<>'conversation-deleted'
+        AND r.source<>'conversation-deleted' AND r.retention_pending=0 ${privateOnly ? 'AND r.group_id IS NULL' : ''}
       ORDER BY r.created_at DESC,r.rowid DESC LIMIT ?`, ...(botId ? [match, botId, limit] : [match, limit]))
     const excerpt = (value: unknown): string => {
       const safe = String(redactSecrets(String(value ?? ''))), at = safe.toLocaleLowerCase().indexOf(term.toLocaleLowerCase())
@@ -1663,7 +1732,10 @@ export class BotStore {
   notes(botId: string, query = '', time = Date.now()): BotNote[] {
     return this.store.query<Row>('SELECT * FROM bot_notes WHERE bot_id = ? AND (expires_at IS NULL OR expires_at > ?) AND instr(lower(content),lower(?)) > 0 ORDER BY created_at DESC LIMIT 100', this.getBot(botId).id, time, query).map(note)
   }
-  notesRevision(botId: string, time = Date.now()): string { return hashWorkflowValue(this.notes(botId, '', time)) }
+  notesRevision(botId: string, time = Date.now()): string {
+    const privateNotes = this.notes(botId, '', time), shared = sharedMemory(this, botId)
+    return hashWorkflowValue(shared.length ? [privateNotes, shared] : privateNotes)
+  }
   discardDecisions(runId: string, owner: string): void {
     this.transaction(() => {
       const r = this.assertOwner(runId, owner)
@@ -2015,6 +2087,7 @@ export class BotStore {
   dispatchDue(time = Date.now()): BotRun[] {
     return this.transaction(() => {
       this.expireRoutines(time)
+      publishDueCheckIns(this, time)
       const due = this.store.query<Row>('SELECT r.* FROM bot_routines r JOIN bot_instances b ON b.id = r.bot_id WHERE r.enabled = 1 AND b.enabled = 1 AND r.next_at <= ?', time).map(routine)
       // Keep the due timestamp while prior work is queued, running or stopping.
       // On release, dispatch one catch-up occurrence and coalesce missed timer ticks.

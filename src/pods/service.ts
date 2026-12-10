@@ -7,8 +7,10 @@ import { BotStore, isSqliteBusy } from './store.js'
 import { startBotWebServer, type BotWebOptions } from './web.js'
 import { randomUUID } from 'node:crypto'
 import type { BotBrowserControl } from './browser.js'
+import { prunePodDesktops, stopPodDesktops } from './desktop.js'
 import { botWorkerEnvironment } from './environment.js'
 import { loadSavedConfig } from '../ui/setup/ApiKeySetup.js'
+import { checkDueIntegration } from './integrations.js'
 import { deliverSignedWebhook, WebhookResponseError } from './delivery.js'
 
 /** Local supervisor. Workers isolate process-scoped goal/todo/browser state per bot. */
@@ -29,6 +31,8 @@ export async function serveBots(options: { path?: string; concurrency?: number; 
   const deliveries = new Set<Promise<void>>()
   const deliveryControllers = new Set<AbortController>()
   let nextRetentionAt = 0
+  let nextConnectionCheck = 0
+  let connectionCheck: Promise<void> | undefined
   const announced = new WeakSet<ReturnType<typeof Bun.spawn>>()
   const announceWorker = (id: string, worker: ReturnType<typeof Bun.spawn>) => {
     if (announced.has(worker)) return
@@ -82,6 +86,16 @@ export async function serveBots(options: { path?: string; concurrency?: number; 
       try {
         store.recover()
         store.dispatchDue()
+        if (!connectionCheck && Date.now() >= nextConnectionCheck) {
+          nextConnectionCheck = Date.now() + 30_000
+          connectionCheck = checkDueIntegration(store, options.signal)
+            .catch(error => {
+              if (!options.signal.aborted && !isSqliteBusy(error))
+                store.events('service').emit('BotIntegrationMonitorError', { status: 'Connection monitoring failed' })
+            })
+            .catch(() => {})
+            .finally(() => { connectionCheck = undefined })
+        }
         if (Date.now() >= nextRetentionAt) {
           try { await store.applyDataRetention(); nextRetentionAt = Date.now() + 60 * 60_000 }
           catch (error) { nextRetentionAt = Date.now() + 1_000; throw error }
@@ -102,7 +116,9 @@ export async function serveBots(options: { path?: string; concurrency?: number; 
           store.events(id).emit('BotWorkerExited', { pid: worker.pid, exitCode: worker.exitCode })
           workers.delete(id)
         }
-        for (const bot of store.listBots()) {
+        const bots = store.listBots()
+        prunePodDesktops(store, bots)
+        for (const bot of bots) {
           if (workers.size >= concurrency) break
           if (!bot.enabled || workers.has(bot.id)) continue
           if (store.unreconciledRuns(bot.id).length) continue
@@ -142,6 +158,7 @@ export async function serveBots(options: { path?: string; concurrency?: number; 
     }
   } finally {
     web?.server.stop(true)
+    stopPodDesktops(store)
     for (const request of pending.values()) { clearTimeout(request.timer); request.reject(new Error('Bot service stopped')) }
     pending.clear()
     for (const controller of deliveryControllers) controller.abort(new Error('Bot service stopped'))
@@ -151,7 +168,7 @@ export async function serveBots(options: { path?: string; concurrency?: number; 
     await Promise.race([settled, delay(10_000, undefined, { signal: deadline.signal })]).finally(() => deadline.abort())
     for (const worker of workers.values()) if (worker.exitCode === null) worker.kill('SIGKILL')
     await settled
-    await Promise.allSettled([...deliveries])
+    await Promise.allSettled([...deliveries, connectionCheck])
     store.close(); await lease.release()
   }
 }

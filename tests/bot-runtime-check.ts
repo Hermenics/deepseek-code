@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { operatorSettings, saveOperatorSettings } from '../src/pods/operator-features.js'
 import { BotStore } from '../src/pods/store.js'
 import { findChromium } from '../src/utils/platform.js'
 
@@ -129,6 +130,7 @@ if (process.argv[2] === '--bot-worker') {
   await mkdir(privateDirectory, { recursive: true })
   await writeFile(join(privateDirectory, 'state.txt'), 'private-runtime-proof')
   let privateStateLeaked = false
+  let actionReviews = 0
   let requests = 0, independentTaskIsolated = false, browserSessionRestored = false, humanLogin = false, languageApplied = false
   let procedureEffects = 0, changedProcedure = false, learnedName = '', learnedSkillRead = false, procedureRejectionObserved = false
   const safeRoutineToolCatalogs: string[][] = []
@@ -136,10 +138,10 @@ if (process.argv[2] === '--bot-worker') {
   const childGate = new Promise<void>(resolve => { releaseChild = resolve })
   let releaseFollowup: (() => void) | undefined, followupWaiting = false, followupRequested = false
   const followupGate = new Promise<void>(resolve => { releaseFollowup = resolve })
-  const response = (message: object, finishReason = 'stop') => Response.json({
+  const response = (message: object, finishReason = 'stop', reportUsage = true) => Response.json({
     id: 'bot-check-completion', object: 'chat.completion', created: 1, model: 'bot-check',
     choices: [{ index: 0, message: { role: 'assistant', ...message }, finish_reason: finishReason }],
-    usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40 },
+    usage: reportUsage ? { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40 } : undefined,
   })
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const url = new URL(request.url)
@@ -158,10 +160,18 @@ if (process.argv[2] === '--bot-worker') {
     if (request.method !== 'POST') return new Response('Not found', { status: 404 })
     requests++
     const body = await request.json() as { tools?: Array<{ function: { name: string } }>; messages: Array<{ role: string; content?: unknown; tool_calls?: Array<{ function: { arguments: string } }> }> }
+    if (String(body.messages[0]?.content).startsWith('Classify the side-effect risk')) {
+      actionReviews++
+      assert.equal(body.tools?.length ?? 0, 0)
+      assert.ok(!JSON.stringify(body).includes('printf approved'), 'Reviewer must not receive the raw command')
+      return response({ content: 'elevated' })
+    }
     // The runtime's final message is a per-request reference snapshot. Keep
     // this deterministic provider's task interpreter on the actual user turn.
     const current = body.messages.findLastIndex(m => m.role === 'user' && !String(m.content).startsWith('[Current saved notes —'))
     const prompt = String(body.messages[current]?.content ?? '')
+    if (prompt.includes('Unmetered workspace check')) return response({ content: 'No metrics supplied.' }, 'stop', false)
+    if (prompt.includes('Workspace attachment check')) return response({content:prompt.includes('fixture attachment contents')?'Read the attachment.':'Attachment missing.'})
     if (prompt.includes('Approved check')) languageApplied ||= body.messages.some(message => message.role === 'system' && String(message.content).includes('Always respond in Esperanto'))
     const done = body.messages.slice(current + 1).some(m => m.role === 'tool')
     const terminal = body.tools?.find(t => ['submit_result', 'submit_workflow_result'].includes(t.function.name))?.function.name
@@ -281,9 +291,10 @@ if (process.argv[2] === '--bot-worker') {
     }
     throw new Error('Runtime check timed out')
   }
-  const review = async (runId: string, answer: 'once' | 'deny') => {
+  const review = async (runId: string, answer: 'once' | 'deny', reviewed = false) => {
     const decision = await until(() => store.conversation(bot.id).decisions.find(d => d.runId === runId))
     assert.equal(store.getRun(runId).status, 'waiting')
+    if (reviewed) assert.match(String(decision.request.riskDescription), /Model risk review: elevated/)
     assert.throws(() => store.answerDecision(decision.id, 'changed-action', answer), /stale/)
     store.answerDecision(decision.id, decision.fingerprint, answer)
   }
@@ -298,8 +309,11 @@ if (process.argv[2] === '--bot-worker') {
   }
   let stage = 'approved action'
   try {
+    saveOperatorSettings(store, bot.id, { checkInHours: 0, reviewModel: 'risk-fixture', blockedTools: [] })
     const first = store.enqueue(bot.id, 'Approved check'), w1 = spawn()
-    await review(first.id, 'once'); await checkExit(w1)
+    await review(first.id, 'once', true); await checkExit(w1)
+    assert.equal(actionReviews, 1)
+    saveOperatorSettings(store, bot.id, { revision: operatorSettings(store, bot.id).revision, checkInHours: 0, reviewModel: '', blockedTools: [] })
     assert.equal(store.getRun(first.id).status, 'completed')
     assert.equal(languageApplied, true, 'Pod workers use the project response language')
     assert.match(store.getRun(first.id).output, /Approved command ran/)
@@ -342,6 +356,23 @@ if (process.argv[2] === '--bot-worker') {
     store.retry(legacy.id, true)
     const resumedLegacy = spawn(); await checkExit(resumedLegacy)
     assert.equal(store.getRun(legacy.id).status, 'completed')
+    stage = 'scoped attachment and reported token usage'
+    const attached = store.enqueue(bot.id,'Workspace attachment check')
+    const scope = {bot:bot.id,group:null,thread:attached.conversationId}
+    const uploaded = store.chat.upload(scope,'fixture.txt','text/plain',new TextEncoder().encode('fixture attachment contents'))
+    store.chat.bind(scope,attached.id+'-prompt',[uploaded.id],null,scope.thread)
+    await checkExit(spawn())
+    assert.equal(store.getRun(attached.id).output,'Read the attachment.')
+    const reported=store.store.query<{tokens:number;token_status:string;cost:number|null}>('SELECT tokens,token_status,cost FROM pod_turn_usage WHERE run_id=?',attached.id)
+    assert.equal(reported.length,1)
+    assert.equal(reported[0]!.tokens,40)
+    assert.equal(reported[0]!.token_status,'measured')
+    const unmetered = store.enqueue(bot.id, 'Unmetered workspace check')
+    await checkExit(spawn())
+    assert.equal(store.getRun(unmetered.id).output, 'No metrics supplied.')
+    assert.deepEqual(store.store.query('SELECT tokens,token_status,cost,cost_status FROM pod_turn_usage WHERE run_id=?',unmetered.id), [
+      { tokens:null, token_status:'unavailable', cost:null, cost_status:'unavailable' },
+    ])
     stage = 'private runtime files inside the project'
     const privateRun = store.enqueue(bot.id, 'Runtime privacy check'), privateWorker = spawn()
     await until(() => {

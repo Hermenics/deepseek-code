@@ -25,15 +25,26 @@ test('conversation pages keep older runs accessible and prefer the running turn 
   } finally { store.close() }
 })
 
-test('room creation rejects unsupported settings before sending the request', async () => {
-  const channels = podChannels(()=>{throw new Error('Unexpected request')},()=>{})
-  const draft = {members:[{agentId:'a'},{agentId:'b'}],name:'Lab',title:'Research'}
-  await expect(channels.channelCommand({type:'save',channelId:'room-1',draft})).rejects.toThrow('titles and instructions')
+test('native room settings preserve the lead and instructions without opting into a shared browser profile', async () => {
+  const calls = []
+  const channels = podChannels(async (path,body)=>{
+    calls.push({path,body})
+    return {id:'room-1',...body,members:body.botIds.map(botId=>({botId}))}
+  },()=>{})
+  const draft = {members:[{agentId:'a'},{agentId:'b'}],name:'Lab',title:'Research',instructions:'Review notes.',leadAgentId:'a',browser:{kind:'members'}}
+  const result = await channels.channelCommand({type:'save',channelId:'room-1',draft})
+  expect(result).toMatchObject({title:'Research',instructions:'Review notes.',leadAgentId:'a'})
+  expect(calls[0].path).toBe('/api/groups')
+  expect(calls[0].body).not.toHaveProperty('shareBrowser')
+  await channels.channelCommand({type:'save',channelId:'room-1',draft,update:true})
+  expect(calls[1].body.shareBrowser).toBe(true)
+  await channels.channelCommand({type:'save',channelId:'room-1',draft:{...draft,browser:{kind:'none'}},update:true})
+  expect(calls[2].body.shareBrowser).toBe(false)
 })
 
 const originalFetch = globalThis.fetch
 afterEach(()=>{globalThis.fetch=originalFetch})
-test('group approvals reach the owning Pod and a newly queued thread starts active', async () => {
+test('group approvals reach the owning Pod and a queued thread reports its actual state', async () => {
   const posted = [], events = []
   const thread = {id:'direct',updatedAt:'2026-01-01'}
   const data = {bot:{projectRoot:'/tmp'},conversations:[thread],runs:[],decisions:[
@@ -56,5 +67,5 @@ test('group approvals reach the owning Pod and a newly queued thread starts acti
   await runtime.approve({requestId:'approval',decision:'accept'})
   expect(posted[0]).toEqual(['/api/decisions/approval',{answer:'once',fingerprint:'fingerprint'}])
   const started = await runtime.podsThreadRequest('POST','/v1/agent-tasks/start',x=>x,{agentId:'bot',text:'Start'})
-  expect(started).toMatchObject({id:'thread',state:'running',activeTurnId:'queued'})
+  expect(started).toMatchObject({id:'thread',state:'queued',activeTurnId:null,progress:'queued'})
 })

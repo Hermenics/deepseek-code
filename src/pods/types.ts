@@ -55,6 +55,9 @@ export const POD_TONE_COLORS: Record<PodAppearance['tone'], string> = {
 export interface OpenBotAvatar { seed: string; hue: number | null; color: string | null }
 
 export interface Bot {
+  mainConversationId?: string | null
+  notificationsMuted?: boolean
+  avatarRevision?: number
   title?: string
   openbotAvatar?: OpenBotAvatar
   id: string
@@ -108,7 +111,7 @@ export interface BotRun {
 
 export interface BotRunMessage { id: string; runId: string; sequence: number; content: string; createdAt: string }
 
-export interface BotConversationThread { id: string; botId: string; title: string; createdAt: string; updatedAt: string; deleting: boolean }
+export interface BotConversationThread { id: string; botId: string; title: string; createdAt: string; updatedAt: string; deleting: boolean; archivedAt?: string | null }
 
 export interface BotNote {
   id: string
@@ -198,6 +201,11 @@ export interface BotDeliveryJob {
 }
 
 export interface BotGroup {
+  title: string
+  instructions: string
+  leadAgentId: string | null
+  icon: { name: string; hue: number } | null
+  archivedAt: string | null
   id: string
   name: string
   shareBrowser: boolean

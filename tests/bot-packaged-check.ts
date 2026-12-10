@@ -16,8 +16,44 @@ const json = (...args: string[]) => {
   assert.equal(result.exitCode, 0, result.stderr.toString())
   return JSON.parse(result.stdout.toString())
 }
+// Start the installed binary before creating work so the service only serves an empty fixture.
+async function checkPackagedWorkspace(binary: string) {
+  const token = crypto.randomUUID()
+  const service = Bun.spawn([binary,'pods','serve','--web','--host','127.0.0.1','--port','0','--no-open','--db',path],{
+    env:{...scrubbedEnv(),DEEPSEEK_BOTS_TOKEN:token},stdout:'pipe',stderr:'pipe',
+  })
+  const timer=setTimeout(()=>service.kill('SIGKILL'),20_000)
+  try {
+    let url: string | undefined, output=''
+    const reader=service.stdout.getReader(), decoder=new TextDecoder()
+    while (!url) {
+      const {value,done}=await reader.read()
+      if (done) throw new Error('Packaged service exited before listening: '+await new Response(service.stderr).text())
+      output+=decoder.decode(value,{stream:true})
+      url=output.match(/http:\/\/127\.0\.0\.1:\d+(?=\D)/)?.[0]
+    }
+    reader.releaseLock()
+    const response=await fetch(url)
+    assert.equal(response.status,200)
+    const html=await response.text()
+    const asset=html.match(/<script[^>]* src="([^"]+)"/i)?.[1]
+    assert.ok(asset?.startsWith('/pods-web/'),'Missing workspace entry script')
+    const shipped=await new Bun.Archive(await Bun.file(new URL('../src/pods/pods-web.tar.gz',import.meta.url)).arrayBuffer()).files()
+    const script=shipped.get(asset!.slice('/pods-web/'.length))
+    assert.ok(script)
+    assert.equal(html,await shipped.get('index.html')!.text())
+    const served=await fetch(url+asset)
+    assert.deepEqual(new Uint8Array(await served.arrayBuffer()),new Uint8Array(await script.arrayBuffer()))
+    const sidebar=await fetch(url+'/api/workspace/sidebar',{headers:{authorization:'Bearer '+token}})
+    assert.equal(sidebar.status,200)
+    assert.deepEqual((await sidebar.json()).sections,[])
+  } finally {
+    service.kill('SIGTERM'); await service.exited; clearTimeout(timer)
+  }
+}
 let store: BotStore | undefined
 try {
+  await checkPackagedWorkspace(executable)
   const quickstart = command('help')
   assert.equal(quickstart.exitCode, 0, quickstart.stderr.toString())
   assert.match(quickstart.stdout.toString(), /Open your dashboard, already signed in/)
@@ -44,7 +80,7 @@ try {
   // Inspect the shipped schema before a source Store can migrate anything.
   const database = new Database(path, { readonly: true })
   try {
-    assert.equal(database.query<{ version: number }, []>('SELECT max(version) AS version FROM _schema_version').get()!.version, 35)
+    assert.equal(database.query<{ version: number }, []>('SELECT max(version) AS version FROM _schema_version').get()!.version, 40)
     const indexes = database.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='index'").all().map(row => row.name)
     assert.ok(indexes.includes('bot_run_created_at'))
     assert.ok(indexes.includes('bot_conversation_recent'))
@@ -60,6 +96,7 @@ try {
     assert.ok(database.query<{ name: string }, []>('PRAGMA table_info(bot_runs)').all().some(column => column.name === 'handoff_message_id'))
     assert.ok(tables.includes('bot_delivery_targets'))
     assert.ok(tables.includes('bot_delivery_outbox'))
+    for (const table of ['pod_files','pod_chat_meta','pod_turn_usage','pod_avatars','pod_sidebar','pod_memory','pod_memory_proposals','pod_operator_settings','pod_integrations','pod_integration_triggers','pod_room_invites']) assert.ok(tables.includes(table))
     assert.ok(tables.includes('bot_groups'))
     assert.ok(tables.includes('bot_group_members'))
     assert.ok(tables.includes('bot_group_messages'))
@@ -131,5 +168,5 @@ try {
   assert.deepEqual(json('delete', bot.id, '--confirm', bot.name), { deleted: true, filesRemoved: true })
   assert.deepEqual(json('delete', researcher.id, '--confirm', researcher.name), { deleted: true, filesRemoved: true })
   assert.deepEqual(json('list'), [])
-  console.log('Installed DeepSeek Pods check passed: schema 35 OpenBot avatars and recency indexes, conversation and staged deletion, bounded history search, configurable completion reviewer, group collaboration, retention, handoff routing and signed delivery, safe routine tests, data lifecycle, JSON export, routine expiry, run transcripts, webhook/rate-limit migrations, note and guidance controls, idempotency and terminal fencing.')
+  console.log('Installed DeepSeek Pods check passed: versioned workspace files, reactions, avatars, usage and recency indexes, conversation and staged deletion, bounded history search, configurable completion reviewer, group collaboration, retention, handoff routing and signed delivery, safe routine tests, data lifecycle, JSON export, routine expiry, run transcripts, webhook/rate-limit migrations, note and guidance controls, idempotency and terminal fencing.')
 } finally { store?.close(); await rm(directory, { recursive: true, force: true }) }

@@ -5,7 +5,12 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { redactSecrets } from '../orchestration/events.js'
 import { BotEventQueueFullError, BotEventRateLimitError, BotStore, isSqliteBusy } from './store.js'
 import { servePodPanel } from './panel.js'
-import type { PodAppearance } from './types.js'
+import { podDesktopRoute } from './desktop.js'
+import { guestRoomRoute } from './guest-room.js'
+import { integrationWebhook } from './integrations.js'
+import { workspaceRoute } from './workspace-web.js'
+import { FILE_LIMIT, messageFiles } from './workspace-chat.js'
+import type { BotGroup, PodAppearance } from './types.js'
 import type { BotBrowserControl } from './browser.js'
 import { procedureSkill } from './procedures.js'
 import { SettingsRepository } from '../settings/repository.js'
@@ -57,12 +62,19 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
     // Host validation also prevents a malicious domain rebinding to this loopback listener.
     const host = new URL(`${origin!.protocol}//${request.headers.get('host') ?? url.host}`)
     if (host.host !== origin!.host || host.username || host.password || host.pathname !== '/' || host.search || host.hash) return json({ error: 'Unexpected panel host' }, 403)
+    if (method === 'GET' && url.pathname === '/room-guest') return servePodPanel('/')
     if (method === 'GET' && (url.pathname === '/' || url.pathname.startsWith('/pods-web/'))) return servePodPanel(url.pathname)
     if (!url.pathname.startsWith('/api/')) return json({ error: 'Not found' }, 404)
     const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent)
     if (parts[1] === 'pods') parts[1] = 'bots'
     const bearer = request.headers.get('authorization')?.startsWith('Bearer ') ? request.headers.get('authorization')!.slice(7) : undefined
     const tokenAccess = matches(bearer)
+    const upload = parts.length === 4 && (parts[1] === 'groups' || parts[1] === 'bots') && (parts[3] === 'files' || parts[3] === 'avatar')
+    if (method === 'POST' && !upload && (Number(request.headers.get('content-length')) > 131072 ||
+      !request.headers.has('content-length') && (await request.clone().arrayBuffer()).byteLength > 131072)) return json({error:'Request is too large'},413)
+    if (method === 'POST' && parts[1] === 'bot-events' && parts.length === 4)
+      return integrationWebhook(store, request, parts[2]!, parts[3]!, webhookRateLimit)
+    if (parts[1] === 'guest') return guestRoomRoute(store, request, url, origin!)
     let webhookAccess = false
     if (method === 'POST' && parts[1] === 'bots' && parts[2] && parts[3] === 'events' && parts[4] && /^[a-zA-Z0-9._:-]{1,128}$/.test(parts[4])) {
       try {
@@ -104,6 +116,14 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
       if (key) sessions.delete(key)
       return json({ ok: true }, 200, { 'set-cookie': cookie('', 0) })
     }
+    if (!webhookAccess) {
+      if (parts[1] === 'bots' && parts[3] === 'desktop') {
+        const desktop = await podDesktopRoute(store, request, ['api', 'pods', ...parts.slice(2)])
+        if (desktop) return desktop
+      }
+      const response = await workspaceRoute(store,request,parts,url,body,json)
+      if (response) return response
+    }
     if (method === 'GET' && url.pathname === '/api/workspace') return json({ projectRoot: process.cwd() })
     if (method === 'GET' && url.pathname === '/api/directories') {
       const requested = url.searchParams.get('path') ?? homedir()
@@ -128,11 +148,24 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
       return json({ conversations: matches.slice(0, 50), hasMore: matches.length > 50 })
     }
     if (parts[1] === 'groups') {
-      if (parts.length === 2 && method === 'GET') return json({ groups: store.listGroups().map(group => url.searchParams.has('preview') ? { ...group, lastMessage: store.groupMessages(group.id, 1)[0] ?? null } : group) })
-      if (parts.length === 2 && method === 'POST') {
-        const input = await body(request)
-        if (Object.keys(input).some(key => !['id', 'name', 'botIds', 'shareBrowser'].includes(key)) || !Array.isArray(input.botIds) || input.botIds.some(id => typeof id !== 'string') || input.shareBrowser !== undefined && typeof input.shareBrowser !== 'boolean') throw new Error('Group creation accepts name, botIds and an optional boolean shareBrowser')
-        return json(store.createGroup({ id: input.id === undefined ? undefined : string(input, 'id'), name: string(input, 'name'), botIds: input.botIds as string[], shareBrowser: input.shareBrowser as boolean | undefined }), 201)
+      if (parts.length === 2 && method === 'GET') return json({ groups: store.listGroups().map(group => url.searchParams.has('preview') ? store.groupPreview(group) : group) })
+      if (method === 'POST' && (parts.length === 2 || parts.length === 4 && parts[3]==='settings')) {
+        const creating = parts.length === 2, input = await body(request)
+        if (Object.keys(input).some(key => !['id','name','botIds','shareBrowser','leadAgentId','title','instructions','icon'].includes(key)) || !Array.isArray(input.botIds) || input.botIds.some(id => typeof id !== 'string') || input.shareBrowser !== undefined && typeof input.shareBrowser !== 'boolean') throw new Error('Group creation accepts name, botIds and an optional boolean shareBrowser')
+        const base = {name:string(input,'name'),botIds:input.botIds as string[],shareBrowser:(input.shareBrowser ?? false) as boolean}
+        const group = store.store.db.transaction(() => {
+          const target = creating ? store.createGroup({id:input.id===undefined?undefined:string(input,'id'),...base}) : store.getGroup(parts[2]!)
+          if (creating && !['leadAgentId','title','instructions','icon'].some(k=>Object.hasOwn(input,k))) return target
+          const currentLead = base.botIds.includes(target.leadAgentId ?? '') ? target.leadAgentId : null
+          return store.configureGroup(target.id, {
+            ...base, shareBrowser: input.shareBrowser === undefined ? target.shareBrowser : base.shareBrowser,
+            title: input.title === undefined ? target.title : string(input, 'title'),
+            instructions: input.instructions === undefined ? target.instructions : string(input, 'instructions'),
+            leadAgentId: input.leadAgentId === undefined ? currentLead : input.leadAgentId === null ? null : string(input, 'leadAgentId'),
+            icon: (input.icon === undefined ? target.icon : input.icon) as BotGroup['icon'],
+          })
+        }).immediate()
+        return json(group,creating?201:200)
       }
       // Allow retries after filesystem cleanup failed and the group is marked
       // deleting; getGroup intentionally hides groups in that intermediate state.
@@ -145,7 +178,9 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
         if (parts.length === 3 && method === 'GET') {
           const group = store.getGroup(parts[2], true)
           if (group.deleting) return json({ group, messages: [], artifacts: [], runs: [] })
-          return json({ group, messages: store.groupMessages(group.id), artifacts: store.groupArtifactsForUser(group.id), runs: store.groupRuns(group.id).map(run => ({ id: run.id, botId: run.botId, groupMessageId: run.groupMessageId, status: run.status, attempt: run.attempt, updatedAt: run.updatedAt, error: run.error })) })
+          const rows = store.groupMessages(group.id,101,url.searchParams.has('before')?Number(url.searchParams.get('before')):undefined)
+          const messages = rows.slice(-100), metadata = store.chat.metadata(messages.map(m=>m.id))
+          return json({ group: store.groupPreview(group), messages, metadata, references:store.chat.references({group:group.id,bot:null,thread:null},metadata), olderCursor:rows.length>100?messages[0]!.sequence:null, artifacts: store.groupArtifactsForUser(group.id), runs: store.groupRuns(group.id).map(run => ({ id: run.id, botId: run.botId, groupMessageId: run.groupMessageId, status: run.status, attempt: run.attempt, updatedAt: run.updatedAt, error: run.error })) })
         }
         const group = store.getGroup(parts[2])
         if (parts.length === 4 && parts[3] === 'members' && method === 'POST') {
@@ -155,8 +190,13 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
         }
         if (parts.length === 4 && parts[3] === 'messages' && method === 'POST') {
           const input = await body(request)
-          if (Object.keys(input).some(key => !['message', 'messageId', 'recipients'].includes(key)) || input.recipients !== undefined && (!Array.isArray(input.recipients) || input.recipients.some(id => typeof id !== 'string'))) throw new Error('Group messages accept message, messageId and optional recipient bot IDs')
-          return json(store.sendGroupMessage(group.id, string(input, 'message'), string(input, 'messageId'), input.recipients as string[] | undefined), 202)
+          if (Object.keys(input).some(key => !['message','messageId','recipients','attachments','replyToMessageId'].includes(key)) || input.recipients !== undefined && (!Array.isArray(input.recipients) || input.recipients.some(id => typeof id !== 'string'))) throw new Error('Group messages accept message, messageId and optional recipient bot IDs')
+          const files = messageFiles(input.attachments), content = string(input,'message')
+          return json(store.store.db.transaction(() => {
+            const sent = store.sendGroupMessage(group.id,content.trim() || (files.length?'Attached files':''),string(input,'messageId'),input.recipients as string[] | undefined)
+            store.chat.bind({bot:null,group:group.id,thread:null},sent.message.id,files,input.replyToMessageId,null)
+            return sent
+          }).immediate(),202)
         }
         if (parts.length === 5 && parts[3] === 'artifacts' && method === 'GET') return json(store.readGroupArtifactForUser(group.id, parts[4]!))
       }
@@ -377,8 +417,21 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
           if (parts.length === 6 && parts[5] === 'remove') return json({ removed: store.removeNote(bot.id, parts[4]!, input.version as number) })
         }
         if (parts[3] === 'messages' && parts.length === 4) {
-          if (Object.keys(input).some(key => !['message', 'occurrenceId', 'conversationId'].includes(key))) throw new Error('Messages accept message, occurrenceId and optional conversationId')
-          return json(store.enqueue(bot.id, string(input, 'message'), 'user', string(input, 'occurrenceId'), false, input.conversationId === undefined ? null : string(input, 'conversationId')), 201)
+          if (Object.keys(input).some(key => !['message','occurrenceId','conversationId','attachments','replyToMessageId','main','sideThread'].includes(key))) throw new Error('Messages accept message, occurrenceId and optional conversationId')
+          const files = messageFiles(input.attachments), content = string(input,'message')
+          const draftThread = input.conversationId == null ? null : string(input,'conversationId')
+          return json(store.store.db.transaction(() => {
+            let main = store.getBot(bot.id).mainConversationId
+            if (input.sideThread === true && !main) {
+              main = store.createConversation(bot.id).id
+              store.store.run('UPDATE bot_instances SET main_thread=? WHERE id=?',main,bot.id)
+            }
+            const target = draftThread ?? (input.main===true ? main : null)
+            const sent = store.enqueue(bot.id,content.trim() || (files.length?'Attached files':''),'user',string(input,'occurrenceId'),false,target)
+            store.chat.bind({bot:bot.id,group:null,thread:sent.conversationId},sent.id+'-prompt',files,input.replyToMessageId,draftThread)
+            if (!main && !input.sideThread) store.store.run('UPDATE bot_instances SET main_thread=? WHERE id=?',sent.conversationId,bot.id)
+            return sent
+          }).immediate(),201)
         }
         if (parts[3] === 'enabled' && parts.length === 4) { store.setEnabled(bot.id, boolean(input, 'enabled')); return json(store.getBot(bot.id)) }
         if (parts[3] === 'procedures' && parts.length === 4) return json(store.learnProcedure(bot.id, string(input, 'runId'), string(input, 'name')), 201)
@@ -434,7 +487,7 @@ export function startBotWebServer(store: BotStore, options: BotWebOptions = {}, 
   // Panel reads remain available in WAL; a contended write must yield rather
   // than block every request on the server's JS thread.
   store.store.exec('PRAGMA busy_timeout = 0')
-  const server = Bun.serve({ hostname, port, maxRequestBodySize: 131072, async fetch(request, server) {
+  const server = Bun.serve({ hostname, port, maxRequestBodySize: FILE_LIMIT, async fetch(request, server) {
     let response: Response
     try { response = await handle(request, server) }
     catch (error) { response = error instanceof BotEventRateLimitError

@@ -1,0 +1,600 @@
+diff --git a/packages/contracts/src/ipc-attachments.ts b/packages/contracts/src/ipc-attachments.ts
+index 5fb325f..aedd63f 100644
+--- a/packages/contracts/src/ipc-attachments.ts
++++ b/packages/contracts/src/ipc-attachments.ts
+@@ -51,7 +51,9 @@ export interface ChooseAttachmentsInput {
+   filter: "all" | "images";
+ }
+
++export type PodAttachmentContext = {agentId:string; threadId?:string | null} | {groupId:string};
+ export interface AttachmentDataInput {
++  podContext?: PodAttachmentContext;
+   name: string;
+   mimeType: string;
+   bytes: Uint8Array;
+diff --git a/packages/contracts/src/ipc-conversations.ts b/packages/contracts/src/ipc-conversations.ts
+index e89def2..c85de19 100644
+--- a/packages/contracts/src/ipc-conversations.ts
++++ b/packages/contracts/src/ipc-conversations.ts
+@@ -184,6 +184,7 @@ export interface WithdrawFeedbackResult {
+ }
+
+ export interface SetMessageReactionInput {
++  taskId?: string;
+   agentId: string;
+   messageId: string;
+   emoji: MessageReaction | null;
+diff --git a/packages/ui/src/features/conversation/AgentSettingsPanel.tsx b/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
+index c5b9337..b9624d6 100644
+--- a/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
++++ b/packages/ui/src/features/conversation/AgentSettingsPanel.tsx
+@@ -1046,9 +1046,21 @@ export default function AgentSettingsPanel(props: AgentSettingsPanelProps) {
+                     <Popover.Title class="sr-only">{t("agentSettings.avatar.editor")}</Popover.Title>
+                     <div class="pod-avatar-preview" aria-label="Avatar preview">
+                       <AgentAvatar seed={draft.avatar.seed} hue={draft.avatar.hue} color={draft.avatar.color}
+-                        motion="always" followPointer />
++                        url={avatarUrl()} motion="always" followPointer />
+                     </div>
+                     <div class="avatar-editor-divider" />
++                    <label class="pods-picture-upload">Upload picture<input type="file" accept="image/png,image/webp,image/jpeg" disabled={draft.avatar.uploadBusy} onChange={async event => {
++                      const file = event.currentTarget.files?.[0];
++                      event.currentTarget.value = "";
++                      if (!file) return;
++                      const target = props.agent.id;
++                      try {
++                        if (file.size > 2 * 1024 * 1024) throw new Error("Choose a picture up to 2 MiB.");
++                        const bytes = new Uint8Array(await file.arrayBuffer());
++                        if (target === props.agent.id) await setCustomAvatar({mimeType:file.type as AvatarImageInput["mimeType"], bytes});
++                      } catch (error) { reportSaveError(target, error, t("agentSettings.avatar.saveFailed")); }
++                    }}/></label>
++                    <Show when={avatarUrl()}><button type="button" onClick={() => void setCustomAvatar(null)}>Remove picture</button></Show>
+                     <div class="avatar-editor-heading">
+                       <span>{t("agentSettings.avatar.shape")}</span>
+                       <div class="avatar-editor-heading-end">
+diff --git a/packages/ui/src/features/conversation/threads/AgentThreadView.tsx b/packages/ui/src/features/conversation/threads/AgentThreadView.tsx
+index 8f439de..18a4d40 100644
+--- a/packages/ui/src/features/conversation/threads/AgentThreadView.tsx
++++ b/packages/ui/src/features/conversation/threads/AgentThreadView.tsx
+@@ -181,6 +181,7 @@ export interface AgentThreadQueue {
+ }
+
+ export interface AgentThreadViewProps {
++  onReact?: ((messageId:string, emoji:string | null) => Promise<void>) | undefined;
+   task: AgentTask | null;
+   limit: number;
+   agent: AgentProfile;
+@@ -567,11 +568,17 @@ export function AgentThreadView(props: AgentThreadViewProps) {
+     const pinned = pins.isPinned(message.id);
+     return { pinned, onToggle: () => pins.onToggle(message.id, !pinned) };
+   }
++  const [reactionPicker, setReactionPicker] = createSignal<string | null>(null);
++  const [expandedPicker, setExpandedPicker] = createSignal(false);
++  function react(message:AgentMessage, emoji:string | null) {
++    setReactionPicker(null);
++    void props.onReact?.(message.id,emoji).catch(error => toast.error(errorMessage(error,t("chat.actions.reactionFailed"))));
++  }
+   function menuItems(message: AgentMessage, onCopy: (message: AgentMessage) => void): MessageMenuItemsProps {
+     return {
+       message,
+-      reactions: false,
+-      onReact: () => undefined,
++      reactions: !!props.onReact,
++      onReact: emoji => react(message,emoji),
+       onReply: replyAction(message),
+       onCopy: () => onCopy(message),
+       onBranch: branchAction(message),
+@@ -591,13 +598,13 @@ export function AgentThreadView(props: AgentThreadViewProps) {
+           <MessageActions
+             message={message}
+             authorName={author(message).name}
+-            reactions={false}
+-            pickerOpen={false}
+-            expandedEmoji={false}
++            reactions={!!props.onReact}
++            pickerOpen={reactionPicker()===message.id}
++            expandedEmoji={expandedPicker()}
+             copied={props.copiedMessageId === message.id}
+-            onTogglePicker={() => undefined}
+-            onExpandEmoji={() => undefined}
+-            onReact={() => undefined}
++            onTogglePicker={() => {setExpandedPicker(false);setReactionPicker(reactionPicker()===message.id?null:message.id)}}
++            onExpandEmoji={() => setExpandedPicker(true)}
++            onReact={emoji => react(message,emoji)}
+             onReply={replyAction(message)}
+             onCopy={() => onCopy(message)}
+             onBranch={branchAction(message)}
+@@ -608,12 +615,12 @@ export function AgentThreadView(props: AgentThreadViewProps) {
+         <MessageActions
+           message={message}
+           authorName={author(message).name}
+-          reactions={false}
+-          pickerOpen={false}
+-          expandedEmoji={false}
+-          onTogglePicker={() => undefined}
+-          onExpandEmoji={() => undefined}
+-          onReact={() => undefined}
++          reactions={!!props.onReact}
++          pickerOpen={reactionPicker()===message.id}
++          expandedEmoji={expandedPicker()}
++          onTogglePicker={() => {setExpandedPicker(false);setReactionPicker(reactionPicker()===message.id?null:message.id)}}
++          onExpandEmoji={() => setExpandedPicker(true)}
++          onReact={emoji => react(message,emoji)}
+           onReply={replyAction(message)}
+           menu={() => <MessageMenuItems {...menuItems(message, onCopy)} />}
+         />
+@@ -955,6 +962,7 @@ export function AgentThreadView(props: AgentThreadViewProps) {
+                           onDownload={(attachment) => props.onAttachmentAction(attachment, "download")}
+                           macWindowControls={props.macWindowControls}
+                           remoteContent={props.remoteContent}
++                          reactions={message().reaction ? [{emoji:message().reaction!,actor:{kind:"user"}}] : undefined}
+                           referencedMessage={referenced(message())}
+                           onOpenReference={() => {
+                             const id = message().replyToMessageId;
+diff --git a/packages/ui/src/features/window/PageRail.tsx b/packages/ui/src/features/window/PageRail.tsx
+index 9179b4d..7d295dc 100644
+--- a/packages/ui/src/features/window/PageRail.tsx
++++ b/packages/ui/src/features/window/PageRail.tsx
+@@ -536,6 +536,7 @@ export interface PageRailProps {
+   mediaCredits?: readonly MediaCreditsRailRow[] | undefined;
+   onMediaCredits?: ((provider: MediaCreditsRailRow["provider"]) => void) | undefined;
+   onAgents: () => void;
++  podWorkspace?: {open: () => void; unread: number};
+   workspaceSearch?: { open: () => void; shortcut: string };
+   onWorkflows?: (() => void) | undefined;
+   onPreloadWorkflows?: (() => void) | undefined;
+@@ -852,6 +853,10 @@ export function PageRail(props: PageRailProps) {
+           <RailButton label={t("app.rail.agents")} current={props.current === "agents"} onClick={props.onAgents}>
+             <Bot aria-hidden="true" /><span class="pods-nav-label">{t("app.rail.agents")}</span>
+           </RailButton>
++          <Show when={props.podWorkspace}>{panel => <RailButton label={t("webClient.pane.workspace")} onClick={panel().open} current={false}>
++            <BriefcaseBusiness aria-hidden="true"/><span class="pods-nav-label">{t("webClient.pane.workspace")}</span>
++            <Show when={panel().unread > 0}><span class="pods-unread" aria-label={panel().unread + " unread notifications"}>{panel().unread}</span></Show>
++          </RailButton>}</Show>
+           <For each={pages().filter((page) => props.pinned.includes(page.id))} keyed={(page) => page.id}>
+             {(page) => (
+               <RailButton
+diff --git a/src/renderer/src/features/conversation/ConversationSideThread.tsx b/src/renderer/src/features/conversation/ConversationSideThread.tsx
+index 7965ea0..b0d4209 100644
+--- a/src/renderer/src/features/conversation/ConversationSideThread.tsx
++++ b/src/renderer/src/features/conversation/ConversationSideThread.tsx
+@@ -247,6 +247,7 @@ export function ConversationSideThread(props: { threadId: string; resizer: JSX.E
+         {(current) => (
+           <AgentThreadView
+             task={current().thread.task}
++            onReact={(messageId,emoji) => conversationRuntime(view).agent.setMessageReaction({agentId:current().agent.id,taskId:current().thread.task.id,messageId,emoji})}
+             failureText={view.server && view.server.kind !== "local" ? remoteAgentError : undefined}
+             limit={view.threads?.limit ?? 1}
+             agent={current().agent}
+diff --git a/src/renderer/src/features/conversation/ConversationThread.tsx b/src/renderer/src/features/conversation/ConversationThread.tsx
+index 6d0cc05..f943edc 100644
+--- a/src/renderer/src/features/conversation/ConversationThread.tsx
++++ b/src/renderer/src/features/conversation/ConversationThread.tsx
+@@ -262,6 +262,7 @@ export function ConversationThread() {
+               threadSearchOpen() && chatSearchOpensMessage(message.body, threadSearchQuery())
+             }
+             task={current().threads.open ?? null}
++            onReact={(messageId,emoji) => conversationRuntime(props).agent.setMessageReaction({agentId:current().agent.id,taskId:current().threads.open!.id,messageId,emoji})}
+             limit={current().threads.limit}
+             agent={current().agent}
+             agents={props.agents}
+diff --git a/src/renderer/src/features/conversation/ConversationTimeline.tsx b/src/renderer/src/features/conversation/ConversationTimeline.tsx
+index 20986e9..5570200 100644
+--- a/src/renderer/src/features/conversation/ConversationTimeline.tsx
++++ b/src/renderer/src/features/conversation/ConversationTimeline.tsx
+@@ -1577,7 +1577,7 @@ export function ConversationTimeline() {
+                     : readAloudAction(message() ?? initialMessage);
+                 const menuItems = (): MessageMenuItemsProps => ({
+                   message: message() ?? initialMessage,
+-                  reactions: !channel,
++                  reactions: true,
+                   ...messageActions,
+                   readAloud: messageReadAloud(),
+                   onMarkUnread: markUnreadAction(message() ?? initialMessage),
+@@ -1660,7 +1660,7 @@ export function ConversationTimeline() {
+                             referencedAuthorName={referencedAuthorName()}
+                             onOpenReference={openReference}
+                             referenceState={replyJump.referenceState(message(), referencedMessage())}
+-                            reactions={channel ? undefined : displayedReactions()}
++                            reactions={displayedReactions()}
+                             reactionOverflowCount={message()?.reactionSummary?.overflowCount}
+                             onRemoveReaction={() => {
+                               const currentMessage = message();
+@@ -1737,7 +1737,7 @@ export function ConversationTimeline() {
+                                     message={message() ?? initialMessage}
+                                     pickerOpen={openReactionMessageId() === message()?.id}
+                                     expandedEmoji={expandedEmojiMessageId() === message()?.id}
+-                                    reactions={!channel}
++                                    reactions={true}
+                                     authorName={channel ? author().name : undefined}
+                                     onTogglePicker={() => {
+                                       const messageId = message()?.id;
+diff --git a/src/renderer/src/features/conversation/stores/composer-actions.ts b/src/renderer/src/features/conversation/stores/composer-actions.ts
+index 210ad97..48cc6be 100644
+--- a/src/renderer/src/features/conversation/stores/composer-actions.ts
++++ b/src/renderer/src/features/conversation/stores/composer-actions.ts
+@@ -318,6 +318,7 @@ export function createComposerActions(deps: ComposerActionsDeps) {
+     };
+     const requestId = crypto.randomUUID();
+     const runtime = conversationRuntime(deps.props);
++    const podContext = deps.props.channel ? {groupId:target.agentId} : {agentId:target.agentId};
+     deps.attachmentImports.set(requestId, target);
+     deps.syncAttachmentImports();
+     deps.clearConversationError(target);
+@@ -326,7 +327,7 @@ export function createComposerActions(deps: ComposerActionsDeps) {
+       const imported = await importPastedFiles(
+         files,
+         () => (deps.drafts()[key] ?? EMPTY_DRAFT).attachments.length,
+-        (data) => runtime.agent.importAttachmentData(data, target.serverId),
++        (data) => runtime.agent.importAttachmentData(data.map(file => ({...file, podContext})), target.serverId),
+         previews.onAccepted,
+       );
+       const accepted = await addAttachments(imported, target);
+@@ -1017,10 +1018,11 @@ export function createComposerActions(deps: ComposerActionsDeps) {
+     const target = deps.currentTarget();
+     if (!target || deps.submitting() || !deps.agentReady()) return false;
+     const runtime = conversationRuntime(deps.props);
++    const podContext = deps.props.channel ? {groupId:target.agentId} : {agentId:target.agentId};
+     const attachments = await importPastedFiles(
+       [file],
+       () => 0,
+-      (data) => runtime.agent.importAttachmentData(data, target.serverId),
++      (data) => runtime.agent.importAttachmentData(data.map(file => ({...file, podContext})), target.serverId),
+     ).catch(() => []);
+     if (attachments.length === 0) return false;
+     queueSend(target, { text: body, attachments, replyToMessageId: null }, body);
+diff --git a/src/renderer/src/features/conversation/stores/message-actions.ts b/src/renderer/src/features/conversation/stores/message-actions.ts
+index 72fec11..20b735a 100644
+--- a/src/renderer/src/features/conversation/stores/message-actions.ts
++++ b/src/renderer/src/features/conversation/stores/message-actions.ts
+@@ -146,7 +146,7 @@ export function createMessageActions(deps: MessageActionsDeps) {
+   }
+
+   async function reactToMessage(message: AgentMessage, emoji: MessageReaction | null) {
+-    const agentId = deps.props.agent?.id;
++    const agentId = deps.props.channel ? "room:" + deps.props.channel.id : deps.props.agent?.id;
+     if (!agentId) return;
+     const target = { agentId, serverId: deps.props.server?.id ?? "local" };
+     const analytics = desktopAnalytics.scope();
+diff --git a/src/renderer/src/features/conversation/stores/thread-composer-actions.ts b/src/renderer/src/features/conversation/stores/thread-composer-actions.ts
+index 31dc743..50818f0 100644
+--- a/src/renderer/src/features/conversation/stores/thread-composer-actions.ts
++++ b/src/renderer/src/features/conversation/stores/thread-composer-actions.ts
+@@ -201,6 +201,8 @@ export function createThreadComposerActions(deps: ThreadComposerActionsDeps) {
+       return;
+     }
+     dropUnreferenced(key, target.serverId);
++    const thread = key.split("\0").at(-1);
++    const podContext = {agentId:target.agentId, threadId:thread === DRAFT_THREAD_ID ? null : thread};
+     const before = draft(key).text;
+     const requestId = crypto.randomUUID();
+     trackImport(requestId, key);
+@@ -209,7 +211,7 @@ export function createThreadComposerActions(deps: ThreadComposerActionsDeps) {
+       const imported = await importPastedFiles(
+         files,
+         () => draft(key).attachments.length,
+-        (data) => conversationRuntime(deps.props).agent.importAttachmentData(data, target.serverId),
++        (data) => conversationRuntime(deps.props).agent.importAttachmentData(data.map(file => ({...file, podContext})), target.serverId),
+         previews.onAccepted,
+       );
+       return addFiles(key, target.serverId, imported, { before, selection }) ?? fallback(before);
+diff --git a/src/renderer/src/features/tasks/TasksView.tsx b/src/renderer/src/features/tasks/TasksView.tsx
+index c7b1e81..8b10fd0 100644
+--- a/src/renderer/src/features/tasks/TasksView.tsx
++++ b/src/renderer/src/features/tasks/TasksView.tsx
+@@ -58,6 +58,7 @@ import { useTurnTrace } from "../conversation/turn-trace";
+ import { useRemoteChatContent } from "../servers/remote-chat-content";
+ import { createPageHeaderFrame } from "../window/page-header-frame";
+ import type { TaskEvent, TasksSource } from "./tasks-port";
++import { writeClipboardText } from "../../clipboard";
+
+ const UNDO_MS = 6_000;
+ const TASK_AGENT_STORAGE_KEY = "openbot:task-agent:v1";
+@@ -94,6 +95,7 @@ interface TasksViewProps {
+   failureText?: ((error: string) => string) | undefined;
+   onBack?: (() => void) | undefined;
+   source: TasksSource;
++  onReact?: (agentId:string, taskId:string, messageId:string, emoji:string | null) => Promise<void>;
+   watchThread?: ((agentId: string, taskId: string) => () => void) | undefined;
+   archiveAvailable?: boolean;
+   agents: AgentProfile[];
+@@ -127,6 +129,7 @@ interface TasksViewState {
+   snapshots: Record<string, AgentTasksSnapshot>;
+   conversations: Record<string, ConversationSnapshot>;
+   drafts: Record<string, string>;
++  replies: Record<string, AgentMessage | undefined>;
+   files: Record<string, DraftAttachment[]>;
+   pending: AgentTask | null;
+   agentId: string;
+@@ -154,6 +157,7 @@ export function TasksView(props: TasksViewProps) {
+     snapshots: {},
+     conversations: {},
+     drafts: {},
++    replies: {},
+     files: {},
+     pending: null,
+     agentId: "",
+@@ -212,12 +216,14 @@ export function TasksView(props: TasksViewProps) {
+     if (!port || !filesAccepted()) return fallback();
+     const current = generation;
+     const serverId = untrack(() => props.serverId);
++    const owner = taskOf(key)?.agentId ?? agentId();
++    const podContext = {agentId:owner, threadId:key === START_FILES || key.startsWith("pending:") ? null : key};
+     const previews = pastePreviewTracker(key, setPastePreviews);
+     try {
+       const imported = await importPastedFiles(
+         files,
+         () => filesOf(key).length,
+-        (data) => port.import(data, serverId),
++        (data) => port.import(data.map(file => ({...file, podContext})), serverId),
+         previews.onAccepted,
+       );
+       if (current !== generation) {
+@@ -524,7 +530,8 @@ export function TasksView(props: TasksViewProps) {
+     const target = { agentId: task.agentId, taskId: task.id };
+     const serverId = untrack(() => props.serverId);
+     const files = untrack(() => filesOf(taskId));
+-    const message = sendIds([serverId, taskId, text, files.map((file) => file.id)]);
++    const replyToMessageId = state.replies[taskId]?.id;
++    const message = sendIds([serverId, taskId, text, files.map((file) => file.id), replyToMessageId ?? ""]);
+     const sent = await runAction(async () => {
+       if (taskOf(taskId)?.state === "closed") await props.source.reopen(target, serverId);
+       await props.source.send(
+@@ -532,6 +539,7 @@ export function TasksView(props: TasksViewProps) {
+           ...target,
+           text,
+           clientMessageId: message.id,
++          ...(replyToMessageId ? {replyToMessageId} : {}),
+           ...(files.length ? { attachmentDraftIds: files.map((file) => file.id) } : {}),
+         },
+         serverId,
+@@ -542,6 +550,7 @@ export function TasksView(props: TasksViewProps) {
+       const sentIds = new Set(files.map((file) => file.id));
+       setState((draft) => {
+         delete draft.drafts[taskId];
++        if (draft.replies[taskId]?.id === replyToMessageId) delete draft.replies[taskId];
+         const rest = (draft.files[taskId] ?? []).filter((file) => !sentIds.has(file.id));
+         if (rest.length) draft.files[taskId] = rest;
+         else delete draft.files[taskId];
+@@ -803,6 +812,11 @@ export function TasksView(props: TasksViewProps) {
+           >
+             <AgentThreadView
+               task={hosted()}
++              replyTo={state.replies[taskId]}
++              onReply={props.onReact ? message => setState(draft => { draft.replies[taskId] = message; }) : undefined}
++              onCancelReply={() => setState(draft => { delete draft.replies[taskId]; })}
++              onCopyMessage={props.onReact ? message => { void writeClipboardText(message.body).catch(error => toastError(error,"app.clipboard.copyFailed")); } : undefined}
++              onReact={props.onReact && hosted() ? (messageId,emoji) => props.onReact!(agent().id,taskId,messageId,emoji) : undefined}
+               limit={state.snapshots[task()?.agentId ?? ""]?.limit ?? 1}
+               agent={agent()}
+               bubbleStyle={bubbleStyle()}
+diff --git a/src/renderer/src/features/tasks/tasks-port.ts b/src/renderer/src/features/tasks/tasks-port.ts
+index 7e609ed..5507e7a 100644
+--- a/src/renderer/src/features/tasks/tasks-port.ts
++++ b/src/renderer/src/features/tasks/tasks-port.ts
+@@ -26,7 +26,7 @@ export interface TasksSource {
+   read(input: AgentTaskInput, serverId: string): Promise<ConversationSnapshot>;
+   start(input: StartAgentTaskInput, serverId: string): Promise<AgentTask>;
+   send(
+-    input: AgentTaskInput & { text: string; clientMessageId: string; attachmentDraftIds?: string[] },
++    input: AgentTaskInput & { text: string; clientMessageId: string; attachmentDraftIds?: string[]; replyToMessageId?: string },
+     serverId: string,
+   ): Promise<unknown>;
+   stop(input: AgentTaskInput, serverId: string): Promise<void>;
+diff --git a/src/renderer/src/features/web-client/WebWorkspace.tsx b/src/renderer/src/features/web-client/WebWorkspace.tsx
+index cec014b..d806b9d 100644
+--- a/src/renderer/src/features/web-client/WebWorkspace.tsx
++++ b/src/renderer/src/features/web-client/WebWorkspace.tsx
+@@ -1,3 +1,5 @@
++import { PodWorkspace } from "../../../../../pods-web/PodWorkspace";
++import { api as podsApi } from "../../../../../pods-web/runtime";
+ import deepseekLogo from "../../../../../pods-web/dsc-logo.png";
+ import { isKnownAgentProvider } from "@openbot/contracts/agent-providers";
+ import type { AppAppearance } from "@openbot/contracts/app-appearance";
+@@ -1038,6 +1040,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+     const searchFiles = workspace.runtime.searchFiles;
+     if (workspace.state.status !== "online" || !searchFiles) return { results: [], nextCursor: null };
+     const page = await searchFiles(query, cursor);
++    for (const hit of page.results) if (hit.taskId) searchHitThreads.set(searchHitKey(hit.agentId, hit.messageId), hit.taskId);
+     return {
+       results: page.results.map((result) => ({
+         id: result.attachment.id,
+@@ -1096,7 +1099,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+   function hostRequest(serverId?: string): TeamApiRequest {
+     return async (method, path, decode, input, upload) => {
+       const localThreads = workspace.runtime.podsThreadRequest;
+-      if (localThreads && path.startsWith("/v1/agent-tasks/") && (!serverId || untrack(server)?.id === serverId))
++      if (localThreads && (path.startsWith("/v1/agent-tasks/") || path.startsWith("/v1/agent-threads/")) && (!serverId || untrack(server)?.id === serverId))
+         return localThreads(method, path, decode, input, upload);
+       return hostAdmin(serverId).request(method, path, decode, input, upload);
+     };
+@@ -1185,14 +1188,26 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+     () => marketplaceCalls.skills,
+     () => (workspace.state.synced ? workspace.state.capabilities.includes(ATTACHMENT_PREVIEW_CAPABILITY) : undefined),
+   );
++  const [podPanel, setPodPanel] = createSignal<{tab:string; bot?:string; routine?:string} | null>(null);
++  const [podUnread, setPodUnread] = createSignal(0);
++  const updateUnread = (event: Event) => setPodUnread((event as CustomEvent<{count:number}[]>).detail.reduce((sum, item) => sum + item.count, 0));
++  window.addEventListener("pods-notifications", updateUnread);
++  onCleanup(() => window.removeEventListener("pods-notifications", updateUnread));
+   const [searchRoutineList, setSearchRoutineList] = createSignal<GlobalSearchRoutine[]>([]);
+   const [searchRoutinesLoading, setSearchRoutinesLoading] = createSignal(false);
+   let searchRoutinesRequest = 0;
+   createEffect(
+-    () => searchOpen() && workspace.state.status === "online" && runtime.routines !== undefined,
++    () => searchOpen() && workspace.state.status === "online",
+     (load) => {
+       const request = ++searchRoutinesRequest;
+       const api = runtime.routines;
++      if (load && workspace.runtime.podsThreadRequest) {
++        setSearchRoutinesLoading(true);
++        void podsApi("/api/workspace/routines").then((rows) => {
++          if (request === searchRoutinesRequest) setSearchRoutineList(() => rows.map((r) => ({id:r.id,name:r.name,agentId:r.agentId,detail:r.agentName})));
++        }).catch(() => { if (request === searchRoutinesRequest) setSearchRoutineList([]); }).finally(() => { if (request === searchRoutinesRequest) setSearchRoutinesLoading(false); });
++        return;
++      }
+       if (!load || !api) {
+         setSearchRoutinesLoading(false);
+         return;
+@@ -1218,12 +1233,13 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+       });
+     },
+   );
+-  const searchRoutines = (): GlobalSearchRoutine[] | undefined => (runtime.routines ? searchRoutineList() : undefined);
++  const searchRoutines = (): GlobalSearchRoutine[] | undefined => (workspace.runtime.podsThreadRequest || runtime.routines ? searchRoutineList() : undefined);
+   function selectSearchRoutine(routine: GlobalSearchRoutine): void {
+     const agentId = routine.agentId;
+     if (!agentId) return;
+     setMobilePane("conversation");
+     void select(agentId);
++    if (workspace.runtime.podsThreadRequest) { setPodPanel({tab:"Routines",bot:agentId,routine:routine.id}); return; }
+     setSettingsRequest({ agentId, nonce: Date.now(), routine: { routineId: routine.id, name: routine.name } });
+   }
+   const remoteAgentAdmin = createRemoteAgentAdmin(
+@@ -2201,6 +2217,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+     workspace.runtime,
+     workspace.onHostEvent,
+     () => workspace.state.host?.hostId ?? "",
++    () => channels.state.selectedId,
+     eventsEnabled,
+     routineRecoveryEnabled,
+     webhookTestsEnabled,
+@@ -2914,8 +2931,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+   });
+   const openThreadId = () => threads()?.open?.threadId;
+   createEffect(
+-    () => !pageCovered() && !channelOpen() && openThreadId() ? { agent: workspace.state.selectedId, task: openThreadId() } : null,
+-    (target) => target?.agent && target.task ? workspace.runtime.watchPodThread?.(target.agent, target.task) : undefined,
++    () => !pageCovered() && !channelOpen() && threads()?.open !== undefined ? {agent:workspace.state.selectedId, task:openThreadId() ?? null} : null,
++    (target) => target?.agent ? workspace.runtime.watchPodThread?.(target.agent, target.task) : undefined,
+   );
+   const browserTakeover = createMemo(() => {
+     const agent = workspace.selected();
+@@ -3257,7 +3274,9 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+             class="app-window web-app-window"
+             data-loading-waited-long={loadingCover() && loadingWaitedLong() ? "" : undefined}
+           >
++            <Show when={podPanel()} keyed>{panel => <PodWorkspace initial={panel} botId={workspace.state.selectedId} roomId={channels.state.selectedId} language={props.language} onChangeLanguage={props.onChangeLanguage} onClose={() => setPodPanel(null)} />}</Show>
+             <PageRail
++              podWorkspace={{open: () => setPodPanel({tab:""}), unread: podUnread()}}
+               hidden={false}
+               logo={{ variant: "production", href: "/", image: { src: deepseekLogo, label: "DeepSeek Code" } }}
+               current={railPage()}
+@@ -3277,6 +3296,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+                   : undefined
+               }
+               onSchedule={(button) => {
++                if (workspace.runtime.podsThreadRequest) { setPodPanel({tab:"Routines"}); return; }
+                 const id = server()?.id;
+                 if (id) void openHostPage(id, "schedule", button);
+               }}
+@@ -3288,6 +3308,7 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+               onCrmConnectors={crmConnectorsAction()}
+               onEmail={emailRailAction()}
+               onUsage={(button) => {
++                if (workspace.runtime.podsThreadRequest) { setPodPanel({tab:"Usage"}); return; }
+                 const id = server()?.id;
+                 if (id) void openHostPage(id, "usage", button);
+               }}
+@@ -4135,7 +4156,8 @@ function WebWorkspaceFrame(props: WebWorkspaceProps) {
+                       onBack={closeHostPage}
+                       source={tasksSource}
+                       watchThread={workspace.runtime.watchPodThread}
+-                      archiveAvailable={!workspace.runtime.podsThreadRequest}
++                      onReact={(agentId,taskId,messageId,emoji) => workspace.runtime.react({agentId,taskId,messageId,emoji})}
++                      archiveAvailable={true}
+                       failureText={remoteAgentError}
+                       responseStyle={responseStyle()}
+                       mediaSource={runtime.attachmentMedia}
+diff --git a/src/renderer/src/features/web-client/web-channels-runtime.ts b/src/renderer/src/features/web-client/web-channels-runtime.ts
+index d4bf6db..fd2fcbb 100644
+--- a/src/renderer/src/features/web-client/web-channels-runtime.ts
++++ b/src/renderer/src/features/web-client/web-channels-runtime.ts
+@@ -29,6 +29,7 @@ export function createWebChannelsPort(
+   remote: WebWorkspaceRuntime,
+   onHostEvent: (listener: (event: AgentEvent | TeamRealtimeEvent) => void) => () => void,
+   hostId: () => string,
++  roomId: () => string | null,
+   eventsEnabled: () => boolean,
+   routineRecoveryEnabled: () => boolean,
+   webhookTestsEnabled: () => boolean,
+@@ -50,13 +51,14 @@ export function createWebChannelsPort(
+         routinesOnceEnabled,
+       )
+     : undefined;
+-  async function importAttachments(chosen: File[]): Promise<AttachmentSummary[]> {
++  async function importAttachments(chosen: File[], room = roomId()): Promise<AttachmentSummary[]> {
++    if (!room && chosen.length) throw new Error("Select a room before attaching files.");
+     if (chosen.length > INPUT_LIMITS.attachments)
+       throw new Error(currentText().t("webClient.error.attachmentLimit", { limit: INPUT_LIMITS.attachments }));
+     const serverId = hostId();
+     const uploaded: AttachmentSummary[] = [];
+     try {
+-      for (const file of chosen) uploaded.push(await remote.upload(file));
++      for (const file of chosen) uploaded.push(await remote.upload(file, {groupId:room!}));
+     } catch (error) {
+       if (hostId() === serverId) await Promise.allSettled(uploaded.map((attachment) => remote.discard(attachment.id)));
+       throw error;
+@@ -84,7 +86,10 @@ export function createWebChannelsPort(
+         onHostEvent((event) => {
+           if (event.type === "channel-memories-changed" || event.type === "channel-routines-changed") listener(event);
+         }),
+-      chooseAttachments: async () => importAttachments(await chooseFiles()),
++      chooseAttachments: async () => {
++        const room = roomId();
++        return importAttachments(await chooseFiles(), room);
++      },
+       openAttachment: ({ attachmentId }) => files.download(attachmentId),
+       respondToApproval: (input) => remote.approve(input),
+       readMediaApproval: (input) => remote.readMediaApproval?.(input) ?? Promise.resolve({ media: null, hold: null }),
+diff --git a/src/renderer/src/features/web-client/web-conversation-runtime.ts b/src/renderer/src/features/web-client/web-conversation-runtime.ts
+index 4c10610..0f2d226 100644
+--- a/src/renderer/src/features/web-client/web-conversation-runtime.ts
++++ b/src/renderer/src/features/web-client/web-conversation-runtime.ts
+@@ -246,6 +246,7 @@ export function createWebConversationRuntime(
+     files: readonly File[],
+     serverId: string,
+     stopped: () => boolean,
++    context?: import("@openbot/contracts/ipc").PodAttachmentContext,
+   ): Promise<AttachmentSummary[] | null> {
+     const attachments: AttachmentSummary[] = [];
+     const discard = async () => {
+@@ -255,7 +256,7 @@ export function createWebConversationRuntime(
+     try {
+       for (const file of files) {
+         if (stopped() || hostId() !== serverId) break;
+-        attachments.push(await remote.upload(file));
++        attachments.push(await remote.upload(file, context));
+       }
+     } catch (error) {
+       await discard();
+@@ -369,7 +370,7 @@ export function createWebConversationRuntime(
+           const job = { cancelled: false, serverId };
+           importing = job;
+           try {
+-            const attachments = await uploadFiles(files, serverId, () => job.cancelled).catch((error: unknown) => {
++            const attachments = await uploadFiles(files, serverId, () => job.cancelled, data[0]?.podContext).catch((error: unknown) => {
+               if (job.cancelled) return null;
+               throw error;
+             });
+diff --git a/src/renderer/src/features/web-client/web-runtime.ts b/src/renderer/src/features/web-client/web-runtime.ts
+index 5d52da4..892d240 100644
+--- a/src/renderer/src/features/web-client/web-runtime.ts
++++ b/src/renderer/src/features/web-client/web-runtime.ts
+@@ -393,7 +393,7 @@ interface WebOwnerTransfers {
+
+ export interface WebWorkspaceRuntime {
+   podsThreadRequest?: TeamApiRequest;
+-  watchPodThread?: (agentId: string, taskId: string) => () => void;
++  watchPodThread?: (agentId: string, taskId: string | null) => () => void;
+   admin?: WebAdminRuntime;
+   hosts?: WebHostConnections;
+   browser: BrowserViewRuntime;
+@@ -478,7 +478,7 @@ export interface WebWorkspaceRuntime {
+   reorderQueue(input: ReorderQueueInput): Promise<void>;
+   approve(input: RespondToApprovalInput): Promise<void>;
+   answer(input: RespondToPromptInput): Promise<void>;
+-  upload(file: File): Promise<AttachmentSummary>;
++  upload(file: File, context?: import("@openbot/contracts/ipc").PodAttachmentContext): Promise<AttachmentSummary>;
+   cancelUpload(): Promise<void>;
+   discard(attachmentId: string): Promise<void>;
+   download(attachmentId: string, progress?: RemoteDownloadWatch): Promise<WebFile>;

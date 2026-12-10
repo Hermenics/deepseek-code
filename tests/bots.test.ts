@@ -16,6 +16,30 @@ function database(path?: string) {
   const s = new BotStore(path ? { path } : { memory: true }); stores.push(s)
   return s
 }
+// These fixtures rewind a current database, including foreign keys to conversations.
+function removeWorkspaceSchema(store: BotStore) {
+  store.store.exec(`
+    DROP TABLE pod_room_invites;
+    DROP TABLE pod_integration_triggers; DROP TABLE pod_integrations;
+    DROP TABLE pod_operator_settings; DROP TABLE pod_memory_proposals;
+    DROP TABLE pod_memory_shares; DROP TABLE pod_memory;
+    DROP TRIGGER remember_deleted_artifact;
+    ALTER TABLE bot_groups DROP COLUMN deleted_artifact_version;
+    DROP TABLE pod_files; DROP TABLE pod_chat_meta; DROP TABLE pod_turn_usage;
+    DROP TABLE pod_avatars; DROP TABLE pod_sidebar;
+    ALTER TABLE bot_instances DROP COLUMN main_thread;
+    ALTER TABLE bot_instances DROP COLUMN hidden_at;
+    ALTER TABLE bot_instances DROP COLUMN notice_cursor;
+    ALTER TABLE bot_instances DROP COLUMN muted;
+    ALTER TABLE bot_instances DROP COLUMN avatar_revision;
+    ALTER TABLE bot_groups DROP COLUMN title;
+    ALTER TABLE bot_groups DROP COLUMN instructions;
+    ALTER TABLE bot_groups DROP COLUMN lead_id;
+    ALTER TABLE bot_groups DROP COLUMN icon;
+    ALTER TABLE bot_groups DROP COLUMN archived_at;
+    ALTER TABLE bot_conversations DROP COLUMN archived_at;
+  `)
+}
 function create(s: BotStore, name = 'engineer') { return s.createBot({ name, projectRoot: process.cwd(), instructions: 'Maintain this project and bring results for review.' }) }
 afterEach(async () => { for (const s of stores.splice(0)) s.close(); for (const dir of dirs.splice(0)) await removeTempDirectory(dir) })
 
@@ -228,11 +252,13 @@ describe('persistent bots', () => {
     // Reconstruct the actual prior schema, then run the production migration.
     // Keep v27's foreign-keyed tables/columns while rewinding older migrations;
     // SQLite cannot safely drop the referenced run columns in this fixture.
+    removeWorkspaceSchema(old)
     old.store.db.exec('DROP INDEX bot_run_created_at; DROP INDEX bot_conversation_run_order; ALTER TABLE bot_runs DROP COLUMN conversation_id; DROP TABLE bot_conversations; DROP TRIGGER bot_run_search_insert; DROP TRIGGER bot_run_search_update; DROP TRIGGER bot_run_search_delete; ALTER TABLE bot_instances DROP COLUMN profile_title; ALTER TABLE bot_instances DROP COLUMN openbot_avatar; ALTER TABLE bot_instances DROP COLUMN appearance; ALTER TABLE bot_instances DROP COLUMN reviewer_model; DROP TABLE bot_run_search; DROP TABLE bot_delivery_outbox; DROP TABLE bot_delivery_targets; DROP INDEX bot_handoff_idempotency; ALTER TABLE bot_runs DROP COLUMN handoff_message_id; ALTER TABLE bot_runs DROP COLUMN parent_run_id; DROP INDEX bot_retention_candidates; ALTER TABLE bot_runs DROP COLUMN retention_pending; ALTER TABLE bot_instances DROP COLUMN retention_days; DROP TABLE bot_webhook_rate_limits; DROP TABLE bot_webhook_credentials; DROP TABLE bot_event_receipts; ALTER TABLE bot_routines DROP COLUMN version; ALTER TABLE bot_decisions DROP COLUMN memory_revision; ALTER TABLE bot_notes DROP COLUMN version; ALTER TABLE bot_notes DROP COLUMN updated_at; DROP TABLE bot_run_messages; ALTER TABLE bot_runs DROP COLUMN steering_cursor; ALTER TABLE bot_runs DROP COLUMN accepting_messages; ALTER TABLE bot_runs DROP COLUMN runtime_state; ALTER TABLE bot_runs DROP COLUMN legacy_runtime_state; ALTER TABLE bot_runs DROP COLUMN transcript; ALTER TABLE bot_runs DROP COLUMN test_mode; ALTER TABLE bot_instances DROP COLUMN deleting; DELETE FROM _schema_version WHERE version >= 11 AND version != 27')
     stores.splice(stores.indexOf(old), 1); old.close()
     const s = database(path)
     expect(s.inspectRuntime(job.id)).toEqual({ current: null, legacy: state })
     expect(s.getRun(job.id).conversationId).toBe(job.id)
+    expect(s.getBot(b.id).mainConversationId).toBe(job.id)
     expect(s.listConversations(b.id)).toContainEqual(expect.objectContaining({ id: job.id, title: 'Legacy task' }))
     expect(() => s.runtimeState(b.id, job.id)).toThrow('ownership is unknown')
     const fresh = s.enqueue(b.id, 'New task'); s.claim(b.id, 'fresh-worker')
@@ -549,6 +575,7 @@ describe('persistent bots', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsk-event-migration-')); dirs.push(dir)
     const path = join(dir, 'state.db'), old = database(path), bot = create(old)
     // v27 remains installed for the same SQLite foreign-key reason as above.
+    removeWorkspaceSchema(old)
     old.store.exec('DROP INDEX bot_run_created_at; DROP INDEX bot_conversation_run_order; ALTER TABLE bot_runs DROP COLUMN conversation_id; DROP TABLE bot_conversations; DROP TRIGGER bot_run_search_insert; DROP TRIGGER bot_run_search_update; DROP TRIGGER bot_run_search_delete; ALTER TABLE bot_instances DROP COLUMN profile_title; ALTER TABLE bot_instances DROP COLUMN openbot_avatar; ALTER TABLE bot_instances DROP COLUMN appearance; ALTER TABLE bot_instances DROP COLUMN reviewer_model; DROP TABLE bot_run_search; DROP TABLE bot_delivery_outbox; DROP TABLE bot_delivery_targets; DROP INDEX bot_handoff_idempotency; ALTER TABLE bot_runs DROP COLUMN handoff_message_id; ALTER TABLE bot_runs DROP COLUMN parent_run_id; DROP INDEX bot_retention_candidates; ALTER TABLE bot_runs DROP COLUMN retention_pending; ALTER TABLE bot_instances DROP COLUMN retention_days; DROP TABLE bot_webhook_rate_limits; DROP TABLE bot_webhook_credentials; DROP TABLE bot_event_receipts; ALTER TABLE bot_routines DROP COLUMN version; ALTER TABLE bot_runs DROP COLUMN transcript; ALTER TABLE bot_runs DROP COLUMN test_mode; ALTER TABLE bot_instances DROP COLUMN deleting; DELETE FROM _schema_version WHERE version >= 17 AND version != 27')
     old.close(); stores.splice(stores.indexOf(old), 1)
     const upgraded = database(path)

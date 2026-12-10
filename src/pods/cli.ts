@@ -3,6 +3,7 @@ import { openPodBrowser } from './launch.js'
 import { resolve } from 'node:path'
 import { cliStyle as ink } from '../utils/cli-style.js'
 import { BotStore } from './store.js'
+import { runIsolatedPods } from './isolated.js'
 import { serveBots } from './service.js'
 import { procedureSkill } from './procedures.js'
 import { installPodsHost } from './host.js'
@@ -11,6 +12,9 @@ const COMMANDS = `DeepSeek Pods
 
 deepseek pods create NAME --project PATH --instructions TEXT [--agent CONFIG --reviewer-model MODEL]
 deepseek pods list
+deepseek pods isolate init ROOT --name NAME --instructions TEXT
+deepseek pods isolate serve ROOT
+deepseek pods isolate exec ROOT list
 deepseek pods export POD
 deepseek pods delete POD --confirm NAME_OR_ID
 deepseek pods retention POD [--days 30|90|180|365|730|never]
@@ -119,6 +123,7 @@ export function formatPodsOutput(value: unknown, depth = 0): string {
 }
 
 export async function runPodsCli(args: string[]): Promise<void> {
+  if (args[0] === 'isolate') return runIsolatedPods(args.slice(1))
   const options = new Map<string, string>(), positionals: string[] = []
   const flags = new Set(['reconciled', 'help', 'web', 'share-browser', 'no-open', 'json'])
   const known = new Set(['db', 'project', 'instructions', 'agent', 'reviewer-model', 'model', 'occurrence', 'after', 'fingerprint', 'answer', 'name', 'prompt', 'schedule', 'payload', 'concurrency', 'evidence', 'host', 'port', 'public-url', 'run', 'procedure', 'inputs', 'source', 'expires-at', 'version', 'confirm', 'days', 'topics', 'members', 'recipients', 'limit', 'identity', 'ssh-port'])
