@@ -25,7 +25,7 @@ const COMMANDS = [
   ["/task <id> message allow <tool>", "Answer one matching pending permission request."],
   ["/task <id> message deny <tool>", "Return a denial for one matching pending permission request."],
   ["/task <id> integrate", "Apply a registered Git-worktree patch to the parent checkout."],
-  ["/task <id> reconcile <resolution> <evidence>", "Inspect the effects of a stopped attempt and record your review. You can resume that attempt only after recording a no-effect resolution."],
+  ["/task <id> reconcile <resolution> <evidence>", "Inspect the effects of a stopped attempt and record your review. When resuming requires reconciliation, record a no-effect resolution to allow the retry."],
   ["/task <id> cleanup", "Remove an integrated, unchanged, safe worker worktree."],
 ];
 

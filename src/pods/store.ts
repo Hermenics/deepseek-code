@@ -1228,18 +1228,16 @@ export class BotStore {
       const b = this.getBot(botId), content = text(prompt, 'prompt'), occurrence = text(occurrenceId, 'occurrenceId', 256)
       source = text(source, 'source', 4096)
       const threadId = conversationId == null ? null : text(conversationId, 'conversationId', 64)
-      if (threadId) {
-        const conversation = this.store.query<Row>('SELECT deleting,archived_at FROM bot_conversations WHERE id=? AND bot_id=?', threadId, b.id)[0]
-        if (!conversation) throw new Error('Conversation does not belong to this Pod')
-        if (conversation.archived_at) throw new Error('Restore the conversation before sending a message')
-        if (conversation.deleting === 1) throw new Error('Conversation is being deleted')
-      }
+      const thread = threadId ? this.store.query<Row>('SELECT deleting,archived_at FROM bot_conversations WHERE id=? AND bot_id=?', threadId, b.id)[0] : undefined
+      if (threadId && !thread) throw new Error('Conversation does not belong to this Pod')
+      if (thread?.deleting === 1) throw new Error('Conversation is being deleted')
       if (redactSecrets(content) !== content) throw new Error('Use a secure connection for credentials; do not put them in chat')
       const existing = this.store.query<Row>('SELECT * FROM bot_runs WHERE occurrence_id = ?', occurrence)[0]
       if (existing) {
         if (existing.bot_id !== b.id || existing.prompt !== content || existing.source !== source || (existing.test_mode === 1) !== testMode || (threadId !== null && (existing.conversation_id ?? null) !== threadId)) throw new Error('Occurrence ID collision with different work')
         return run(existing)
       }
+      if (thread?.archived_at) throw new Error('Restore the conversation before sending a message')
       const conversation = threadId ?? (source === 'user' ? this.createConversation(b.id).id : null)
       const id = randomUUID(), time = now()
       const inserted = this.store.run('INSERT OR IGNORE INTO bot_runs (id,bot_id,prompt,source,occurrence_id,test_mode,conversation_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', id, b.id, content, source, occurrence, testMode ? 1 : 0, conversation, time, time)

@@ -37,8 +37,14 @@ it('does not write inferred user preferences from syncTurn', async () => {
 
     internal.syncTurn()
     expect(agent.getAggregateBudgetUsageSnapshot(budgetGroup)).toMatchObject({ tokenUsageStatus: 'partial', costUsageStatus: 'partial' })
+    const cancelled = new AbortController()
+    const interruptedSettlement = agent.settleMemoryUsage([budgetGroup], cancelled.signal)
+    cancelled.abort()
+    await interruptedSettlement
+    expect(agent.getAggregateBudgetUsageSnapshot(budgetGroup).tokenUsageStatus).toBe('partial')
+    const settlement = agent.settleMemoryUsage([budgetGroup], new AbortController().signal)
     response.resolve({ choices: [{ message: { content: JSON.stringify({ kind: 'user_preference', fact: 'Prefers concise replies' }) } }], usage: {} })
-    await new Promise<void>(resolve => setImmediate(resolve))
+    await settlement
     expect(agent.getAggregateBudgetUsageSnapshot(budgetGroup)).toMatchObject({ tokenUsageStatus: 'measured', costUsageStatus: 'measured' })
 
     expect(add).not.toHaveBeenCalledWith('user', expect.any(String), expect.anything())

@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
 import { api } from './runtime'
 
 const memoryPath = '/api/workspace/shared-memory'
@@ -145,12 +145,18 @@ export function Integrations(props) {
   const current = () => props.data.connections.find(connection => connection.provider === provider())
   const trigger = () => props.data.triggers.find(connection => connection.provider === provider())
   const path = props.path + '/integrations'
+  const connectionKey = createMemo(() => JSON.stringify([provider(), current()?.revision, current()?.status]))
+  createEffect(connectionKey, () => { setResult(null); setError('') })
   async function read() {
+    const key = connectionKey()
     setReading(true)
     setError('')
     setResult(null)
-    try { setResult(await api(path + '/read', { provider: provider() })) }
-    catch (err) { setError(err.message) }
+    try {
+      const preview = await api(path + '/read', { provider: provider() })
+      if (key === connectionKey()) setResult(preview)
+    }
+    catch (err) { if (key === connectionKey()) setError(err.message) }
     finally { setReading(false) }
   }
   return (
@@ -163,8 +169,8 @@ export function Integrations(props) {
         void props.act(() => api(path, { provider: provider(), revision: current()?.revision ?? 0, secret }), 'Connection saved.')
       }}>
         <label>Service
-          <select value={provider()} disabled={reading()} onChange={e => { setProvider(e.currentTarget.value); setResult(null); setError('') }}>
-            <For each={props.data.available}>{service => <option value={service.id}>{service.name}</option>}</For>
+          <select disabled={reading()} onChange={e => { setProvider(e.currentTarget.value); setResult(null); setError('') }}>
+            <For each={props.data.available}>{service => <option value={service.id} selected={service.id === provider()}>{service.name}</option>}</For>
           </select>
         </label>
         <p>Status: {result()?.status ?? current()?.status ?? 'Not connected'}</p>

@@ -42,7 +42,7 @@ Arrays of permission and risk rules inherit. `permissions.suppress` can suppress
 
 `permissions.autoApproveLowRisk` is honored only at User scope. Project and Local values are ignored and reported as a settings warning.
 
-The `budget` preset sets defaults for spending, reasoning and delegation. An explicit setting overrides its preset. Use `agents.maxTokens` and `agents.maxCostUsd` for an individual task. Use `agents.maxAggregateTokens` and `agents.maxAggregateCostUsd` to set targets for the shared group. Usage measured after dispatch can exceed those targets before the group blocks further work. Missing provider usage also blocks further work against the affected limit.
+The `budget` preset sets defaults for spending, reasoning and delegation. An explicit setting overrides its preset. Use `agents.maxTokens` and `agents.maxCostUsd` for an individual task. Use `agents.maxAggregateTokens` and `agents.maxAggregateCostUsd` to set targets for the shared group. Usage measured after dispatch can exceed those targets before the group blocks further work. Missing provider usage also blocks further work against the affected limit. Cost limits require a model with catalogued pricing on the official DeepSeek API. For local or custom endpoints, use a token limit or leave the cost limit unset.
 
 ## Provider profiles and feature flags
 

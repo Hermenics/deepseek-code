@@ -1436,7 +1436,7 @@ export class Agent {
   private costUsageObserved = false
   /** Observed usage grouped by the existing turn budget ID, retained while its background tasks can still report usage. */
   private aggregateTurnUsageByGroup = new Map<string, AggregateTurnUsageState>()
-  private readonly pendingMemoryUsage = new Set<string>()
+  private readonly pendingMemoryUsage = new Map<string, Promise<void>>()
   /** Latest reported cost per subagent task, so /cost and budgets include delegated spend. */
   private subagentCostUsd = new Map<string, number>()
   private subagentCostAvailable = new Map<string, boolean>()
@@ -3028,6 +3028,15 @@ export class Agent {
       costEstimated: costUsageStatus !== 'unavailable',
       subagentCostAvailable: !this.hasUnpricedSubagentUsage,
     }
+  }
+
+  /** Give background accounting time to settle before a worker saves and closes its ledger. */
+  async settleMemoryUsage(groupIds: Iterable<string>, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return
+    const pending = [...groupIds].flatMap(id => this.pendingMemoryUsage.get(id) ?? [])
+    if (!pending.length) return
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(3_000)])
+    await awaitWithAbort(Promise.all(pending), deadline).catch(() => undefined)
   }
 
   /** Usage measured against this turn's existing aggregate limits. */
@@ -6924,16 +6933,16 @@ export class Agent {
       // ponytail: guard against non-thenable return (e.g. test mocks returning iterables)
       if (result && typeof result.then === 'function') {
         const budgetGroupId = this.turnBudgetGroupId
-        if (budgetGroupId) this.pendingMemoryUsage.add(budgetGroupId)
-        Promise.resolve(result).then((res: any) => {
+        const settled: Promise<void> = Promise.resolve(result).then((res: any) => {
           this.recordResponseUsage(res.usage)
           const memory = parseAutoMemoryFact(res.choices?.[0]?.message?.content)
           if (memory && projectRoot === this.orchestrator.projectRoot) {
             void this.orchestrator.memory.add('agent', memory.fact, { tier: 'archive', provenance: 'model-inference' }).catch(() => undefined)
           }
         }).catch(() => {}).finally(() => {
-          if (budgetGroupId) this.pendingMemoryUsage.delete(budgetGroupId)
+          if (budgetGroupId && this.pendingMemoryUsage.get(budgetGroupId) === settled) this.pendingMemoryUsage.delete(budgetGroupId)
         })
+        if (budgetGroupId) this.pendingMemoryUsage.set(budgetGroupId, settled)
       }
     } catch {
       // ponytail: silent fail — never block user for memory sync

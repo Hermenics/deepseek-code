@@ -17,32 +17,39 @@ export function Activity(props) {
     [more, setMore] = createSignal(props.data.hasMore)
   const [issue, setIssue] = createSignal(''),
     [loading, setLoading] = createSignal(false)
-  let loadedOlder = false
+  let loadedOlder = false, refreshRevision = 0
   createEffect(() => props.data, (page) => {
-    if (!loadedOlder) {
+    refreshRevision++
+    setLoading(false)
+    const current = rows()
+    const bySequence = new Map(current.map(event => [event.seq, event]))
+    if (!loadedOlder || !page.events.some(event => bySequence.has(event.seq))) {
+      loadedOlder = false
       setRows(page.events)
       setMore(page.hasMore)
       return
     }
-    const oldest = rows().at(-1)?.seq ?? 0
-    const bySequence = new Map(rows().map(event => [event.seq, event]))
+    const oldest = current.at(-1).seq
     for (const event of page.events) bySequence.set(event.seq, event)
     setRows([...bySequence.values()].sort((left,right) => right.seq - left.seq))
     if ((page.events.at(-1)?.seq ?? 0) < oldest) setMore(page.hasMore)
   })
   async function older() {
-    if (loading()) return
+    const last = rows().at(-1)
+    if (loading() || !last) return
+    const revision = refreshRevision
     setLoading(true)
     try {
-      const p = await api(path + '?before=' + rows().at(-1).seq)
+      const p = await api(path + '?before=' + last.seq)
+      if (revision !== refreshRevision) return
       setRows([...rows(), ...p.events])
       setMore(p.hasMore)
       loadedOlder = true
       setIssue('')
     } catch (err) {
-      setIssue(err.message)
+      if (revision === refreshRevision) setIssue(err.message)
     } finally {
-      setLoading(false)
+      if (revision === refreshRevision) setLoading(false)
     }
   }
   return (

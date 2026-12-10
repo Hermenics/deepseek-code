@@ -83,12 +83,14 @@ test('archiving and queueing preserve the room and side-thread lifecycle', async
   expect(() => store.retry(roomRun.id)).toThrow('Restore the room')
   expect(() => store.sendGroupMessage(room.id, 'New task', 'new-task')).toThrow('Restore the room')
 
-  const side = await send(a.id, 'Side task', { sideThread: true })
+  const side = await send(a.id, 'Side task', { sideThread: true, occurrenceId: 'side-task' })
   const archive = p(a.id) + '/conversations/' + side.conversationId + '/archive'
   expect(store.claim(a.id, 'fixture')?.id).toBe(side.id)
   store.finish(side.id, 'fixture', 'failed', '', 'Fixture failure')
   store.acknowledgeStop(side.id, 'fixture')
   await value(post(archive, { archived: true }))
+  expect((await send(a.id, 'Side task', { conversationId: side.conversationId, occurrenceId: 'side-task' })).id).toBe(side.id)
+  expect((await post(p(a.id) + '/messages', { message: 'New task', conversationId: side.conversationId, occurrenceId: 'new-thread-work' })).status).toBe(400)
   expect(() => store.retry(side.id)).toThrow('Restore the conversation')
   await value(post(archive, { archived: false }))
   store.retry(side.id)

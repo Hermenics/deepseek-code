@@ -403,6 +403,7 @@ export async function executeBotRun(store: BotStore, run: BotRun, owner: string,
   } finally {
     try {
       await browserControl?.dispose()
+      if (completion) await agent?.settleMemoryUsage(turnGroups, signal)
       await agent?.shutdown()
       await browserService.whenClosed()
       try { await activity }
