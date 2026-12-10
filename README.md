@@ -128,7 +128,7 @@ Each provider also exposes provider-specific models (Bedrock, Vertex, local).
 | `/review` | Code review |
 | `/vim` | Toggle vim keybindings |
 | `/btw <question>` | Ask a side question while the main turn runs |
-| `/tools` | List available tools |
+| `/tools` | List registered tools |
 | `/doctor` | Check runtime, workspace, credentials, settings, and MCP configuration |
 | `/verify` | Run the detected project test command |
 | `/sessions export <id> [json\|md]` | Export a sanitized session transcript |
@@ -140,7 +140,7 @@ Each provider also exposes provider-specific models (Bedrock, Vertex, local).
 
 ## Built-in tools
 
-Use `/tools` to see the tools available to the current agent. Availability depends on its role, enabled features and permissions.
+Use `/tools` to list registered built-in and MCP tools. The current mode, agent role, and permissions can limit which tools the agent can use.
 
 | Task | Tools |
 | --- | --- |

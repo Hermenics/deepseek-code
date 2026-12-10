@@ -92,7 +92,8 @@ def service():
                         elif op==b'stop': stop()
                         elif op!=b'status': reply={'error':'Unknown service action'}
                         peer.sendall(json.dumps(reply).encode()+b'\n')
-                    except OSError: pass
+                    except OSError:
+                        continue
         return 0 if stopping.is_set() else child.wait()
     finally:
         stop()
@@ -204,7 +205,9 @@ def desktop():
                     if previous[0] is not None and total>previous[0]:
                         GLib.idle_add(lambda: (Notify.Notification.new('DeepSeek Pods','New workspace activity',None).show(),False)[1])
                     previous[0]=total
-            except (OSError,ValueError,TypeError): pass
+            except (OSError,ValueError,TypeError):
+                # Keep the last unread count until a poll succeeds.
+                pass
             finally:
                 if connection: connection.close()
                 busy.release()

@@ -12,7 +12,7 @@ const TOC = [
 
 const COMPARE = [
   ["Normal prompt", "Queued while the main turn is busy", "Can use tools and change the workspace", "Becomes part of the main conversation"],
-  ["/btw question", "Opens immediately; the request uses the shared budget", "Cannot use tools or take actions", "Does not redirect the main turn"],
+  ["/btw question", "Opens immediately and uses the shared budget when a budget group exists", "Cannot use tools or take actions", "Does not redirect the main turn"],
 ];
 
 export default function SideQuestions() {
@@ -42,8 +42,9 @@ export default function SideQuestions() {
 /btw what does the yellow context indicator mean?
 /btw which test is currently failing?`}</CodeBlock>
           <p>
-            The answer appears in a separate panel. The main turn continues independently, including any
-            tools, background tasks, and streaming output already in progress.
+            The answer appears in a separate panel. The main turn keeps its own cancellation signal. If
+            a side request is cancelled after dispatch and its usage cannot be measured, an active shared
+            budget limit can block the main turn’s next model request.
           </p>
           <div className="doc-table-wrap">
             <table className="doc-table">
@@ -62,7 +63,7 @@ export default function SideQuestions() {
           </p>
           <p>
             Starting another side question cancels the previous side-question request and replaces its
-            panel. It does not cancel the main agent. To cancel the main turn, use Ctrl+C or Esc instead.
+            panel. To cancel the main turn directly, use Ctrl+C or Esc instead.
           </p>
         </section>
 
@@ -76,7 +77,8 @@ export default function SideQuestions() {
           </p>
           <p>
             The side answer is produced by the active provider, model, and effort setting. Its usage counts
-            toward the session token and cost totals. It is a real model request, not a local tooltip.
+            toward the session token and cost totals. A side question asked before a budget group exists,
+            such as the first request in a fresh session, has no shared budget reservation.
           </p>
           <Note>
             The side request cannot see a tool result that has not arrived yet. Ask again after the main

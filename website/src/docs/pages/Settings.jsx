@@ -38,8 +38,8 @@ const PROVIDER = [
 const MODELS = [
   ["model", "string | ModelSettings", "A bare string is the default model. An object splits it out."],
   ["model.default", "string", "The model for your main session."],
-  ["model.maxOutputTokens", "number", "Ceiling sent to the provider for one response. The provider and model may impose their own limit."],
-  ["model.temperature", "number", "Sampling temperature from 0 to 2. Leave unset for the provider default."],
+  ["model.maxOutputTokens", "number", "Output token ceiling for primary model requests. /btw has its own 2,048-token ceiling. The provider and model may impose a lower limit."],
+  ["model.temperature", "number", "Sampling temperature from 0 to 2 for primary model requests. Leave unset for the provider default. /btw omits this setting."],
   ["model.subagent", "string", "Compatibility fallback for workers; agents.subagentModel has priority."],
 ];
 

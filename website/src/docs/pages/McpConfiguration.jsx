@@ -23,7 +23,7 @@ const CONFIG_FIELDS = [
 ];
 
 const CHECKS = [
-  ["/doctor", "Checks the servers object and lists the catalog of approved, enabled servers."],
+  ["/doctor", "Checks the servers object and reports the number of tools from approved configurations. Use /tools for tool names."],
   ["/tools", "Shows tools actually discovered from successful server connections."],
   ["Startup warning", "Lists each server that failed to connect, validate or enumerate tools."],
   ["Audit JSONL", "Records mcp_server_load only after a successful connection."],

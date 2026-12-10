@@ -49,13 +49,15 @@ os.execv(cli[0],[*cli,*argv,'--db',db])
 class Provider(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path not in ('/v1/chat/completions', '/v1/responses'):
-            return self.send_error(403)
+            self.send_error(403)
+            return
         try:
             size = int(self.headers.get('Content-Length', '-1'))
         except ValueError:
             size = -1
         if not 0 <= size <= 8 * 1024 * 1024 or self.headers.get('Transfer-Encoding'):
-            return self.send_error(413)
+            self.send_error(413)
+            return
         connection = http.client.HTTPConnection('127.0.0.1', self.server.provider_port, timeout=90)
         try:
             headers = {'Content-Type': 'application/json'}
@@ -128,6 +130,7 @@ class PanelBridge(socketserver.BaseRequestHandler):
                         if not block: return
                         key.data.sendall(block)
         except OSError:
+            # A disconnected or timed-out peer ends this bridge connection.
             pass
         finally:
             os.close(fd)

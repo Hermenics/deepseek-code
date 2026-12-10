@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +41,9 @@ def check_webkit(app_path):
                 if web.evaluate_javascript_finish(task).to_boolean():
                     step[0]+=1
                     if step[0]==len(actions):result.append(True);Gtk.main_quit()
-            except GLib.Error:pass
+            except GLib.Error:
+                # The page can still be loading. Retry on the next tick.
+                pass
         js='(function(){'+actions[step[0]]+';return false})()'
         pending[0]=True
         view.evaluate_javascript(js,-1,None,None,None,evaluated,None)

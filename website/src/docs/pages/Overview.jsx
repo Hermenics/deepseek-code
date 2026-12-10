@@ -13,10 +13,10 @@ const SLASH = [
   ["/model", "Choose a model"],
   ["/config", "Open settings and provider profiles"],
   ["/btw", "Ask a side question during a turn"],
-  ["/sessions", "Find or resume a session"],
+  ["/sessions", "List recent sessions. Run deepseek --resume <id> to resume one."],
   ["/task", "Inspect or control a task"],
   ["/pods", "Open the Pods workspace"],
-  ["/tools", "List the tools available in this session"],
+  ["/tools", "List registered built-in and MCP tools"],
   ["/doctor", "Check the runtime, workspace, credentials, settings, and MCP configuration"],
 ];
 

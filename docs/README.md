@@ -10,7 +10,7 @@
 | Work on the CLI or the documentation site | [Contributor guide](../CONTRIBUTING.md) |
 | Check which version introduced a feature | [Release notes](../CHANGELOG.md) |
 
-The [website documentation source](../website/src/docs/pages) covers commands, built-in tools, configuration and automation. To read it locally, run `npm ci` and `npm start` in `website/`, then open `/docs` on the development server. In a running CLI, `/help` lists commands, `/tools` shows the active tool set and `/features` lists optional features.
+The [website documentation source](../website/src/docs/pages) covers commands, built-in tools, configuration and automation. To read it locally, run `npm ci` and `npm start` in `website/`, then open `/docs` on the development server. In a running CLI, `/help` lists commands, `/tools` lists registered tools, and `/features` lists optional features. The current mode, agent role, and permissions can limit which registered tools the agent can use.
 
 ## Design history and evidence
 
