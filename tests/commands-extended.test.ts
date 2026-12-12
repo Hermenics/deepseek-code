@@ -213,3 +213,18 @@ describe('HELP_TEXT', () => {
     expect(HELP_TEXT).not.toContain('/theme')
   })
 })
+
+it('distinguishes goal control verbs from objectives and rejects invalid limits', () => {
+  expect(parseCommand('/goal clear')).toEqual({ type: 'goal', action: 'clear' })
+  expect(parseCommand('/goal clear stale files')).toMatchObject({ action: 'set', objective: 'clear stale files' })
+  for (const input of ['--turns 2', 'run --turns 2.9', 'run --turns', 'run --turns 0', 'run --turns 2 --turns 3', 'run --turns 2x']) {
+    expect(parseCommand('/goal ' + input)?.type).toBe('unknown')
+  }
+  expect(parseCommand('/goal --turns 2 fix  now')).toMatchObject({ action: 'set', objective: 'fix  now', maxContinuations: 2 })
+})
+
+it('preserves internal whitespace in free text and working directories', () => {
+  const question = 'explain\n    print("a  b")'
+  expect(parseCommand('/btw ' + question)).toEqual({ type: 'btw', question })
+  expect(parseCommand('/cd some  folder')).toEqual({ type: 'cwd', path: 'some  folder' })
+})

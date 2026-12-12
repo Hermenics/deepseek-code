@@ -118,7 +118,7 @@ export default function SessionLifecycle() {
           <p>
             Resuming or reopening a saved record keeps <b>its original ID</b>. Later saves update that record,
             so it appears only once in the command center. Starting a fresh session creates a new ID;
-            <code className="inline">/branch</code> creates an independent copy with its own ID.
+            <code className="inline">/branch</code> creates an independent copy with its own ID. Set retention to at least two so both the source and the branch fit.
           </p>
           <Note>
             <code className="inline">/quit</code> exits directly and does not print the resume hint. Copy the
@@ -130,13 +130,14 @@ export default function SessionLifecycle() {
           <h2><span className="anchor">#</span>List saved sessions</h2>
           <p>
             Inside the TUI, <code className="inline">/sessions</code> shows at most ten of the most recently
-            updated records across all known workspace buckets. Each row includes a title or first-user-line
-            fallback, local update time, count of visible user messages and saved workspace.
+            updated records in the active workspace. Each row includes the exact ID, title or first user line,
+            local update time, user message count and directory.
           </p>
-          <CodeBlock lang="text">{"> /sessions\nRecent sessions:\n  Fix OAuth callback  8/12/2026, 2:40:10 PM  4 messages  /home/you/acme\n  New conversation     8/11/2026, 9:15:04 AM  1 messages  /home/you/tools\n\nResume: deepseek --resume <id>\nExport: /sessions export <id> [json|md]"}</CodeBlock>
+          <CodeBlock lang="text">{"> /sessions\nRecent sessions in this project:\n  a1b2c3d4e5f6  Fix OAuth callback  8/12/2026, 2:40:10 PM  4 messages  /home/you/acme\n\nResume: deepseek --resume <id>\nExport: /sessions export <id> [json|md]"}</CodeBlock>
           <p>
-            The list output currently does <b>not</b> print IDs. Use the project resume picker to see the exact
-            ID attached to each card, or retain the command printed when the session exits.
+            Press <code className="inline">Left</code> on an empty prompt to browse other projects.
+            In a compact resume picker, use <code className="inline">Tab</code> to preview a session
+            and <code className="inline">Esc</code> to return to the same result.
           </p>
         </section>
 

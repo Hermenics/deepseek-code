@@ -9,8 +9,8 @@ const command: Command = {
   name: 'background',
   aliases: [],
   description: 'Run a prompt in the background',
-  parse(args) {
-    const prompt = args.join(' ').trim()
+  parse(args, raw = args.join(' ')) {
+    const prompt = raw.trim()
     return prompt ? { type: 'background', prompt } : { type: 'unknown', input: 'Usage: /background <prompt>' }
   },
 }

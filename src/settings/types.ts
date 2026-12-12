@@ -151,7 +151,7 @@ export interface McpSettings {
   enabled?: boolean
 }
 
-export type StatusBarItem = 'mode' | 'model' | 'tokens' | 'branch' | 'context'
+export type StatusBarItem = 'mode' | 'workspace' | 'model' | 'tokens' | 'branch' | 'context'
 
 export interface GoalSettings {
   maxContinuations?: number

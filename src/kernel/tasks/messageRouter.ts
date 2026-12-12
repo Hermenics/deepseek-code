@@ -26,8 +26,6 @@ export interface AgentMessage {
 
 /** Persistent agent-to-agent messaging keyed by task, with idempotent sends and delivery notifications via the event bus. */
 export class MessageRouter {
-  private readonly pendingDeliveries = new Map<string, AgentMessage>()
-
   constructor(
     private readonly store: Store,
     private readonly events: EventBus,
@@ -47,7 +45,7 @@ export class MessageRouter {
 
     // Check for duplicate
     const existing = this.store.query<AgentMessage>(
-      'SELECT * FROM messages WHERE message_id = ?', messageId,
+      'SELECT m.* FROM messages m JOIN message_delivery d USING(message_id) WHERE message_id = ? AND d.session_id = ?', messageId, this.events.sessionId,
     )[0]
 
     if (existing) {
@@ -77,15 +75,16 @@ export class MessageRouter {
       created_at: now,
     }
 
-    this.store.run(
-      `INSERT INTO messages (message_id, sender_id, recipient_id, task_id, type, correlation_id, payload, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      message.message_id, message.sender_id, message.recipient_id, message.task_id,
-      message.type, message.correlation_id, JSON.stringify(message.payload),
-      message.status, message.created_at,
-    )
-
-    this.pendingDeliveries.set(messageId, message)
+    this.store.transaction(() => {
+      this.store.run(
+        `INSERT INTO messages (message_id, sender_id, recipient_id, task_id, type, correlation_id, payload, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        message.message_id, message.sender_id, message.recipient_id, message.task_id,
+        message.type, message.correlation_id, JSON.stringify(message.payload),
+        message.status, message.created_at,
+      )
+      this.store.run('INSERT INTO message_delivery(message_id, session_id) VALUES (?, ?)', messageId, this.events.sessionId)
+    })
     this.events.emit('AgentMessage', {
       message_id: messageId,
       sender_id: message.sender_id,
@@ -110,16 +109,14 @@ export class MessageRouter {
     )[0]
 
     const parentId = task?.parent_task_id ?? null
-    // Bind SQL parameters separately per branch: the parent branch uses two
-    // placeholders, the root branch uses exactly one.
     const siblings = parentId
       ? this.store.query<{ task_id: string }>(
-          'SELECT task_id FROM tasks WHERE parent_task_id = ? AND task_id != ?',
-          parentId, input.task_id,
+          'SELECT task_id FROM tasks WHERE session_id = ? AND parent_task_id = ? AND task_id != ?',
+          this.events.sessionId, parentId, input.task_id,
         )
       : this.store.query<{ task_id: string }>(
-          'SELECT task_id FROM tasks WHERE parent_task_id IS NULL AND task_id != ?',
-          input.task_id,
+          'SELECT task_id FROM tasks WHERE session_id = ? AND parent_task_id IS NULL AND task_id != ?',
+          this.events.sessionId, input.task_id,
         )
 
     const results: AgentMessage[] = []
@@ -138,20 +135,19 @@ export class MessageRouter {
 
   /** Acknowledge a message as processed. Idempotent. */
   acknowledge(messageId: string): boolean {
-    const msg = this.store.query<AgentMessage>('SELECT * FROM messages WHERE message_id = ?', messageId)[0]
+    const msg = this.store.query<AgentMessage>('SELECT m.* FROM messages m JOIN message_delivery d USING(message_id) WHERE message_id = ? AND d.session_id = ?', messageId, this.events.sessionId)[0]
     if (!msg) return false
     if (msg.status === 'processed') return true
 
     this.store.run("UPDATE messages SET status = 'processed' WHERE message_id = ?", messageId)
-    this.pendingDeliveries.delete(messageId)
     return true
   }
 
   /** Get pending messages for a recipient. */
   listPending(recipientId: string): AgentMessage[] {
     const rows = this.store.query<{ payload: string; [key: string]: unknown }>(
-      "SELECT * FROM messages WHERE recipient_id = ? AND status = 'pending' ORDER BY created_at ASC",
-      recipientId,
+      "SELECT m.* FROM messages m JOIN message_delivery d USING(message_id) WHERE d.session_id = ? AND recipient_id = ? AND status = 'pending' ORDER BY created_at ASC",
+      this.events.sessionId, recipientId,
     )
     return rows.map(row => ({ ...row, payload: parsePayload(row.payload) })) as unknown as AgentMessage[]
   }
@@ -159,7 +155,7 @@ export class MessageRouter {
   /** Get all messages for a task. */
   listForTask(taskId: string): AgentMessage[] {
     const rows = this.store.query<{ payload: string; [key: string]: unknown }>(
-      'SELECT * FROM messages WHERE task_id = ? ORDER BY created_at ASC', taskId,
+      'SELECT m.* FROM messages m JOIN message_delivery d USING(message_id) WHERE d.session_id = ? AND task_id = ? ORDER BY created_at ASC', this.events.sessionId, taskId,
     )
     return rows.map(row => ({ ...row, payload: parsePayload(row.payload) })) as unknown as AgentMessage[]
   }
@@ -167,10 +163,10 @@ export class MessageRouter {
   /** Get conversation between two agents. */
   listConversation(agentA: string, agentB: string): AgentMessage[] {
     const rows = this.store.query<{ payload: string; [key: string]: unknown }>(
-      `SELECT * FROM messages WHERE
-        (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?)
+      `SELECT m.* FROM messages m JOIN message_delivery d USING(message_id) WHERE d.session_id = ? AND (
+        (sender_id = ? AND recipient_id = ?) OR (sender_id = ? AND recipient_id = ?))
        ORDER BY created_at ASC`,
-      agentA, agentB, agentB, agentA,
+      this.events.sessionId, agentA, agentB, agentB, agentA,
     )
     return rows.map(row => ({ ...row, payload: parsePayload(row.payload) })) as unknown as AgentMessage[]
   }
@@ -195,14 +191,25 @@ export class MessageRouter {
 
   /** Deliver all pending messages to their recipients via event. */
   flush(): void {
-    for (const [id, msg] of this.pendingDeliveries) {
-      this.events.emit('MessageDelivered', {
-        message_id: msg.message_id,
-        recipient_id: msg.recipient_id,
-        type: msg.type,
-      }, { task_id: msg.task_id })
-    }
-    this.pendingDeliveries.clear()
+    this.store.db.transaction(() => {
+      const rows = this.store.query<AgentMessage>(
+        `SELECT m.* FROM messages m JOIN message_delivery d USING(message_id)
+         WHERE d.session_id = ? AND d.notified = 0 AND m.status = 'pending' ORDER BY m.created_at, m.rowid`,
+        this.events.sessionId,
+      )
+      for (const msg of rows) {
+        const claimed = this.store.run(
+          `UPDATE message_delivery SET notified = 1 WHERE message_id = ? AND notified = 0
+           AND EXISTS (SELECT 1 FROM messages WHERE message_id = ? AND status = 'pending')`,
+          msg.message_id, msg.message_id,
+        )
+        if (claimed) this.events.emit('MessageDelivered', {
+          message_id: msg.message_id,
+          recipient_id: msg.recipient_id,
+          type: msg.type,
+        }, { task_id: msg.task_id })
+      }
+    }).immediate()
   }
 }
 

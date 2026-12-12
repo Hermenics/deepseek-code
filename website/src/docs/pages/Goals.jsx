@@ -11,7 +11,7 @@ const TOC = [
 const STATUSES = [
   ["active", "The agent is working toward the objective"],
   ["paused", "Held via /goal pause or update_goal paused"],
-  ["blocked", "Same blocker reported 3+ consecutive times"],
+  ["blocked", "Same blocker reported on three consecutive turns"],
   ["budget_limited", "Turn or token budget exhausted"],
   ["usage_limited", "Usage limit reached"],
   ["complete", "The objective was achieved"],
@@ -89,7 +89,7 @@ export default function Goals() {
                 </tr>
                 <tr>
                   <td><code className="inline">/goal &lt;objective&gt; --turns &lt;n&gt;</code></td>
-                  <td>Same, with a custom continuation limit. <code className="inline">--turns</code> can appear anywhere in the arguments.</td>
+                  <td>Same, with a custom continuation limit. <code className="inline">--turns</code> accepts one positive integer. The objective must contain text. Control words such as <code className="inline">clear</code> act as commands only when used alone.</td>
                 </tr>
                 <tr>
                   <td><code className="inline">/goal edit</code></td>
@@ -101,7 +101,7 @@ export default function Goals() {
                 </tr>
                 <tr>
                   <td><code className="inline">/goal resume</code></td>
-                  <td>Re-validate turn and token limits, then schedule the next continuation (~200&nbsp;ms). Refused if the goal is complete or budget-limited.</td>
+                  <td>Resume a paused or blocked goal after checking its remaining budget. An active goal keeps its current turn. Clear a limited goal before setting a new one.</td>
                 </tr>
                 <tr>
                   <td><code className="inline">/goal clear</code></td>
@@ -113,8 +113,7 @@ export default function Goals() {
           <p>
             Setting a goal injects a prompt that tells the agent to call{" "}
             <code className="inline">update_goal</code> with <code className="inline">complete</code> when
-            achieved, or <code className="inline">blocked</code> with a description after 3 consecutive turns on
-            the same blocker.
+            achieved, or <code className="inline">blocked</code> with a description once per stuck turn.
           </p>
         </section>
 
@@ -147,7 +146,7 @@ export default function Goals() {
           <p>
             <code className="inline">update_goal</code> with <code className="inline">status: "blocked"</code>{" "}
             requires a <code className="inline">blocker</code> description. The goal only actually blocks after{" "}
-            <b>3 consecutive occurrences of the same blocker</b>; before that, the tool replies with a counter
+            <b>three consecutive turns with the same blocker</b>. A turn without a report resets the count. Earlier reports return a counter
             (for example <code className="inline">Blocker noted (2/3). Goal still active.</code>).
           </p>
         </section>
@@ -178,7 +177,7 @@ Continue working toward the goal:
 1234/no limit tokens consumed. 12m elapsed.
 
 When achieved: call update_goal with status "complete".
-If blocked (3+ consecutive same reason): call update_goal with status "blocked" + describe blocker.`}</CodeBlock>
+Report a blocker once per stuck turn with update_goal and describe the reason.`}</CodeBlock>
           <p>
             Elapsed time is measured from <code className="inline">startedAt</code> while the goal is active and
             <b>freezes when the goal leaves the active state</b> — pausing, blocking, or completing a goal stops

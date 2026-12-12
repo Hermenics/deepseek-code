@@ -1,7 +1,7 @@
 import Fuse from 'fuse.js'
-import { COMMAND_SUGGESTIONS } from '../../commands.js'
-import { getWorkflowCommandSuggestions } from '../../workflows/commands.js'
-import { getCustomCommandSuggestions } from '../../commands/custom.js'
+import { COMMAND_DESCRIPTIONS, COMMAND_SUGGESTIONS } from '../../commands.js'
+import { getWorkflowCommandDescriptions, getWorkflowCommandSuggestions } from '../../workflows/commands.js'
+import { getCustomCommandDescriptions, getCustomCommandSuggestions } from '../../commands/custom.js'
 
 let fuseInstance: Fuse<string> | null = null
 let fuseKey = ''
@@ -40,6 +40,7 @@ export function getMatches(value: string): string[] {
   if (prefixMatches.length > 0) return prefixMatches
 
   const query = value.slice(1)
-  const results = getFuse().search(query)
-  return results.slice(0, 8).map((r) => r.item)
+  const descriptions = { ...getCustomCommandDescriptions(), ...getWorkflowCommandDescriptions(), ...COMMAND_DESCRIPTIONS }
+  const semantic = query.length < 3 ? [] : suggestions.filter(cmd => descriptions[cmd]?.toLowerCase().includes(query.toLowerCase()))
+  return [...new Set([...semantic, ...getFuse().search(query).map(r => r.item)])].slice(0, 8)
 }

@@ -6,7 +6,7 @@ export const KEYBINDING_ACTIONS = [
   'submit', 'cancel', 'abort', 'exit', 'cursorStart', 'cursorEnd', 'cursorLeft', 'cursorRight',
   'cursorWordLeft', 'cursorWordRight', 'deleteBackward', 'deleteForward', 'deleteWordForward',
   'killToEnd', 'killToStart', 'killWordBackward', 'yank', 'historyUp', 'historyDown',
-  'insertNewline', 'acceptCompletion', 'cycleMode', 'undo', 'redo',
+  'insertNewline', 'acceptCompletion', 'cycleMode', 'undo', 'redo', 'manageQueue', 'swapDraft', 'searchTranscript', 'followTranscript',
 ] as const
 
 export type KeybindingAction = typeof KEYBINDING_ACTIONS[number]
@@ -38,6 +38,10 @@ export const DEFAULT_KEYBINDINGS: ResolvedKeybindings = Object.freeze({
   cycleMode: ['shift+tab'],
   undo: ['ctrl+z'],
   redo: ['ctrl+shift+z'],
+  manageQueue: ['ctrl+g'],
+  swapDraft: ['ctrl+t'],
+  searchTranscript: ['ctrl+r'],
+  followTranscript: ['ctrl+l'],
 })
 
 const KEY_ALIASES: Record<string, string> = {

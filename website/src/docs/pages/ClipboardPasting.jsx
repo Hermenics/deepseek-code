@@ -76,11 +76,9 @@ export default function ClipboardPasting() {
           <h2><span className="anchor">#</span>Normalization and the 60-character boundary</h2>
           <p>
             Windows CRLF line endings are normalized to LF before the editor classifies a paste. A normalized payload is
-            inserted directly only when it is 60 characters or fewer <em>and</em> spans at most 3 lines. If it has
-            multiple lines, hard line breaks are replaced with single spaces; the editor does not trim leading, trailing
-            or repeated whitespace.
+            inserted directly only when it is 60 characters or fewer <em>and</em> spans at most 3 lines. The editor preserves line breaks, indentation and repeated spaces.
           </p>
-          <CodeBlock lang="text">{"Pasted:\nfirst line\nsecond line\n\nInserted:\nfirst line second line"}</CodeBlock>
+          <CodeBlock lang="text">{"Pasted:\nfirst line\nsecond line\n\nInserted:\nfirst line\nsecond line"}</CodeBlock>
           <p>
             A payload longer than 60 characters <em>or</em> spanning more than 3 lines uses the large-paste path described
             below. The boundary is an implementation string length, not a byte count or a user-perceived grapheme count.
@@ -88,7 +86,7 @@ export default function ClipboardPasting() {
             cross the boundary earlier than expected.
           </p>
           <p>
-            An empty bracketed paste has no effect. Pasting never presses Enter on your behalf: even content containing
+            If the queue is full, the prompt stays in the editor until you send it again. Use Ctrl+G to edit or remove queued messages and Ctrl+T to swap drafts. With bracketed paste enabled, even content containing
             newlines arrives as one editor operation, then waits for an explicit submission.
           </p>
         </section>

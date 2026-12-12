@@ -15,6 +15,11 @@ const TOC = [
 ];
 
 const SESSION_KEYS = [
+  ["Ctrl+G", "Open the queue. Use arrows to select, Enter to edit, Delete to remove or Esc to return."],
+  ["Ctrl+T", "Save the current draft or swap it with the saved draft, including attachments and cursor position"],
+  ["Ctrl+R", "Search conversation messages. Use arrows to browse matches. Esc clears the query, then closes search."],
+  ["Ctrl+L", "Return to the latest message while reading earlier output in fullscreen"],
+  ["v during tool approval", "Inspect the request with arrows or Page Up and Page Down. Enter returns to the choices. Esc denies the request."],
   ["Ctrl+C", "Abort the running turn; pressed twice, exits the app"],
   ["Esc", "Abort the running turn; pressed twice with text, clears the input"],
   ["Ctrl+D", "Open the latest diff fullscreen (DiffDialog)"],

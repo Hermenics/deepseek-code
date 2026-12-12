@@ -324,6 +324,7 @@ export async function executeBotRun(store: BotStore, run: BotRun, owner: string,
       while (true) {
         await browserControl?.wait()
         const tokensBefore = coordinator.tokenCount
+        const turnGoal = getGoal()
         try { await coordinator.run(images?.length ? {text:turnInput,images} : turnInput, callbacks) }
         finally {
           const id = coordinator.getCurrentAggregateBudgetGroupId()
@@ -332,8 +333,10 @@ export async function executeBotRun(store: BotStore, run: BotRun, owner: string,
         images = undefined
         await browserControl?.wait()
         const goal = getGoal()
+        if (goal && turnGoal?.createdAt === goal.createdAt) {
+          updateGoal({ tokensUsed: goal.tokensUsed + Math.max(0, coordinator.tokenCount - tokensBefore), updatedAt: new Date().toISOString() })
+        }
         if (denied || goal?.status !== 'active') break
-        updateGoal({ tokensUsed: goal.tokensUsed + Math.max(0, coordinator.tokenCount - tokensBefore), updatedAt: new Date().toISOString() })
         const stalled = recordGoalTurnProgress(coordinator.getTurnToolCallCount() > 0 || coordinator.getTurnModifiedFiles().length > 0)
         if (stalled) { updateGoal({ status: 'blocked', blockReason: stalled, updatedAt: new Date().toISOString() }); break }
         if (goal.continuations >= (goal.maxContinuations ?? GOAL_MAX_CONTINUATIONS) || goal.tokenBudget !== undefined && getGoal()!.tokensUsed >= goal.tokenBudget) {

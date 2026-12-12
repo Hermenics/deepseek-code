@@ -59,6 +59,13 @@ export const HELP_TEXT = `Commands:
   /worktree (or /wt) [create|enter|exit|list|status]
   /mobile                show the mobile-app QR code
   /logout                clear stored credentials
-  /quit (or /q)          exit`
+  /quit (or /q)          exit
+
+Default shortcuts:
+  Ctrl+G                 edit or remove queued prompts
+  Ctrl+T                 save or swap a draft
+  Ctrl+R                 search this transcript
+  Ctrl+L                 return to latest in fullscreen
+  v                      review full details during approval`
 
 export default command

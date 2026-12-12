@@ -104,6 +104,45 @@ describe('TUI tool permission prompt', () => {
     expect(decisions).toEqual(['once'])
   })
 
+  it('reviews a long action in a small terminal without accepting it on return or resize', async () => {
+    terminal = new FakeTerminal()
+    output = new FakeTerminal()
+    output.columns = 36
+    output.rows = 10
+    const decisions: ToolPermissionResult[] = []
+    const request: ToolPermissionRequest = {
+      toolName: 'bash', reason: 'permission', args: { command: 'echo first\n'.repeat(20) + 'echo LAST' },
+    }
+    const instance = renderSync(
+      <ToolPermissionPrompt request={request} onDecide={decision => decisions.push(decision)} />,
+      {
+        stdin: terminal as unknown as NodeJS.ReadStream,
+        stdout: output as unknown as NodeJS.WriteStream,
+        stderr: output as unknown as NodeJS.WriteStream,
+        patchConsole: false,
+        exitOnCtrlC: false,
+      },
+    )
+    cleanup = instance.cleanup
+    let rendered = ''
+    output.on('data', chunk => { rendered += chunk.toString() })
+    await Bun.sleep(80)
+    terminal.write('v')
+    await Bun.sleep(80)
+    for (let i = 0; i < 5; i++) { terminal.write('\x1b[6~'); await Bun.sleep(50) }
+    expect(rendered).toContain('LAST')
+    output.columns = 80
+    output.emit('resize')
+    terminal.write('\r')
+    await Bun.sleep(80)
+    expect(decisions).toEqual([])
+    terminal.write('v')
+    await Bun.sleep(80)
+    terminal.write('\x1b')
+    await Bun.sleep(150)
+    expect(decisions).toEqual(['deny'])
+  })
+
   it('offers an action-only denial that keeps the turn running', async () => {
     terminal = new FakeTerminal()
     output = new FakeTerminal()

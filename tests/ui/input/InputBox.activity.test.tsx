@@ -259,3 +259,56 @@ test('routes a completed command to the queue while the agent is loading', async
     instance.cleanup()
   }
 })
+
+test('queue rejection, editing and swapping preserve a multiline draft and caret', async () => {
+  const stdin = new FakeTerminal()
+  const stdout = new FakeTerminal()
+  const memory: import('../../../src/ui/input/InputBox.js').ComposerMemory = {}
+  const queue = Array.from({ length: 10 }, (_, i) => ({ text: 'queued ' + i }))
+  const attempts: string[] = []
+  const taken: string[] = []
+  const instance = renderSync(
+    <InputBox
+      isLoading
+      toolCallCount={0}
+      workingDirectory={process.cwd()}
+      memory={memory}
+      queue={queue}
+      onSubmit={() => { throw new Error('Unexpected submission') }}
+      onQueue={text => { attempts.push(text); return false }}
+      onTakeQueued={item => { taken.push(item.text); return true }}
+    />,
+    {
+      stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: stdout as unknown as NodeJS.WriteStream,
+      stderr: stdout as unknown as NodeJS.WriteStream,
+      exitOnCtrlC: false,
+      patchConsole: false,
+    },
+  )
+  const press = async (...keys: string[]) => {
+    for (const key of keys) { stdin.write(key); await Bun.sleep(80) }
+  }
+  try {
+    await Bun.sleep(100)
+    const draft = 'first\n/goal clear\n😃b'
+    await press('\x1b[200~' + draft + '\x1b[201~', '\x1b[D')
+    expect(attempts).toEqual([])
+    await press('\r')
+    expect(attempts).toEqual([draft])
+    expect(memory.current?.cursor.text).toBe(draft)
+    expect(memory.current?.cursor.offset).toBe(draft.length - 1)
+    await press('\x07', '\x1b[B', '\r')
+    expect(taken).toEqual(['queued 1'])
+    expect(memory.current?.cursor.text).toBe('queued 1')
+    await press('\x14')
+    expect(memory.current?.cursor.text).toBe(draft)
+    expect(memory.current?.cursor.offset).toBe(draft.length - 1)
+    expect(memory.saved?.cursor.text).toBe('queued 1')
+    expect(attempts).toHaveLength(1)
+  } finally {
+    stdout.isTTY = false
+    instance.unmount()
+    instance.cleanup()
+  }
+})

@@ -30,6 +30,7 @@ function decodePath(value: string): string {
   let isQuotedUNC = false
   if ((candidate.startsWith('"') && candidate.endsWith('"')) || (candidate.startsWith("'") && candidate.endsWith("'"))) {
     const inner = candidate.slice(1, -1)
+    if (process.platform !== 'win32' && candidate.startsWith("'")) return inner
     if (process.platform === 'win32' && inner.startsWith('\\\\')) {
       isQuotedUNC = true
     }

@@ -8,30 +8,21 @@ const goalCommand: Command = {
   complete(args) {
     return args.length === 0 ? ['edit', 'pause', 'resume', 'clear'] : []
   },
-  parse(args: string[]) {
-    if (args.length === 0) return { type: 'goal', action: 'show' }
-
-    const sub = args[0].toLowerCase()
-
-    if (sub === 'edit') return { type: 'goal', action: 'edit' }
-    if (sub === 'pause') return { type: 'goal', action: 'pause' }
-    if (sub === 'resume') return { type: 'goal', action: 'resume' }
-    if (sub === 'clear') return { type: 'goal', action: 'clear' }
-
-    // Parse --turns flag (can be anywhere in args)
-    const turnsIdx = args.indexOf('--turns')
-    let maxContinuations: number | undefined
-    if (turnsIdx !== -1 && turnsIdx + 1 < args.length) {
-      maxContinuations = parseInt(args[turnsIdx + 1], 10)
-      if (isNaN(maxContinuations) || maxContinuations <= 0) maxContinuations = undefined
+  parse(args, raw = args.join(' ')) {
+    if (!args.length) return { type: 'goal', action: 'show' }
+    const sub = args[0]!.toLowerCase()
+    if (args.length === 1 && (sub === 'edit' || sub === 'pause' || sub === 'resume' || sub === 'clear')) {
+      return { type: 'goal', action: sub }
     }
 
-    // Everything except --turns and its value is the objective
-    const objective = turnsIdx === -1
-      ? args.join(' ').trim()
-      : args.filter((_, i) => i !== turnsIdx && i !== turnsIdx + 1).join(' ').trim()
-
-    return { type: 'goal', action: 'set', objective, maxContinuations }
+    const usage = { type: 'unknown' as const, input: 'Usage: /goal <objective> [--turns <positive integer>]' }
+    const flags = [...raw.matchAll(/(?:^|\s)--turns(?=\s|$)(?:\s+(\S+))?/g)]
+    if (flags.length > 1) return usage
+    const flag = flags[0]
+    const maxContinuations = flag ? Number(flag[1]) : undefined
+    if (flag && (!/^\d+$/.test(flag[1] ?? '') || !Number.isSafeInteger(maxContinuations) || !maxContinuations)) return usage
+    const objective = (flag ? raw.replace(flag[0], '') : raw).trim()
+    return objective ? { type: 'goal', action: 'set', objective, maxContinuations } : usage
   },
 }
 

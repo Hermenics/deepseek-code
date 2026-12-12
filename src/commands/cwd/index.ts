@@ -5,8 +5,8 @@ const command: Command = {
   name: 'cwd',
   aliases: ['cd'],
   description: 'Show or change working directory',
-  parse(args: string[]) {
-    const path = args.join(' ').trim() || undefined
+  parse(args, raw = args.join(' ')) {
+    const path = raw.trim() || undefined
     return { type: 'cwd', path }
   },
 }

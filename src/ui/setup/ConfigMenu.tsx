@@ -543,6 +543,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       return
     }
     if (input === '/') { setSearching(true); return }
+    if (key.escape && search) { setSearch(''); return }
     if (key.escape || input === 'q') {
       if (layout === 'narrow' && narrowPage !== 'categories') {
         if (narrowPage === 'detail') { setNarrowPage('items'); setFocus('items') }
@@ -654,7 +655,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
         <Text dimColor flexShrink={0}>{itemWindow.after ? `  ↓ ${category.items.length - itemWindow.start - itemWindow.values.length} below` : ' '}</Text>
       </Box>
     </Box>
-  ) : <Text dimColor>No setting matches this search.</Text>
+  ) : <Text dimColor>No matches. Esc clears the search.</Text>
 
   const Detail = () => item ? (
     <Box flexDirection="column" flexGrow={1} width="100%">
@@ -688,7 +689,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       <Box marginTop={layout === 'medium' ? 0 : 1}><Text dimColor>{item.kind === 'boolean' ? 'Enter toggles' : MODEL_SETTING_PATHS.has(item.path) ? (apiModels.length ? `Enter cycles: ${item.path === 'model.default' ? '' : 'inherit · '}${apiModels.join(' · ')}` : 'Enter loads and cycles provider models') : item.path === 'agents.basePrompt' ? 'Enter opens Markdown editor · r restores inherited value' : item.path === 'budget' ? `Enter cycles: ${BUDGET_LEVELS.map(level => budgetProfile(level).label).join(' · ')}`
         : item.kind === 'enum' ? `Enter cycles: ${item.options?.join(' · ')}` : item.kind === 'action' ? 'Enter runs action' : 'Enter edits · r restores inherited value'}</Text></Box>
     </Box>
-  ) : <Text dimColor>No setting matches this search.</Text>
+  ) : <Text dimColor>No matches. Esc clears the search.</Text>
 
   const Footer = () => (
     <Box flexDirection="column" flexShrink={0}>

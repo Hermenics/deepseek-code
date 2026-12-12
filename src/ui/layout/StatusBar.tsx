@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react'
+import { basename } from 'node:path'
 import { execa } from 'execa'
 import type { Model } from '../../commands.js'
 import { MODE_LABELS, type InteractionMode } from '../interactionMode.js'
@@ -9,9 +10,9 @@ import Box from '../../ink/components/Box.js'
 import Text from '../../ink/components/Text.js'
 
 /** Current git branch of the working directory, or an empty string outside a repository or when git fails. */
-async function getGitBranch(): Promise<string> {
+async function getGitBranch(cwd: string): Promise<string> {
   try {
-    const { stdout } = await execa('git', ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const { stdout } = await execa('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd })
     return stdout.trim()
   } catch {
     return ''
@@ -50,7 +51,8 @@ function ProgressBar({ percent, width = 20, theme = 'dark' }: { percent: number;
 }
 
 /** Bottom status line showing the configured items (mode, model, tokens, git branch refreshed every 30s, context %), a transient compaction badge and the background activity count; narrow terminals keep only the highest-priority items, and it renders nothing when there is nothing to show. */
-export function StatusBar({ tokenCount, model, activeAgent: _activeAgent, provider: _provider, contextPct = 0, interactionMode = 'build', theme = 'dark', items, narrowPriority, compactBadge, activityCount = 0, agentsHint = false, browser = null }: {
+export function StatusBar({ cwd = process.cwd(), tokenCount, model, activeAgent: _activeAgent, provider: _provider, contextPct = 0, interactionMode = 'build', theme = 'dark', items, narrowPriority, compactBadge, activityCount = 0, agentsHint = false, browser = null }: {
+  cwd?: string
   tokenCount: number
   model: Model
   activeAgent: string | null
@@ -72,26 +74,27 @@ export function StatusBar({ tokenCount, model, activeAgent: _activeAgent, provid
 
   useEffect(() => {
     let cancelled = false
-    getGitBranch().then((b) => { if (!cancelled) setBranch(b) })
+    setBranch('')
+    getGitBranch(cwd).then((b) => { if (!cancelled) setBranch(b) })
     const interval = setInterval(() => {
-      getGitBranch().then((b) => { if (!cancelled) setBranch(b) })
+      getGitBranch(cwd).then((b) => { if (!cancelled) setBranch(b) })
     }, 30_000)
     return () => {
       cancelled = true
       clearInterval(interval)
     }
-  }, [])
+  }, [cwd])
 
   const cols = process.stdout.columns ?? 80
   const isVeryNarrow = cols < 60
   const isNarrow = cols < 80
   const displayModel = isVeryNarrow ? String(model).slice(0, 15) : String(model)
-  const configured = items ?? ['mode', 'model', 'tokens', 'branch', 'context']
+  const configured = items ?? ['mode', 'workspace', 'model', 'tokens', 'branch', 'context']
   const prioritized = isNarrow
-    ? (narrowPriority ?? ['mode', 'context', 'model', 'branch', 'tokens']).filter(item => configured.includes(item))
+    ? (narrowPriority ?? ['mode', 'workspace', 'context', 'model', 'branch', 'tokens']).filter(item => configured.includes(item))
     : configured
   const visible = new Set(prioritized.slice(0, isVeryNarrow ? 2 : isNarrow ? 3 : configured.length))
-  if (![...visible].some(item => item === 'mode' || item === 'model' || item === 'tokens' && tokenCount > 0 || item === 'branch' && branch || item === 'context' && contextPct > 0) && activityCount === 0 && !browser) return null
+  if (![...visible].some(item => item === 'workspace' || item === 'mode' || item === 'model' || item === 'tokens' && tokenCount > 0 || item === 'branch' && branch || item === 'context' && contextPct > 0) && activityCount === 0 && !browser) return null
 
   const showBadge = compactBadge != null && (Date.now() - compactBadge.triggeredAt) < 4000
 
@@ -99,6 +102,7 @@ export function StatusBar({ tokenCount, model, activeAgent: _activeAgent, provid
     <Box flexDirection="column">
       <Box flexDirection="row" paddingX={2} gap={1}>
         {visible.has('mode') && <Text color={interactionMode === 'plan' ? colors.modePlan : interactionMode === 'review' ? colors.info : interactionMode === 'auto' ? colors.modeAutoAccept : colors.modeAgent}>{MODE_LABELS[interactionMode]}</Text>}
+        {visible.has('workspace') && <Text color={colors.textDim} wrap="truncate-middle">{basename(cwd) || cwd}</Text>}
         {visible.has('model') && <Text color={colors.primary}>{STATUS_ICONS.agent + ' ' + displayModel}</Text>}
         {visible.has('tokens') && tokenCount > 0 && (
           <>

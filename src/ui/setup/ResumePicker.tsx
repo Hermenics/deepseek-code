@@ -1,3 +1,4 @@
+import { redactSecrets } from '../../orchestration/events.js'
 import { useContext, useState } from 'react'
 import useInput from '../../ink/hooks/use-input.js'
 import type { Key } from '../../ink/events/input-event.js'
@@ -9,12 +10,13 @@ import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js
 
 /** Content of the first UI message with the given role, trimmed with whitespace collapsed; empty string when there is none. */
 function firstMessage(session: SessionData, role: 'user' | 'assistant'): string {
-  return session.uiMessages.find(message => message.role === role)?.content?.trim().replace(/\s+/g, ' ') ?? ''
+  const text = session.uiMessages.find(message => message.role === role)?.content ?? ''
+  return String(redactSecrets(text.slice(0, 1024))).trim().replace(/\s+/g, ' ')
 }
 
 /** Session title, falling back to its first user message and then to "New conversation", clipped to the card width. */
 function title(session: SessionData, width: number): string {
-  return (session.title || firstMessage(session, 'user')).slice(0, Math.max(8, width - 8)) || 'New conversation'
+  return (String(redactSecrets(session.title ?? '')) || firstMessage(session, 'user')).slice(0, Math.max(8, width - 8)) || 'New conversation'
 }
 
 function preview(session: SessionData): string {
@@ -42,14 +44,15 @@ export function ResumePicker({
   onSelect: (session: SessionData) => void
   onCancel: () => void
 }) {
+  const [details, setDetails] = useState(false)
   const [index, setIndex] = useState(0)
   const colors = getThemeColors(theme)
   const terminalSize = useContext(TerminalSizeContext)
   const columns = terminalSize?.columns ?? process.stdout.columns ?? 100
   const rows = terminalSize?.rows ?? process.stdout.rows ?? 24
   const width = Math.min(Math.max(columns - 4, 20), 104)
-  const ultraCompact = rows < 20
-  const compact = rows < 30
+  const ultraCompact = rows < 20 || columns < 56
+  const compact = rows < 30 || columns < 72
   const maxVisible = compact ? 1 + Math.max(0, Math.floor((rows - 19) / 3)) : 1 + Math.max(0, Math.floor((rows - 26) / 3))
   const start = Math.min(Math.max(index - maxVisible + 1, 0), Math.max(0, sessions.length - maxVisible))
   const visibleSessions = sessions.slice(start, start + maxVisible)
@@ -57,14 +60,30 @@ export function ResumePicker({
   const selected = sessions[index]!
 
   useInput((input: string, key: Key) => {
+    if (key.tab && compact) { setDetails(value => !value); return }
+    if (key.escape && details && compact) { setDetails(false); return }
     if (key.upArrow) { setIndex(i => (i - 1 + sessions.length) % sessions.length); return }
     if (key.downArrow) { setIndex(i => (i + 1) % sessions.length); return }
     if (key.return) { onSelect(selected); return }
     if (key.escape || (key.ctrl && input === 'c')) onCancel()
   })
 
+  if (compact && details) {
+    return <Box flexDirection="column" paddingX={1}>
+      <Text bold wrap="truncate-end">{title(selected, columns)}</Text>
+      <Text wrap="truncate-middle">{selected.cwd}</Text>
+      <Text color={colors.primary} wrap="truncate-end">{selected.id} · {selected.model}</Text>
+      <Text wrap="truncate-end">{preview(selected)}</Text>
+      <Text color={colors.textDim}>Enter resume · Esc back</Text>
+    </Box>
+  }
+
   if (ultraCompact) {
-    return <Box><Text color={colors.primary} bold>Resume {index + 1}/{sessions.length}: </Text><Text>{truncate(title(selected, width), Math.max(8, columns - 25))}</Text><Text color={colors.textDim}> · ↑↓ Enter Esc</Text></Box>
+    return <Box flexDirection="column">
+      <Text color={colors.primary} bold>Resume {index + 1}/{sessions.length} · {selected.id}</Text>
+      <Text wrap="truncate-end">{title(selected, width)}</Text>
+      <Text color={colors.textDim}>↑↓ · Tab preview · Enter · Esc</Text>
+    </Box>
   }
 
   return (
@@ -97,7 +116,7 @@ export function ResumePicker({
         </Box>
 
         <Box marginTop={1} borderTop borderColor={colors.rule} paddingTop={1} justifyContent="space-between">
-          <Text color={colors.textDim}>↑↓ select  ·  Enter resume{start > 0 || start + maxVisible < sessions.length ? `  ·  ${start + 1}–${Math.min(start + maxVisible, sessions.length)}/${sessions.length}` : ''}</Text>
+          <Text color={colors.textDim}>↑↓ select  ·  Enter resume{compact && ' · Tab preview'}{start > 0 || start + maxVisible < sessions.length ? `  ·  ${start + 1}–${Math.min(start + maxVisible, sessions.length)}/${sessions.length}` : ''}</Text>
           {!compact && <Text color={colors.textDim}>Esc new session</Text>}
         </Box>
       </Box>
