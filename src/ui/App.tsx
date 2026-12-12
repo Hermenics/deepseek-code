@@ -1,5 +1,9 @@
+import { FollowTranscript, TranscriptSearch } from './messages/TranscriptNavigation.js'
+import { resolveKeybindings } from './input/keybindings.js'
+import { redactSecrets } from '../orchestration/events.js'
+import { TerminalSizeContext } from '../ink/components/TerminalSizeContext.js'
 import { existsSync } from 'fs'
-import { Activity, useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { Activity, useContext, useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import useInput from '../ink/hooks/use-input.js'
 import useStdin from '../ink/hooks/use-stdin.js'
 import type { EventEmitter } from '../ink/events/emitter.js'
@@ -21,8 +25,7 @@ import { WorkflowMonitor } from './workflows/WorkflowMonitor.js'
 import { ActivityFooter, buildActivityItems } from './activity/index.js'
 import { AgentsOverview } from './agents/AgentsOverview.js'
 import { liveStatus } from './agents/overview.js'
-import { InputBox, LoadingSpinner } from './input/InputBox.js'
-import { QueuedMessagesList } from './input/QueuedMessagesList.js'
+import { InputBox, LoadingSpinner, type ComposerMemory } from './input/InputBox.js'
 import { dequeueWithPriority, dropGoalContinuations, enqueue, getImmediateBtwQuestion, getObjectiveRevision, getSteerInstruction, isObjectiveRevisionDurable, runWithObjectiveRevisionGuard, serializeAsync } from './queueLogic.js'
 import { BtwSideQuestion, type BtwState } from './btw/BtwSideQuestion.js'
 import { browserIndicator, StatusBar, type BrowserIndicator } from './layout/StatusBar.js'
@@ -662,6 +665,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const mcpElicitationInputRef = useRef<McpElicitationInputHandler | null>(null)
   const [podsRequest] = useState(() => new AbortController())
   useEffect(() => () => podsRequest.abort(), [podsRequest])
+  const [searchingTranscript, setSearchingTranscript] = useState(false)
+  const terminalSize = useContext(TerminalSizeContext)
   const transcriptRef = useRef<ScrollBoxHandle | null>(null)
   const selection = useSelection()
   useEffect(() => {
@@ -684,7 +689,6 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const originalProjectRoot = useRef(process.cwd())  // never changes — used to scope worktree isolation
   const toolStatusClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const toolCallsRef = useRef(new ToolCallTracker())
-  const lastTurnTokenCountRef = useRef(0)
   const compactBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const aggregateBudgetWarningTrackerRef = useRef(new AggregateBudgetWarningTracker())
   const finishedAggregateBudgetGroupsRef = useRef(new Set<string>())
@@ -699,14 +703,14 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const titleRequestedRef = useRef(Boolean(initialSession?.title))
   const queueSessionWrite = <T,>(write: () => Promise<T>): Promise<T> => serializeAsync(sessionWriteTailRef, write)
   const queueSessionCheckpoint = (data: SessionData): Promise<void> => queueSessionWrite(async () => {
-    await saveSessionCheckpoint(data)
+    await saveSessionCheckpoint({ parentSessionId: initialSession?.parentSessionId, ...data })
     durableGoalRef.current = data.goal ? structuredClone(data.goal) : null
   })
   const queueSessionSave = (data: SessionData): Promise<void> => queueSessionWrite(async () => {
     const snapshotRevision = data.goal ? data.goal.objectiveRevision ?? 0 : undefined
     const durableRevision = durableGoalRef.current ? durableGoalRef.current.objectiveRevision ?? 0 : undefined
     if (!isObjectiveRevisionDurable(snapshotRevision, durableRevision)) return
-    await saveSession(data)
+    await saveSession({ parentSessionId: initialSession?.parentSessionId, ...data })
     durableGoalRef.current = data.goal ? structuredClone(data.goal) : null
   })
   const [messages, setMessages] = useState<Message[]>([])
@@ -723,8 +727,21 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const [toolCallCount, setToolCallCount] = useState(0)
   const [agentPhase, setAgentPhase] = useState<AgentPhase>('idle')
   const [interactionMode, setInteractionMode] = useState<InteractionMode>(initialSettings?.interaction?.defaultMode ?? DEFAULT_MODE)
-  const [queuedMessages, setQueuedMessages] = useState<PromptInput[]>([])
-  const scheduledQueuedInputRef = useRef<PromptInput | null>(null)
+  type QueuedInput = PromptInput & { goalEpoch?: number }
+  const [queuedMessages, renderQueue] = useState<QueuedInput[]>([])
+  const queueRef = useRef<QueuedInput[]>([])
+  const composerMemory = useRef<ComposerMemory>({})
+  // Acceptance is synchronous, even when several inputs arrive in a single React batch.
+  const setQueuedMessages = useCallback((action: QueuedInput[] | ((queue: QueuedInput[]) => QueuedInput[])) => {
+    queueRef.current = typeof action === 'function' ? action(queueRef.current) : action
+    renderQueue(queueRef.current)
+  }, [])
+  const takeQueuedMessage = (message: PromptInput) => {
+    if (!queueRef.current.includes(message)) return false
+    setQueuedMessages(queue => queue.filter(entry => entry !== message))
+    return true
+  }
+  const scheduledQueuedInputRef = useRef<QueuedInput | null>(null)
   const pendingObjectivePromptRef = useRef<PendingObjectivePrompt | null>(null)
   const pendingSteeringPromptRef = useRef<PendingSteeringPrompt | null>(null)
   const drainQueuedMessagesRef = useRef<() => void>(() => {})
@@ -759,7 +776,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         cwd: currentAgent.getWorkingDirectory(),
         model: currentAgent.model,
         provider: currentAgent.provider,
-        language: language ?? null,
+        language: languageRef.current,
         activeAgent: activeAgentRef.current,
         agentMessages,
         uiMessages: messagesRef.current,
@@ -779,7 +796,9 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   }, [selection, theme])
   const [showConfigMenu, setShowConfigMenu] = useState(false)
   const [showMobileQR, setShowMobileQR] = useState(false)
-  const [currentLanguage, setCurrentLanguage] = useState<string | null>(language ?? null)
+  const [currentLanguage, setCurrentLanguage] = useState<string | null>(initialSession?.language ?? language ?? null)
+  const languageRef = useRef(currentLanguage)
+  languageRef.current = currentLanguage
   const subagentsRef = useRef(useSubagents())
   const [subagentTick, setSubagentTick] = useState(0)
   const [taskDecorations, setTaskDecorations] = useState<Map<string, string>>(() => new Map())
@@ -947,7 +966,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   // its own scroll keys: wheel notches move 3 lines, PageUp/PageDown move half a
   // viewport. stickyScroll re-pins to the bottom once the user scrolls back down.
   useInput((_input, key, event) => {
-    if (toolPermissionState && (key.pageUp || key.pageDown)) return
+    if (toolPermissionState || planApprovalState || searchingTranscript) return
     const transcript = transcriptRef.current
     if (!transcript) return
     const halfPage = Math.max(1, Math.floor(transcript.getViewportHeight() / 2))
@@ -1302,8 +1321,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     const init = async () => {
       // Wait for async initialization (MCP tools, steering, AGENTS.md, DEEPSEEK.md) to complete
       await agent.readyPromise.catch(() => {})
-      if (language) {
-        agent.setLanguage(language)
+      if (languageRef.current) {
+        agent.setLanguage(languageRef.current)
       }
       if (enchant !== undefined) {
         agent.setPromptRefinerEnabled(enchant)
@@ -1367,6 +1386,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         queuedSubmitTimerRef.current = null
       }
       scheduledQueuedInputRef.current = null
+      if (goalContinuationTimerRef.current) clearTimeout(goalContinuationTimerRef.current)
       if (saveSessionTimerRef.current) {
         clearTimeout(saveSessionTimerRef.current)
         saveSessionTimerRef.current = null
@@ -1427,7 +1447,11 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       runBtw(question)
       return
     }
-    setQueuedMessages((q) => enqueue(q, { text: msg, images }))
+    const queue = queueRef.current
+    const accepted = enqueue(dropGoalContinuations(queue), { text: msg, images })
+    if (!accepted) return false
+    setQueuedMessages([...accepted, ...queue.filter(entry => entry.goalEpoch !== undefined)])
+    return true
   }, [runBtw])
 
   const drainQueuedMessages = useCallback(() => {
@@ -1437,7 +1461,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       const steering = pendingSteeringPromptRef.current
       if (pending?.dispatching || steering?.dispatching) return queue
       const priorityInput = pending?.input ?? steering?.input ?? null
-      const { next, remaining } = dequeueWithPriority(queue, priorityInput)
+      const { next, remaining } = dequeueWithPriority<QueuedInput>(queue, priorityInput)
       if (!next) return queue
       if (pending) pending.dispatching = true
       else if (steering) steering.dispatching = true
@@ -1445,6 +1469,15 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       queuedSubmitTimerRef.current = setTimeout(() => {
         queuedSubmitTimerRef.current = null
         if (scheduledQueuedInputRef.current === next) scheduledQueuedInputRef.current = null
+        if (next.goalEpoch !== undefined) {
+          const goal = getGoal()
+          if (agent.getObjectiveEpoch() !== next.goalEpoch || goal?.status !== 'active'
+            || goal.continuations >= (goal.maxContinuations ?? GOAL_MAX_CONTINUATIONS)) {
+            drainQueuedMessagesRef.current()
+            return
+          }
+          updateGoal({ continuations: goal.continuations + 1, updatedAt: new Date().toISOString() })
+        }
         if (!pending && steering) {
           void (async () => {
             while (activeAgentRunRef.current) {
@@ -1473,9 +1506,11 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           })()
           return
         }
-        const submit = () => { void handleSubmitRef.current?.(next.text, next.images) }
         if (!pending) {
-          submit()
+          // Local slash commands finish without Agent.onDone. Keep the rest of the queue moving.
+          void handleSubmitRef.current?.(next.text, next.images).then(() => {
+            if (!activeAgentRunRef.current && queueRef.current.length) drainQueuedMessagesRef.current()
+          })
           return
         }
         void pending.ready.then((durable) => {
@@ -1497,6 +1532,17 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     })
   }, [agent])
   drainQueuedMessagesRef.current = drainQueuedMessages
+
+  const scheduleGoalContinuation = useCallback((prompt: string, epoch: number) => {
+    if (goalContinuationTimerRef.current) clearTimeout(goalContinuationTimerRef.current)
+    goalContinuationTimerRef.current = setTimeout(() => {
+      goalContinuationTimerRef.current = null
+      if (agent.getObjectiveEpoch() !== epoch || getGoal()?.status !== 'active') return
+      setQueuedMessages(queue => [...dropGoalContinuations(queue), { text: prompt, goalEpoch: epoch }])
+      // Dispatch through the same dequeue as user input so the next turn cannot replay it.
+      if (!activeAgentRunRef.current) drainQueuedMessagesRef.current()
+    }, 200)
+  }, [agent])
 
   const handleModeChange = useCallback(() => {
     setInteractionMode((current) => {
@@ -1542,13 +1588,20 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
 
   const runAgent = useCallback(async (prompt: string, images: PromptImage[] = [], expectedObjectiveEpoch = agent.getObjectiveEpoch(), isSteeringTurn = false) => {
     if (expectedObjectiveEpoch !== agent.getObjectiveEpoch()) return
+    if (goalContinuationTimerRef.current && !isSteeringTurn) {
+      clearTimeout(goalContinuationTimerRef.current)
+      goalContinuationTimerRef.current = null
+    }
+    if (queueRef.current.some(item => item.goalEpoch !== undefined)) setQueuedMessages(dropGoalContinuations)
     const objectiveRevisionAtTurnStart = getGoal()?.objectiveRevision ?? 0
     const suggestionGeneration = ++suggestedReplyGenerationRef.current
     setSuggestedReply(undefined)
     turnStartedAtRef.current = Date.now()
     subagentsRef.current.clearResolved()
     setSubagentTick((tick) => tick + 1)
-    lastTurnTokenCountRef.current = agent.tokenCount
+    const turnStartTokens = agent.tokenCount
+    const goalCreatedAt = getGoal()?.createdAt
+    let accounted = false
     let tokenBuffer = ''
     let streamTextAccum = ''
     let thinkingAccum = ''
@@ -1805,7 +1858,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
                   cwd: agent.getWorkingDirectory(),
                   model: agent.model,
                   provider: agent.provider,
-                  language: language ?? null,
+                  language: languageRef.current,
                   activeAgent: agent.activeAgent,
                   agentMessages: agent.getRawMessages(),
                   uiMessages: current,
@@ -1820,14 +1873,15 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           import('../agent/goal.js').then(({ getGoal, updateGoal, buildContinuationPrompt, recordGoalTurnProgress, GOAL_MAX_CONTINUATIONS }) => {
             const activeGoal = getGoal()
             const maxTurns = activeGoal?.maxContinuations ?? GOAL_MAX_CONTINUATIONS
-            if (activeGoal?.status !== 'active') return
-            if (isSteeringTurn || agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return
-            const turnTokens = agent.tokenCount - lastTurnTokenCountRef.current
+            if (!activeGoal || activeGoal.createdAt !== goalCreatedAt || accounted || isSteeringTurn || agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return
+            accounted = true
+            const turnTokens = agent.tokenCount - turnStartTokens
             const now = new Date().toISOString()
             updateGoal({
               tokensUsed: activeGoal.tokensUsed + Math.max(0, turnTokens),
               updatedAt: now,
             })
+            if (activeGoal.status !== 'active') return
             if ((getGoal()?.objectiveRevision ?? 0) !== objectiveRevisionAtTurnStart) return
             const stalled = recordGoalTurnProgress(agent.getTurnModifiedFiles().length > 0 || agent.getTurnToolCallCount() > 0)
             if (stalled) {
@@ -1845,27 +1899,9 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               updateGoal({ status: 'budget_limited', updatedAt: new Date().toISOString() })
               setMessages((m) => [...m, { role: 'assistant', content: `⚠ Goal budget limit reached (${updated.tokensUsed}/${updated.tokenBudget} tokens). Goal paused.` }])
             } else {
-              updated.continuations++
-              const prompt = buildContinuationPrompt(updated, updated.continuations)
-              goalContinuationTimerRef.current = setTimeout(() => {
-                goalContinuationTimerRef.current = null
-                if (agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return
-                setQueuedMessages((q) => {
-                  if (agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return q.filter((message) => message.text !== prompt)
-                  const next = enqueue(q, { text: prompt })
-                  // Queue processing already ran earlier in onDone, so if
-                  // the queue was empty before this enqueue we must trigger
-                  // the dequeue ourselves.
-                  if (q.length === 0 && next.length > 0 && !queuedSubmitTimerRef.current) {
-                    queuedSubmitTimerRef.current = setTimeout(() => {
-                      queuedSubmitTimerRef.current = null
-                      if (agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return
-                      void handleSubmitRef.current!(next[0]!.text, next[0]!.images)
-                    }, 0)
-                  }
-                  return next
-                })
-              }, 200)
+              if (scheduledQueuedInputRef.current?.goalEpoch !== undefined || queueRef.current.some(entry => entry.goalEpoch !== undefined)) return
+              const prompt = buildContinuationPrompt(updated, updated.continuations + 1)
+              scheduleGoalContinuation(prompt, expectedObjectiveEpoch)
             }
           })
         },
@@ -1909,7 +1945,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       
       drainQueuedMessagesRef.current()
     }
-  }, [agent, sessionId, language, initialSession, providerConfig, showCompactBadge])
+  }, [agent, scheduleGoalContinuation, sessionId, language, initialSession, providerConfig, showCompactBadge])
 
   const generateSessionTitle = useCallback(() => {
     if (!sessionId) return
@@ -1919,7 +1955,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           ?.replace(/^[-*#`]+\s*/, '').replace(/^['"]|['"]$/g, '').replace(/[.!?]+$/, '').trim().slice(0, 80)
         if (!title) { titleRequestedRef.current = false; return }
         sessionTitleRef.current = title
-        void updateSessionTitle(sessionId, title, agent.getWorkingDirectory())
+        void queueSessionWrite(() => updateSessionTitle(sessionId, title, agent.getWorkingDirectory())).catch(() => {})
       })
       .catch(() => { titleRequestedRef.current = false })
   }, [agent, sessionId])
@@ -2012,6 +2048,21 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     if (!dispatched) return
   }, [runAgent, agent, generateSessionTitle, sessionId, setConfirmState])
   runWithPromptRef.current = runWithPrompt
+
+  async function saveGoalChange() {
+    if (!sessionId) return
+    try {
+      await queueSessionCheckpoint({
+        id: sessionId, createdAt: sessionCreatedAtRef.current, updatedAt: new Date().toISOString(),
+        title: sessionTitleRef.current ?? undefined, cwd: agent.getWorkingDirectory(),
+        provider: agent.provider, model: agent.model, activeAgent: agent.activeAgent,
+        language: languageRef.current, goal: persistedGoalSnapshot(), agentMessages: agent.getRawMessages(),
+        uiMessages: messagesRef.current, filesModified: agent.getFilesModified(),
+      })
+    } catch (error) {
+      setMessages(m => [...m, { role: 'assistant', content: 'Goal changed in memory only. Save failed. ' + String(error) }])
+    }
+  }
 
   const handleSubmit = useCallback(async (text: string, images: PromptImage[] = []) => {
     if (!text.trim()) return
@@ -2164,7 +2215,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           cwd: agent.getWorkingDirectory(),
           model: agent.model,
           provider: agent.provider,
-          language: language ?? null,
+          language: languageRef.current,
           activeAgent: agent.activeAgent,
           agentMessages: agent.getRawMessages(),
           uiMessages,
@@ -2405,7 +2456,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             }
           } else if (cmd.action === 'restore') {
             const result = await agent.restoreCheckpoint(cmd.id)
-            setMessages([{ role: 'assistant', content: result }])
+            setMessages(history => [...(result.ok ? [] : history), { role: 'assistant', content: result.message }])
           }
           return
         }
@@ -2421,16 +2472,16 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             return
           }
           const { listSessions } = await import('../agent/session.js')
-          const sessions = await listSessions()
+          const sessions = await listSessions(agent.getWorkingDirectory())
           if (!sessions.length) {
             setMessages((m) => [...m, { role: 'assistant', content: 'No saved sessions.' }])
           } else {
             const lines = sessions.slice(0, 10).map((s) => {
               const date = new Date(s.updatedAt).toLocaleString()
               const msgs = s.uiMessages.filter((m) => m.role === 'user').length
-              return `  ${s.title ?? s.uiMessages.find(m => m.role === 'user')?.content?.split('\n')[0] ?? 'New conversation'}  ${date}  ${msgs} messages  ${s.cwd}`
+              return `  ${s.id}  ${s.title ?? s.uiMessages.find(m => m.role === 'user')?.content?.split('\n')[0] ?? 'New conversation'}  ${date}  ${msgs} messages  ${s.cwd}`
             })
-            setMessages((m) => [...m, { role: 'assistant', content: `Recent sessions:\n${lines.join('\n')}\n\nResume: deepseek --resume <id>\nExport: /sessions export <id> [json|md]` }])
+            setMessages((m) => [...m, { role: 'assistant', content: `Recent sessions in this project:\n${lines.join('\n')}\n\nResume: deepseek --resume <id>\nExport: /sessions export <id> [json|md]` }])
           }
           return
         }
@@ -2448,12 +2499,13 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               cwd: agent.getWorkingDirectory(),
               model: agent.model,
               provider: agent.provider,
-              language: language ?? null,
+              language: languageRef.current,
               activeAgent: agent.activeAgent,
               agentMessages: agent.getRawMessages(),
               uiMessages: messagesRef.current,
               filesModified: agent.getFilesModified(),
             }
+            if (!saved) await queueSessionCheckpoint(source)
             const branch = await createSessionBranch({
               ...source,
               agentMessages: agent.getRawMessages(),
@@ -2461,7 +2513,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               cwd: agent.getWorkingDirectory(),
               model: agent.model,
               provider: agent.provider,
-              language: language ?? null,
+              language: languageRef.current,
               activeAgent: agent.activeAgent,
               filesModified: agent.getFilesModified(),
             }, cmd.title)
@@ -2902,9 +2954,12 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
                 `Goal: ${goal.objective}`,
                 `Status: ${statusLine}`,
                 `Tokens: ${goal.tokensUsed}${budgetLine}`,
-                `Turns: ${goal.continuations}/${maxTurns}`,
+                `Continuations: ${goal.continuations}/${maxTurns}`,
                 '',
-                `Commands: /goal edit, /goal pause, /goal resume, /goal clear, /revise <new objective>`,
+                goal.status === 'active' ? '/goal pause · /goal edit · /goal clear'
+                  : goal.status === 'paused' || goal.status === 'blocked' ? '/goal resume · /goal edit · /goal clear'
+                  : goal.status === 'complete' ? '/goal <new objective> · /goal clear'
+                  : '/goal clear to start a new goal',
               ].join('\n') }])
             }
             return
@@ -2917,8 +2972,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               return
             }
             const maxContinuations = cmd.maxContinuations ?? agent.settings.goal?.maxContinuations
-            const newGoal = createGoal(cmd.objective, undefined, maxContinuations)
-            const injection = `Execute the following goal: "${cmd.objective}". When every part is achieved, call update_goal with status "complete" and completion_summary that explicitly says the whole goal is done and gives evidence for each part. A separate reviewer using the current model will check the claim; if it rejects completion, continue working. If you are stuck on the same blocker for 3 consecutive turns, call update_goal with status "blocked" and describe the blocker.`
+            createGoal(cmd.objective, undefined, maxContinuations)
+            const injection = `Execute the following goal: "${cmd.objective}". When every part is achieved, call update_goal with status "complete" and completion_summary that explicitly says the whole goal is done and gives evidence for each part. A separate reviewer using the current model will check the claim; if it rejects completion, continue working. Report each stuck turn once with update_goal status "blocked" and describe the blocker. Three consecutive turns with the same blocker stop the goal.`
             await runWithPrompt(`/goal ${cmd.objective}`, injection, interactionMode, images, acceptedObjectiveEpoch)
             return
           }
@@ -2933,7 +2988,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           }
 
           if (cmd.action === 'pause') {
-            if (!goal) {
+            if (goal?.status !== 'active') {
               setMessages((m) => [...m, { role: 'assistant', content: 'No active goal to pause.' }])
             } else {
               if (goalContinuationTimerRef.current) {
@@ -2941,6 +2996,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
                 goalContinuationTimerRef.current = null
               }
               updateGoal({ status: 'paused', updatedAt: new Date().toISOString() })
+              setQueuedMessages(dropGoalContinuations)
+              await saveGoalChange()
               setMessages((m) => [...m, { role: 'assistant', content: `Goal paused: "${goal.objective}"` }])
             }
             return
@@ -2949,10 +3006,12 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           if (cmd.action === 'resume') {
             if (!goal) {
               setMessages((m) => [...m, { role: 'assistant', content: 'No goal to resume.' }])
+            } else if (goal.status === 'active') {
+              setMessages(m => [...m, { role: 'assistant', content: 'Goal is already active.' }])
             } else if (goal.status === 'complete') {
               setMessages((m) => [...m, { role: 'assistant', content: 'Goal is already complete. Use /goal <new objective> to set a new one.' }])
             } else if (goal.status === 'budget_limited' || goal.status === 'usage_limited') {
-              setMessages((m) => [...m, { role: 'assistant', content: `Goal is ${goal.status}. Use /goal <new objective> to set a new goal.` }])
+              setMessages((m) => [...m, { role: 'assistant', content: `Goal is ${goal.status}. Use /goal clear before starting a new goal.` }])
             } else {
               // Enforce the same limits as automatic continuation before resuming.
               const maxTurns = goal.maxContinuations ?? GOAL_MAX_CONTINUATIONS
@@ -2968,26 +3027,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               }
 
               const resumed = resumeGoal()
-              // Increment continuations so the displayed turn matches the scheduled turn.
-              updateGoal({ continuations: resumed.continuations + 1, updatedAt: new Date().toISOString() })
               const nextTurn = resumed.continuations + 1
               const prompt = buildContinuationPrompt(getGoal() ?? resumed, nextTurn)
               setMessages((m) => [...m, { role: 'assistant', content: `Goal resumed: "${resumed.objective}" (turn ${nextTurn}/${maxTurns})\n\nResuming...` }])
-              // Schedule continuation immediately
-              if (goalContinuationTimerRef.current) clearTimeout(goalContinuationTimerRef.current)
-              goalContinuationTimerRef.current = setTimeout(() => {
-                goalContinuationTimerRef.current = null
-                setQueuedMessages((q) => {
-                  const next = enqueue(q, { text: prompt })
-                  if (q.length === 0 && next.length > 0 && !queuedSubmitTimerRef.current) {
-                    queuedSubmitTimerRef.current = setTimeout(() => {
-                      queuedSubmitTimerRef.current = null
-                      void handleSubmitRef.current!(next[0]!.text, next[0]!.images)
-                    }, 0)
-                  }
-                  return next
-                })
-              }, 200)
+              scheduleGoalContinuation(prompt, acceptedObjectiveEpoch)
             }
             return
           }
@@ -3001,6 +3044,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
                 goalContinuationTimerRef.current = null
               }
               setGoal(null)
+              setQueuedMessages(dropGoalContinuations)
+              await saveGoalChange()
               setMessages((m) => [...m, { role: 'assistant', content: 'Goal cleared.' }])
             }
             return
@@ -3085,7 +3130,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           }
           const { resolve: resolvePath } = await import('path')
           const { statSync } = await import('fs')
-          const target = resolvePath(cmd.path.replace(/^~/, process.env.HOME ?? ''))
+          const target = resolvePath(agent.getWorkingDirectory(), cmd.path.replace(/^~/, process.env.HOME ?? ''))
           try {
             const s = statSync(target)
             if (!s.isDirectory()) {
@@ -3105,7 +3150,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             setMessages(m => [...m, { role: 'assistant', content: `✗ Cannot change directory: ${(error as Error).message}` }])
             return
           }
-          setMessages(m => [...m, { role: 'assistant', content: `cwd: ${target}` }])
+          setMessages(m => [...m, { role: 'assistant', content: `cwd: ${target}\nModel context restarted. Earlier messages remain visible.` }])
           return
         }
         case 'worktree': {
@@ -3227,7 +3272,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     }
 
     await runWithPrompt(text, text, interactionMode, images, acceptedObjectiveEpoch)
-  }, [agent, isLoading, onExit, runWithPrompt, runAgent, runBtw, interactionMode, focusedSubagent, handleQueue, sessionId, language, cancelConfirmations, cancelQueuedSubmit, planApprovalState])
+  }, [agent, scheduleGoalContinuation, isLoading, onExit, runWithPrompt, runAgent, runBtw, interactionMode, focusedSubagent, handleQueue, sessionId, language, cancelConfirmations, cancelQueuedSubmit, planApprovalState])
 
   // Keep ref in sync so the init effect always calls the latest handleSubmit
   handleSubmitRef.current = handleSubmit
@@ -3468,12 +3513,16 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     )
   }
 
-  const termRows = process.stdout.rows || 24
-  const termColumns = process.stdout.columns ?? 80
+  const termRows = terminalSize?.rows ?? process.stdout.rows ?? 24
+  const termColumns = terminalSize?.columns ?? process.stdout.columns ?? 80
   const largerPromptActive = Boolean(showModelSelector || showEffortSelector || askUserState || toolPermissionState || planApprovalState || confirmState || mcpElicitationState)
   const activityCount = countActiveActivities(subagentsRef.current.agents, activeWorkflowRuns)
   const activityAvailable = hasActivityToOpen(subagentsRef.current.agents, activeWorkflowRuns)
   const focusedAgent = focusedSubagent ? subagentsRef.current.agents.find(a => a.id === focusedSubagent.id) ?? null : null
+  const bindings = resolveKeybindings(interfaceSettings.keybindings ?? initialSettings?.keybindings)
+  const visibleMessages = focusedSubagent ? (focusedAgent?.messages ?? [])
+    : interfaceSettings.showThoughts === false ? messages.filter(message => message.role !== 'thinking') : messages
+  const userQueue = dropGoalContinuations(queuedMessages)
   const emptySessionActive = !focusedSubagent && !isLoading && !streamText && !thinkingText && !toolStatus && !btw && queuedMessages.length === 0 && !largerPromptActive
   const showAnimatedHome = alternateScreen && messages.length === 0 && emptySessionActive && !inputHasDraft && canShowHomeAnimation(termColumns, termRows)
 
@@ -3493,9 +3542,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       <TranscriptArea flexGrow={1} {...transcriptProps}>
         <Box flexDirection="column" flexGrow={alternateScreen ? 1 : 0}>
           <MessageList
-            messages={focusedSubagent
-              ? (focusedAgent?.messages ?? [])
-              : interfaceSettings.showThoughts === false ? messages.filter(message => message.role !== 'thinking') : messages}
+            cwd={agent.getWorkingDirectory()}
+            messages={visibleMessages}
             streamText={focusedSubagent ? '' : streamText}
             reducedMotion={interfaceSettings.reducedMotion === true}
             thinkingText={focusedSubagent ? '' : (interfaceSettings.showThoughts === false ? '' : thinkingText)}
@@ -3529,11 +3577,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               {`  ◌ ${focusedAgent.lastToolInfo ? `⚙ ${focusedAgent.lastToolInfo} · ` : ''}${focusedAgent.toolCount} tools${focusedAgent.tokens != null ? ` · ↓ ${focusedAgent.tokens >= 1000 ? `${(focusedAgent.tokens / 1000).toFixed(1)}k` : focusedAgent.tokens} tok` : ''}`}
             </Text>
           )}
-          {!focusedSubagent && isLoading && (interfaceSettings.reducedMotion
-            ? <Text dimColor>{agentPhase === 'refining' ? 'Refining…' : 'Working…'}</Text>
-            : <LoadingSpinner toolCallCount={toolCallCount} phase={agentPhase} activeTool={toolStatus && !toolStatus.done ? toolStatus.name : null} />)}
           {btw && <BtwSideQuestion btw={btw} theme={theme} onDismiss={() => { btwAbortRef.current?.abort(); setBtw(null) }} />}
-          {queuedMessages.length > 0 && <QueuedMessagesList messages={queuedMessages} />}
         </Box>
       </TranscriptArea>
       {alternateScreen && (
@@ -3546,7 +3590,13 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
 
       {/* Footer */}
       <Box flexDirection="column" flexShrink={0}>
-        {!focusedSubagent && <TodoPanel />}
+        {alternateScreen && !largerPromptActive && <FollowTranscript target={transcriptRef} count={visibleMessages.length} shortcut={bindings.followTranscript[0]} />}
+        {!focusedSubagent && isLoading && !largerPromptActive && (
+          <LoadingSpinner toolCallCount={toolCallCount} phase={agentPhase} activeTool={toolStatus && !toolStatus.done ? toolStatus.name : null}
+            reducedMotion={interfaceSettings.reducedMotion} abortKey={bindings.abort[0]} startedAt={turnStartedAtRef.current} />
+        )}
+        {!focusedSubagent && (!largerPromptActive || termRows >= 24) && <TodoPanel />}
+        {searchingTranscript && !largerPromptActive && !btw && <TranscriptSearch messages={visibleMessages} onClose={() => setSearchingTranscript(false)} />}
         {mcpElicitationPrompt}
         {btw ? (
           <Text dimColor>{isLoading ? 'The main agent is still working.' : 'Side question active.'}</Text>
@@ -3609,6 +3659,11 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             isLoading={isLoading}
             toolCallCount={toolCallCount}
             onAbort={handleAbort}
+            onSearchTranscript={() => setSearchingTranscript(true)}
+            onFollowTranscript={() => transcriptRef.current?.scrollToBottom()}
+            memory={composerMemory.current}
+            queue={focusedSubagent ? [] : userQueue}
+            onTakeQueued={takeQueuedMessage}
             onQueue={focusedSubagent ? (t, queuedImages) => void handleSubmit(t, queuedImages) : handleQueue}
             phase={agentPhase}
             contextPct={contextPct}
@@ -3623,7 +3678,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             activityAvailable={activityAvailable}
             onActivityOpen={() => setActivityOpen(true)}
             onAgentsOpen={focusedSubagent || !onSwitchSession ? undefined : () => setAgentsOpen(true)}
-            isActive={!activityOpen}
+            isActive={!activityOpen && !searchingTranscript}
             onExit={onExit}
             placeholderOverride={focusedSubagent ? `Message @${focusedSubagent.agentName ?? 'subagent'}…` : undefined}
             keybindings={interfaceSettings.keybindings ?? initialSettings?.keybindings}
@@ -3636,7 +3691,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           />
         ) : null}
         {fullMode && <FullModeBar theme={theme} />}
-        <StatusBar tokenCount={tokenCount} model={agent.model} activeAgent={activeAgent} provider={agent.provider} contextPct={contextPct} interactionMode={interactionMode} theme={theme} items={interfaceSettings.statusBar} narrowPriority={interfaceSettings.narrowPriority} compactBadge={compactBadge} activityCount={activityCount} agentsHint={Boolean(onSwitchSession) && !focusedSubagent} browser={browserStatus} />
+        <StatusBar cwd={agent.getWorkingDirectory()} tokenCount={tokenCount} model={agent.model} activeAgent={activeAgent} provider={agent.provider} contextPct={contextPct} interactionMode={interactionMode} theme={theme} items={interfaceSettings.statusBar} narrowPriority={interfaceSettings.narrowPriority} compactBadge={compactBadge} activityCount={activityCount} agentsHint={Boolean(onSwitchSession) && !focusedSubagent} browser={browserStatus} />
         {!btw && !showModelSelector && !showEffortSelector && !askUserState && !toolPermissionState && !planApprovalState && !confirmState && !mcpElicitationState && (
           <ActivityFooter
             agents={subagentsRef.current.agents}
@@ -3802,31 +3857,65 @@ export function ToolPermissionPrompt({
 }) {
   const colors = useThemeColors()
   const [selected, setSelected] = useState(0)
-  const [showWorkflowCode, setShowWorkflowCode] = useState(false)
+  const [details, setDetails] = useState(false)
+  const size = useContext(TerminalSizeContext)
+  const rows = size?.rows ?? process.stdout.rows ?? 24
+  const narrow = rows < 22 || (size?.columns ?? process.stdout.columns ?? 80) < 72
   const batchDetailsRef = useRef<ScrollBoxHandle | null>(null)
   const isBrowserBatch = request.toolName === 'browser' && (request.args as Record<string, unknown>).action === 'batch'
   const options = permissionOptions(request)
   const rejectKey = options.find(option => option.result === 'reject')?.key
 
   const choose = (option: typeof options[number]) => {
-    if (!('result' in option) || !option.result) { setShowWorkflowCode(value => !value); return }
+    if (!('result' in option) || !option.result) { setDetails(true); return }
     onDecide(option.result)
   }
 
   useInput((input: string, key: Key, event) => {
     if (key.ctrl && input === 'c') { onDecide('deny'); return }
-    if (isBrowserBatch && key.pageUp) { batchDetailsRef.current?.scrollBy(-3); event.stopImmediatePropagation(); return }
-    if (isBrowserBatch && key.pageDown) { batchDetailsRef.current?.scrollBy(3); event.stopImmediatePropagation(); return }
+    if (key.isPasted) return
+    if (key.escape) { onDecide('deny'); return }
+    if (input === 'v' || (details && key.return)) { setDetails(!details); return }
+    if (batchDetailsRef.current && key.pageUp) { batchDetailsRef.current?.scrollBy(-3); event.stopImmediatePropagation(); return }
+    if (batchDetailsRef.current && key.pageDown) { batchDetailsRef.current?.scrollBy(3); event.stopImmediatePropagation(); return }
+    if (details) {
+      if (key.upArrow || key.downArrow) batchDetailsRef.current?.scrollBy(key.upArrow ? -1 : 1)
+      return
+    }
     const option = options.find(option => option.key === input)
     if (option) { choose(option); return }
     if (key.upArrow) { setSelected((i) => (i - 1 + options.length) % options.length); return }
     if (key.downArrow) { setSelected((i) => (i + 1) % options.length); return }
     if (key.return) { choose(options[selected]!); return }
-    if (key.escape) { onDecide('deny'); return }
   })
 
-  const summary = toolPermissionSummary(request)
-  const reason = toolPermissionReason(request)
+  const summary = String(redactSecrets(toolPermissionSummary(request)))
+  const reason = String(redactSecrets(toolPermissionReason(request)))
+  if (details) {
+    const payload = JSON.stringify(redactSecrets(request.args), null, 2)
+    return <Box flexDirection="column" paddingX={1}>
+      <Text bold color={colors.primary} wrap="truncate-end">Review · {request.toolName}</Text>
+      <ScrollBox ref={batchDetailsRef} height={Math.max(1, Math.min(rows - 6, 22))} flexDirection="column">
+        <Text wrap="wrap">{reason + '\n' + payload}</Text>
+      </ScrollBox>
+      <Text color={colors.textDim}>↑↓ PgUp/Dn · v back · Esc deny</Text>
+    </Box>
+  }
+  if (narrow) {
+    return <Box flexDirection="column" paddingX={1}>
+      <Text bold color={colors.warning} wrap="truncate-end">Confirm · {request.toolName}</Text>
+      {isBrowserBatch && rows >= 14
+        ? <ScrollBox ref={batchDetailsRef} height={4} flexDirection="column">
+            {summary.split('\n').map((line, i) => <Text key={i}>{line}</Text>)}
+          </ScrollBox>
+        : <Text wrap="truncate-middle">{summary.replace(/\s+/g, ' ')}</Text>}
+      {rows >= 12 && <Text color={colors.warning} wrap="truncate-end">{reason}</Text>}
+      {options.map((option, index) => <Text key={option.key} color={index === selected ? colors.primary : colors.text} wrap="truncate-end">
+        {index === selected ? '› ' : '  '}[{option.key}] {option.label}
+      </Text>)}
+      <Text color={colors.textDim}>↑↓ · Enter · v details · Esc deny</Text>
+    </Box>
+  }
 
   return (
     <Box flexDirection="column" marginTop={1} marginBottom={1}>
@@ -3854,14 +3943,8 @@ export function ToolPermissionPrompt({
           </Box>
         ))}
       </Box>
-      {showWorkflowCode && request.reason === 'workflow' && (
-        <Box borderStyle="round" borderColor={colors.rule} paddingLeft={1} paddingRight={1} marginTop={1} flexDirection="column">
-          <Text color={colors.textDim}>workflow.js</Text>
-          <Text>{String((request.args as Record<string, unknown>).script ?? '')}</Text>
-        </Box>
-      )}
       <Box marginLeft={2}>
-        <Text color={colors.textDim}>{`  ↑↓ navigate${isBrowserBatch ? '  ·  PgUp/PgDn details' : ''}  ·  Enter confirm  ·  Esc stop turn  ·  [3] stop turn${rejectKey ? `  ·  [${rejectKey}] skip action and continue` : ''}`}</Text>
+        <Text color={colors.textDim}>{`  v full details · ↑↓ navigate${isBrowserBatch ? '  ·  PgUp/PgDn details' : ''}  ·  Enter confirm  ·  Esc stop turn  ·  [${options.find(o => o.result === 'deny')?.key}] stop turn${rejectKey ? `  ·  [${rejectKey}] skip action and continue` : ''}`}</Text>
       </Box>
     </Box>
   )

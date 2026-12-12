@@ -5,8 +5,8 @@ const command: Command = {
   name: 'btw',
   aliases: [],
   description: 'Ask a quick side question without interrupting the agent',
-  parse(args) {
-    return { type: 'btw', question: args.join(' ') }
+  parse(args, raw = args.join(' ')) {
+    return { type: 'btw', question: raw }
   },
 }
 

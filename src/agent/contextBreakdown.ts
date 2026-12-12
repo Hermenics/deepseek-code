@@ -77,7 +77,12 @@ export function estimateContextBreakdown(input: ContextSnapshotInput): ContextBr
   let userAssistantChars = 0
   let toolResultChars = 0
 
+  let countedSeed = false
   for (const msg of messages) {
+    if (!countedSeed && msg.role === 'system' && msg.content === systemPrompt) {
+      countedSeed = true
+      continue
+    }
     const contentLen = typeof msg.content === 'string' ? msg.content.length : 0
     const toolCallsLen = msg.tool_calls ? JSON.stringify(msg.tool_calls).length : 0
     const reasoningLen = typeof msg.reasoning_content === 'string' ? msg.reasoning_content.length : 0
@@ -106,14 +111,22 @@ export function estimateContextBreakdown(input: ContextSnapshotInput): ContextBr
     }
   }
 
-  const distribute = (chars: number): number => Math.round((chars / totalChars) * contextUsage)
+  // Round cumulative boundaries so the partitions always sum to the reported total.
+  let charsSeen = 0
+  let allocated = 0
+  function distribute(chars: number): number {
+    charsSeen += chars
+    const boundary = Math.round(charsSeen / totalChars * contextUsage)
+    const tokens = boundary - allocated
+    allocated = boundary
+    return tokens
+  }
 
   const systemTokens = distribute(systemPromptChars)
   const memoryTokens = distribute(memoryChars)
   const toolsTokens = distribute(toolsChars)
   const toolResultTokens = distribute(toolResultChars)
-  // Messages gets the remainder to ensure exact sum
-  const messagesTokens = contextUsage - systemTokens - memoryTokens - toolsTokens - toolResultTokens
+  const messagesTokens = contextUsage - allocated
 
   const categories: ContextCategory[] = []
 
@@ -174,18 +187,13 @@ export function formatContextBreakdown(breakdown: ContextBreakdown): string {
   lines.push(`Context: ${breakdown.usagePercent.toFixed(1)}% (${usedStr} / ${limitStr} tokens)`)
   lines.push('')
   lines.push('  (proportional estimates — total is exact from provider)')
-  lines.push('')
+  lines.push('Estimated share of total capacity')
 
   for (const cat of breakdown.categories) {
-    const barFilled = cat.name === 'Free'
-      ? Math.round((cat.tokens / breakdown.limit) * BAR_WIDTH)
-      : Math.round((cat.tokens / breakdown.limit) * BAR_WIDTH)
-    const filled = Math.min(barFilled, BAR_WIDTH)
-    const empty = BAR_WIDTH - filled
-    const bar = '█'.repeat(filled) + '░'.repeat(empty)
-    const pct = cat.name === 'Free'
-      ? `${((cat.tokens / breakdown.limit) * 100).toFixed(0)}%`
-      : `${cat.percent.toFixed(0)}%`
+    const share = breakdown.limit > 0 ? cat.tokens / breakdown.limit : 0
+    const filled = Math.min(Math.round(share * BAR_WIDTH), BAR_WIDTH)
+    const bar = '█'.repeat(filled) + '░'.repeat(BAR_WIDTH - filled)
+    const pct = (share * 100).toFixed(0) + '%'
     const tokStr = cat.tokens.toLocaleString().padStart(10)
     const name = cat.name.padEnd(14)
     lines.push(`  ${name} ${bar}  ${pct.padStart(4)}  ${tokStr}`)

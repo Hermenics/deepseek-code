@@ -1,4 +1,8 @@
-import { useState, useEffect, useRef } from 'react'
+import type { PromptInput } from '../../types/input.js'
+import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js'
+import { MAX_QUEUE_SIZE } from '../queueLogic.js'
+import { truncateMessage } from './QueuedMessagesList.js'
+import { useState, useEffect, useRef, useContext, useLayoutEffect } from 'react'
 import useInput from '../../ink/hooks/use-input.js'
 import type { Key } from '../../ink/events/input-event.js'
 import { loadInputHistory } from '../../agent/inputHistory.js'
@@ -32,6 +36,17 @@ import { insertDroppedPath, normalizeDroppedPath } from './fileDrop.js'
 import type { KeybindingsSettings } from '../../settings/types.js'
 import { resolveKeybindingAction, resolveKeybindings } from './keybindings.js'
 import { useTheme, useThemeColors } from '../design-system/ThemeProvider.js'
+
+interface Draft {
+  cursor: Cursor
+  texts: string[]
+  images: PromptImage[]
+}
+
+export interface ComposerMemory {
+  current?: Draft
+  saved?: Draft
+}
 
 // Aggregate limits for images attached to one prompt (base64-encoded size)
 const MAX_IMAGE_COUNT = 20
@@ -90,6 +105,11 @@ export function InputBox({
   onAbort,
   onExit,
   onQueue,
+  memory,
+  queue = [],
+  onTakeQueued,
+  onSearchTranscript,
+  onFollowTranscript,
   phase: _phase = 'idle',
   contextPct = 0,
   agentLabel = 'deepseek',
@@ -115,7 +135,12 @@ export function InputBox({
   toolCallCount: number
   onAbort?: () => void
   onExit?: () => void
-  onQueue?: (text: string, images?: PromptImage[]) => void
+  onQueue?: (text: string, images?: PromptImage[]) => boolean | void
+  memory?: ComposerMemory
+  queue?: PromptInput[]
+  onTakeQueued?: (entry: PromptInput) => boolean
+  onSearchTranscript?: () => void
+  onFollowTranscript?: () => void
   phase?: AgentPhase
   contextPct?: number
   agentLabel?: string
@@ -140,13 +165,30 @@ export function InputBox({
 }) {
   const theme = useTheme()
   const colors = useThemeColors()
-  const cols = process.stdout.columns ?? 80
+  const size = useContext(TerminalSizeContext)
+  const cols = size?.columns ?? process.stdout.columns ?? 80
   const inputCols = cols - 4 // rounded border + paddingX of InputChrome
   // Same wrap as InputLine draws (+1: Cursor.fromText reserves a cell), so ↑/↓ reach history only from the first/last drawn line.
   const cursorCols = inputWrapWidth(inputCols) + 1
-  const [cursor, setCursor] = useState(() => Cursor.fromText('', cursorCols))
-  const [pastedTexts, setPastedTexts] = useState<string[]>([])
-  const [pastedImages, setPastedImages] = useState<PromptImage[]>([])
+  const [cursor, setCursor] = useState(() => memory?.current?.cursor ?? Cursor.fromText('', cursorCols))
+  const [pastedTexts, setPastedTexts] = useState<string[]>(memory?.current?.texts ?? [])
+  const [pastedImages, setPastedImages] = useState<PromptImage[]>(memory?.current?.images ?? [])
+  const [saved, setSaved] = useState<Draft | undefined>(memory?.saved)
+  const [queueSelection, setQueueSelection] = useState<PromptInput>()
+  const [queueFull, setQueueFull] = useState(false)
+  useLayoutEffect(() => {
+    if (memory) {
+      memory.current = { cursor, texts: pastedTexts, images: pastedImages }
+      memory.saved = saved
+    }
+  }, [memory, cursor, pastedTexts, pastedImages, saved])
+  useEffect(() => {
+    setCursor(old => old.measuredText.columns === cursorCols - 1 ? old : Cursor.fromText(old.text, cursorCols, old.offset))
+  }, [cursorCols])
+  useEffect(() => {
+    if (queue.length < MAX_QUEUE_SIZE) setQueueFull(false)
+    if (queueSelection && !queue.includes(queueSelection)) setQueueSelection(undefined)
+  }, [queue, queueSelection])
   const [imageNotice, setImageNotice] = useState<string | null>(null)
   const [selectedIdx, setSelectedIdx] = useState(0)
   const [argumentSelectedIdx, setArgumentSelectedIdx] = useState(0)
@@ -276,8 +318,7 @@ export function InputBox({
       historyRef.current.reset()
     },
     onPasteInline: (text: string) => {
-      const lines = text.replace(/\r\n/g, '\n').split('\n')
-      updateCursor(cursor.insert(lines.length > 1 ? lines.join(' ') : text))
+      updateCursor(cursor.insert(text.replace(/\r\n?/g, '\n')))
       setSelectedIdx(0)
       historyRef.current.reset()
     },
@@ -336,11 +377,47 @@ export function InputBox({
     const text = value.trim()
     if (!text) return
     if (/^\/workflows(?:\s|$)|^\/workflow\s+(?:pause|resume|stop)\b|^\/browser(?:\s|$)/.test(text)) submitPrompt(text, images)
-    else if (images.length > 0) onQueue?.(text, images)
-    else onQueue?.(text)
+    else if (!onQueue || (images.length > 0 ? onQueue(text, images) : onQueue(text)) === false) {
+      setQueueFull(true)
+      return false
+    }
+    return true
+  }
+
+  const restoreDraft = (draft?: Draft) => {
+    bufferRef.current = new InputBuffer()
+    historyRef.current.reset()
+    setSelectedIdx(0)
+    setQueueFull(false)
+    setPastedImages(draft?.images ?? [])
+    setPastedTexts(draft?.texts ?? [])
+    updateCursor(Cursor.fromText(draft?.cursor.text ?? '', cursorCols, draft?.cursor.offset ?? 0))
   }
 
   useInput((input: string, key: Key) => {
+    if (queueSelection) {
+      if (key.isPasted) return
+      const index = queue.indexOf(queueSelection)
+      if (index < 0 || key.escape) { setQueueSelection(undefined); return }
+      if (key.upArrow || key.downArrow) {
+        setQueueSelection(queue[(index + (key.upArrow ? -1 : 1) + queue.length) % queue.length])
+        return
+      }
+      if (key.ctrl && input === 'c') { setQueueSelection(undefined); return }
+      if (key.return || key.delete) {
+        if (key.return && saved && cursor.text) {
+          setImageNotice('A draft is already saved. Send or clear the current draft first.')
+          return
+        }
+        if (onTakeQueued?.(queueSelection) && key.return) {
+          if (cursor.text) setSaved({ cursor, texts: pastedTexts, images: pastedImages })
+          const { text, images } = queueSelection
+          restoreDraft({ cursor: Cursor.fromText(text, cursorCols, text.length), texts: [], images: images ?? [] })
+        }
+        setQueueSelection(undefined)
+      }
+      return
+    }
     // Bracketed paste from terminal (Ctrl+Shift+V or middle-click)
     if (key.isPasted) {
       const droppedPath = normalizeDroppedPath(input)
@@ -355,6 +432,18 @@ export function InputBox({
     const keyEvent = inkKeyToKeyEvent(key, input)
     const action = resolveKeybindingAction(keyEvent, resolvedKeybindings)
 
+    if (action === 'manageQueue') {
+      if (queue.length) setQueueSelection(queue[0])
+      else setImageNotice('Queue is empty.')
+      return
+    }
+    if (action === 'swapDraft') {
+      setSaved(cursor.text ? { cursor, texts: pastedTexts, images: pastedImages } : undefined)
+      restoreDraft(saved)
+      return
+    }
+    if (action === 'searchTranscript') { onSearchTranscript?.(); return }
+    if (action === 'followTranscript') { onFollowTranscript?.(); return }
     if (action === 'cycleMode' || input === '\x1b[Z') {
       onModeChange?.()
       return
@@ -493,7 +582,7 @@ export function InputBox({
     if (isLoading && action === 'submit') {
       const submitted = prepareSubmittedPrompt(cursor.text)
       if (submitted.text.trim()) {
-        submitOrQueueWhileLoading(submitted.text, submitted.images)
+        if (!submitOrQueueWhileLoading(submitted.text, submitted.images)) return
         updateCursor(Cursor.fromText('', cursorCols))
         setPastedTexts([])
         setPastedImages([])
@@ -511,7 +600,7 @@ export function InputBox({
         if (chunk.action === 'submit') {
           const submitted = prepareSubmittedPrompt(chunk.cursor.text)
           if (isLoading) {
-            if (submitted.text.trim()) submitOrQueueWhileLoading(submitted.text, submitted.images)
+            if (submitted.text.trim() && !submitOrQueueWhileLoading(submitted.text, submitted.images)) return
           } else {
             submitPrompt(submitted.text, submitted.images)
           }
@@ -540,7 +629,7 @@ export function InputBox({
           const full = cursor.text
           const submitted = prepareSubmittedPrompt(full)
           if (isLoading) {
-            if (submitted.text.trim()) submitOrQueueWhileLoading(submitted.text, submitted.images)
+            if (submitted.text.trim() && !submitOrQueueWhileLoading(submitted.text, submitted.images)) return
           } else {
             submitPrompt(submitted.text, submitted.images)
           }
@@ -569,7 +658,7 @@ export function InputBox({
     if (result.action === 'submit') {
       const submitted = prepareSubmittedPrompt(cursor.text)
       if (isLoading) {
-        if (submitted.text.trim()) submitOrQueueWhileLoading(submitted.text, submitted.images)
+        if (submitted.text.trim() && !submitOrQueueWhileLoading(submitted.text, submitted.images)) return
       } else {
         submitPrompt(submitted.text, submitted.images)
       }
@@ -618,6 +707,16 @@ export function InputBox({
 
   return (
     <Box flexDirection="column">
+      {!queueSelection && !matches.length && /^\/[^\s/]+$/.test(cursor.text) && cursor.offset === cursor.text.length && resolvedKeybindings.killToStart[0] &&
+        <Text color={colors.textDim} wrap="truncate-end"> No matches · {resolvedKeybindings.killToStart[0]} clear</Text>}
+      {queueSelection && <Box flexDirection="column" paddingX={1}>
+        <Text color={colors.primary} wrap="truncate-end">› {queue.indexOf(queueSelection) + 1}/{queue.length} {truncateMessage(queueSelection.text.replace(/\s+/g, ' '))}</Text>
+        <Text color={colors.textDim} wrap="truncate-end">↑↓ · Enter edit · Del remove · Esc</Text>
+      </Box>}
+      {!queueSelection && queue.length > 0 && <Text color={queueFull ? colors.warning : colors.textDim} wrap="truncate-end">
+        {queueFull ? ' Queue full · Draft kept' : ' Queued ' + queue.length + '/' + MAX_QUEUE_SIZE} · {resolvedKeybindings.manageQueue[0]} edit
+      </Text>}
+      {saved && <Text color={colors.textDim}> Draft saved · {resolvedKeybindings.swapDraft[0]} swap</Text>}
       <Box flexDirection="column" position="relative">
         <InputChrome
           columns={cols}
@@ -629,6 +728,7 @@ export function InputBox({
         >
           <InputLine
             cursor={cursor}
+            maxVisibleLines={Math.max(1, Math.min(10, (size?.rows ?? 24) - 9))}
             columns={inputCols}
             placeholder={placeholder}
             ghostText={ghost?.text}
@@ -647,7 +747,7 @@ export function InputBox({
         </InputChrome>
 
         {/* Fullscreen overlays the transcript; inline mode has no rows above the input to spare (an empty chat would cover the header), so the list goes in flow below it. */}
-        {dropdown && (isFullscreenActive()
+        {!queueSelection && dropdown && (isFullscreenActive()
           ? <Box position="absolute" bottom="100%" width="100%" opaque>{dropdown}</Box>
           : dropdown)}
       </Box>

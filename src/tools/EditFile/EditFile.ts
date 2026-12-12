@@ -67,7 +67,7 @@ export const EditFile: Tool = {
         items: {
           type: 'object',
           properties: {
-            line: { type: 'number', description: '1-indexed line number' },
+            line: { type: 'integer', minimum: 1, description: '1-indexed line number' },
             old: { type: 'array', items: { type: 'string' }, description: 'Substrings to find' },
             new: { type: 'array', items: { type: 'string' }, description: 'Replacement strings' },
           },
@@ -103,7 +103,9 @@ export const EditFile: Tool = {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       return JSON.stringify({ error: `File not found: ${filePath}` })
     }
-    const content = sourceBytes.toString('utf-8')
+    let content: string
+    try { content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(sourceBytes) }
+    catch { return JSON.stringify({ error: 'Cannot edit a file with invalid UTF-8.' }) }
     const expectedFileVersion = context?.expectedFileVersion ?? {
       exists: true,
       hash: createHash('sha256').update(sourceBytes).digest('hex'),
@@ -117,7 +119,7 @@ export const EditFile: Tool = {
       if (edit.old.length !== edit.new.length) {
         return JSON.stringify({ error: `Line ${edit.line}: old.length (${edit.old.length}) must equal new.length (${edit.new.length})` })
       }
-      if (edit.line < 1 || edit.line > lines.length) {
+      if (!Number.isSafeInteger(edit.line) || edit.line < 1 || edit.line > lines.length) {
         return JSON.stringify({ error: `Line ${edit.line} out of range (file has ${lines.length} lines)` })
       }
       const lineContent = lines[edit.line - 1]

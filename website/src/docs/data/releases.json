@@ -2,6 +2,13 @@
   {
     "version": "Unreleased",
     "changes": [
+      "Added: Ctrl+G edits queued prompts, Ctrl+T swaps drafts, Ctrl+R searches messages and Ctrl+L returns to the latest output in fullscreen. Press v to review a tool request before deciding.",
+      "Changed: Model, theme and session pickers adapt to smaller terminals. The status bar follows the active workspace and /sessions shows IDs for that project.",
+      "Fixed: A full queue keeps the unsent draft. Pasting preserves line breaks and cursor movement keeps emoji intact.",
+      "Fixed: Goals count each continuation once, track blockers across turns and include final usage. Goal commands validate limits and preserve the objective text.",
+      "Fixed: Branching preserves its source, failed restores leave the conversation visible and session exports replace files privately.",
+      "Fixed: File reads, byte recovery, context percentages, workflow identities, Bedrock stream failures and test counts handle more edge cases.",
+      "Fixed: Kernel events retain sequence numbers after cleanup. Task dependencies, leases, path claims and queued messages stay consistent across sessions and restarts.",
       "Fixed: The demo recorder can stage its refreshed GIF and MP4 after a version bump.",
       "Fixed: Directory listings distinguish a full page from a truncated one. Ignore rules also apply to workspace names beginning with two dots.",
       "Changed: Glob searches bound concurrent filesystem checks. The terminal reuses Unicode character boundaries for cursor navigation. The website loads its documentation bundle when a reader opens the docs."

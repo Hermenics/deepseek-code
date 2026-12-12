@@ -100,7 +100,7 @@ function normalizeTextSummaryLine(line: string): string {
 /** Accept pytest's terminal footer, not arbitrary `N passed` output from a different runner. */
 function isPytestTerminalSummary(line: string): boolean {
   const normalized = normalizeTextSummaryLine(line)
-  return /^\s*\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed)(?:,\s*\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed))*\s+in\s+[\d.]+s\s*$/i.test(normalized)
+  return /^\s*\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed)(?:,\s*\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?))*\s+in\s+[\d.]+s\s*$/i.test(normalized)
 }
 
 /**

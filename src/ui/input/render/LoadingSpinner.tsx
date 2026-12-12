@@ -1,4 +1,4 @@
-import { useClock } from '../../clock.js'
+import { useState, useEffect } from 'react'
 import Box from '../../../ink/components/Box.js'
 import Text from '../../../ink/components/Text.js'
 import { useThemeColors } from '../../design-system/ThemeProvider.js'
@@ -83,20 +83,29 @@ interface LoadingSpinnerProps {
   phase: 'idle' | 'thinking' | 'refining' | 'tool_calling' | 'executing'
   /** Tool currently in flight, if any — drives the tool-specific pun. */
   activeTool?: string | null
+  reducedMotion?: boolean
+  startedAt?: number | null
+  abortKey?: string
 }
 
 /** Renders the working indicator: a clock-driven spinner glyph, a phase- or tool-specific message and a Ctrl+C hint. */
-export function LoadingSpinner({ toolCallCount, phase, activeTool }: LoadingSpinnerProps) {
+export function LoadingSpinner({ toolCallCount, phase, activeTool, startedAt, reducedMotion, abortKey }: LoadingSpinnerProps) {
   const colors = useThemeColors()
-  const tick = useClock()
-  const isRefining = phase === 'refining'
-  const msg = pickLoadingMessage(phase, toolCallCount, activeTool)
-
+  const [mounted] = useState(Date.now)
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  const seconds = Math.max(0, Math.floor((now - (startedAt ?? mounted)) / 1000))
+  const activity = activeTool || (phase === 'refining' ? 'Refining' : 'Working')
   return (
-    <Box flexDirection="row" gap={1} paddingLeft={1}>
-      <Text color={isRefining ? colors.h3 : colors.primary}>{SPINNER[tick % SPINNER.length]}</Text>
-      <Text color={colors.textDim}>{msg}</Text>
-      <Text color={colors.textSubtle}>{' ·  Ctrl+C to cancel'}</Text>
+    <Box flexDirection="row" gap={1} paddingX={1}>
+      <Text color={colors.primary}>{reducedMotion ? '·' : SPINNER[seconds % SPINNER.length]}</Text>
+      <Box flexGrow={1} flexShrink={1}>
+        <Text color={colors.textDim} wrap="truncate-end">{activity} · {pickLoadingMessage(phase, toolCallCount, activeTool)}</Text>
+      </Box>
+      <Text color={colors.textSubtle}>{seconds}s{abortKey ? ' · ' + abortKey + ' stop' : ''}</Text>
     </Box>
   )
 }

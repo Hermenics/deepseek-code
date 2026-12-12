@@ -81,8 +81,7 @@ export default function SessionExport() {
           <CodeBlock lang="bash">{"$ deepseek --resume\n# ↑/↓ selects a saved session; each card displays its 12-character ID\n\n# A clean exit also prints:\nResume this session:\ndeepseek --resume a1b2c3d4e5f6"}</CodeBlock>
           <p>
             Type <code className="inline">/sessions</code> inside the CLI to see up to ten recent saved sessions
-            across workspaces, with title, date, user-message count and working directory. The picker is the
-            clearest way to copy the exact ID for the current project.
+            in the active workspace. Each entry includes its ID, title, update time, user-message count and working directory.
           </p>
           <p>
             Press <code className="inline">Left</code> on an empty prompt to open the command center when you

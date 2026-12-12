@@ -357,7 +357,7 @@ function MessageItem({ message: m, theme, agentLabel: _agentLabel, showDiffs = t
 }
 
 /** Transcript context; the welcome animation replaces the static mascot only when it can fit. */
-export function Header({ provider, agentName, theme = 'dark', showMascot = false, reducedMotion = false }: { provider: string; agentName: string | null; theme?: ThemeName; showMascot?: boolean; reducedMotion?: boolean }) {
+export function Header({ cwd = process.cwd(), provider, agentName, theme = 'dark', showMascot = false, reducedMotion = false }: { cwd?: string; provider: string; agentName: string | null; theme?: ThemeName; showMascot?: boolean; reducedMotion?: boolean }) {
   const colors = getThemeColors(theme)
   const cols = process.stdout.columns ?? 80
   const isNarrow = cols < 60
@@ -372,7 +372,7 @@ export function Header({ provider, agentName, theme = 'dark', showMascot = false
           {agentName && <Text color={colors.h3} wrap="truncate">{`[${agentName}]`}</Text>}
           {!isNarrow && <Box flexDirection="row" gap={1}>
             <Text color={colors.textDim}>cwd:</Text>
-            <Text color={colors.info} wrap="truncate-middle">{process.cwd()}</Text>
+            <Text color={colors.info} wrap="truncate-middle">{cwd}</Text>
           </Box>}
           <Text color={colors.textDim}>{isNarrow ? '/help · /quit' : '@ files · / commands · /help'}</Text>
         </Box>
@@ -390,7 +390,7 @@ export function Header({ provider, agentName, theme = 'dark', showMascot = false
       {!isNarrow && (
         <Box flexDirection="row" gap={1}>
           <Text color={colors.textDim}>cwd:</Text>
-          <Text color={colors.info} wrap="truncate-middle">{process.cwd()}</Text>
+          <Text color={colors.info} wrap="truncate-middle">{cwd}</Text>
         </Box>
       )}
       {cols < 70 && <Text color={colors.textDim}>{isNarrow ? '/help · /quit' : '@ files · / commands · /help'}</Text>}
@@ -399,7 +399,7 @@ export function Header({ provider, agentName, theme = 'dark', showMascot = false
 }
 
 /** Renders the conversation: header, messages (collapsing each turn's tool work to a "Work truncated" divider unless fullMode), a changed-files summary, live thinking and the currently streaming reply. */
-export function MessageList({ messages, streamText, thinkingText, streamRole = 'assistant', liveTool = null, theme, activeAgent, headerProvider, headerAgent, showHeaderMascot = false, showToolCalls = true, showDiffs = true, showWordDiff = true, density = 'comfortable', fullMode = false, reducedMotion = false, thinkingStartedAt = null, onOpenDiff }: {
+export function MessageList({ cwd, messages, streamText, thinkingText, streamRole = 'assistant', liveTool = null, theme, activeAgent, headerProvider, headerAgent, showHeaderMascot = false, showToolCalls = true, showDiffs = true, showWordDiff = true, density = 'comfortable', fullMode = false, reducedMotion = false, thinkingStartedAt = null, onOpenDiff }: {
   messages: Message[]
   streamText: string
   thinkingText?: string
@@ -409,6 +409,7 @@ export function MessageList({ messages, streamText, thinkingText, streamRole = '
   theme: ThemeName
   activeAgent?: string | null
   headerProvider?: string
+  cwd?: string
   showHeaderMascot?: boolean
   headerAgent?: string | null
   showToolCalls?: boolean
@@ -440,7 +441,7 @@ export function MessageList({ messages, streamText, thinkingText, streamRole = '
 
   return (
     <Box flexDirection="column" marginBottom={density === 'compact' ? 0 : 1}>
-      <Header provider={headerProvider ?? 'deepseek'} agentName={headerAgent ?? null} theme={theme} showMascot={showHeaderMascot} reducedMotion={reducedMotion} />
+      <Header cwd={cwd} provider={headerProvider ?? 'deepseek'} agentName={headerAgent ?? null} theme={theme} showMascot={showHeaderMascot} reducedMotion={reducedMotion} />
       {displayMessages.map((item) => {
         if (item.kind === 'truncated') {
           return <Box key={`truncated-${item.index}`} marginTop={1}><Text color={colors.textSubtle}>{dividerLine(WORK_TRUNCATED_LABEL)}</Text></Box>

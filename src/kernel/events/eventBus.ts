@@ -69,14 +69,12 @@ export class EventBus {
       created_at: new Date().toISOString(),
     }
 
-    // The event_seq is assigned inside the INSERT via MAX+1 subquery, which is
-    // atomic under SQLite's single-writer model and stays monotonic across
-    // restarts. The unique index on event_seq (migration v3) rejects collisions.
+    // The trigger advances the durable cursor in the same statement, even if history is pruned later.
     this.store.run(
       `INSERT INTO events (event_id, schema_version, session_id, thread_id, task_id, goal_id,
         correlation_id, causation_id, type, actor, payload, created_at, event_seq)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-        (SELECT COALESCE(MAX(event_seq), 0) + 1 FROM events))`,
+        (SELECT seq + 1 FROM event_cursor WHERE id = 1))`,
       event.event_id, event.schema_version, event.session_id, event.thread_id ?? null,
       event.task_id ?? null, event.goal_id ?? null, event.correlation_id, event.causation_id ?? null,
       event.type, event.actor, JSON.stringify(event.payload), event.created_at,

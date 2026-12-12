@@ -72,7 +72,11 @@ function stable(value: unknown): string {
 
 /** Stable SHA-256 of a workflow value, used to match approvals and replays. */
 export function hashWorkflowValue(value: unknown): string {
-  return createHash('sha256').update(typeof value === 'string' ? value : stable(value)).digest('hex')
+  // Preserve existing path and session keys while separating JSON values from literal strings.
+  const payload = typeof value === 'string'
+    ? (value.startsWith('\0') ? '\0string\0' + value : value)
+    : '\0workflow-json-v2\0' + stable(value)
+  return createHash('sha256').update(payload).digest('hex')
 }
 
 /** Writes JSON through a temporary file and a rename, so readers never see a partial file. */
@@ -298,7 +302,7 @@ export class WorkflowStore {
     const roots = await this.sessionRoots()
     const entries = await Promise.all(roots.map(async root => ({ root, entries: await readdir(root, { withFileTypes: true }).catch(() => []) })))
     const runs = (await Promise.all(entries.flatMap(({ root, entries }) => entries.filter(entry => entry.isDirectory()).map(entry => readJson<WorkflowRun>(join(root, entry.name, 'run.json'))))))
-      .filter((run): run is WorkflowRun => Boolean(run))
+      .filter((run): run is WorkflowRun => !!run && typeof run.runId === 'string' && typeof run.createdAt === 'string' && typeof run.status === 'string')
     return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 

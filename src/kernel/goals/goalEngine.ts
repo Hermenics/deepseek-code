@@ -106,6 +106,7 @@ export class GoalEngine {
     if (!goal) return { completed: false, reason: 'Goal not found' }
     if (goal.status === 'complete') return { completed: true, reason: 'Already complete' }
 
+    if (goal.status !== 'active') return { completed: false, reason: 'Goal is not active' }
     const evaluation = this.evaluate(goalId)
     if (!evaluation.all_required_passed) {
       return { completed: false, reason: evaluation.evaluator_reason ?? 'Criteria not met' }
@@ -137,6 +138,7 @@ export class GoalEngine {
   block(goalId: string, reason: string): void {
     const goal = this.repo.get(goalId)
     if (!goal) throw new Error(`Goal '${goalId}' not found`)
+    if (goal.status !== 'active') return
     this.repo.update(goalId, {
       status: 'blocked',
       block_reason: reason,
@@ -149,6 +151,7 @@ export class GoalEngine {
   pause(goalId: string): void {
     const goal = this.repo.get(goalId)
     if (!goal) throw new Error(`Goal '${goalId}' not found`)
+    if (goal.status !== 'active') return
     const now = new Date().toISOString()
     this.repo.update(goalId, {
       status: 'paused',
@@ -160,8 +163,10 @@ export class GoalEngine {
 
   /** Resume goal. Starts a new active interval with a fresh started_at. */
   resume(goalId: string): void {
+    const goal = this.repo.get(goalId)
+    if (!goal || (goal.status !== 'paused' && goal.status !== 'blocked')) return
     const now = new Date().toISOString()
-    this.repo.update(goalId, { status: 'active', resumed_at: now, started_at: now })
+    this.repo.update(goalId, { status: 'active', block_reason: null, resumed_at: now, started_at: now })
     this.events.emit('GoalResumed', { goal_id: goalId }, { goal_id: goalId })
   }
 
@@ -169,6 +174,7 @@ export class GoalEngine {
   cancel(goalId: string): void {
     const goal = this.repo.get(goalId)
     if (!goal) throw new Error(`Goal '${goalId}' not found`)
+    if (goal.status === 'complete' || goal.status === 'cancelled') return
     this.repo.update(goalId, {
       status: 'cancelled',
       cancelled_at: new Date().toISOString(),

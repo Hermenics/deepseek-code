@@ -216,6 +216,31 @@ describe('TaskBoard', () => {
 
   afterEach(() => store.close())
 
+  it('never reuses event cursors after deleting the entire history', () => {
+    const first = events.emit('started', {}).event_seq!
+    store.run('DELETE FROM events WHERE session_id = ?', SESSION)
+    const next = events.emit('finished', {}).event_seq!
+    expect(next).toBeGreaterThan(first)
+    expect(events.query({ after_seq: first }).map(event => event.type)).toEqual(['finished'])
+  })
+
+  it('isolates task transitions, clears retry errors and rejects dependency cycles', () => {
+    const first = board.create({}).task_id
+    const second = board.create({}).task_id
+    const other = new TaskBoard(store, new EventBus(store, 'other'))
+    expect(() => other.transition(first, 'running')).toThrow('not found')
+    expect(() => board.addDependency(first, first)).toThrow('cycle')
+    board.addDependency(second, first)
+    expect(() => board.addDependency(first, second)).toThrow('cycle')
+    board.transition(first, 'running')
+    board.transition(first, 'failed', { error_code: 'error', error_message: 'prior' })
+    board.transition(first, 'queued', { error_code: null })
+    board.transition(first, 'running')
+    board.transition(first, 'done')
+    expect(board.get(first)).toMatchObject({ attempt: 1, error_code: null, error_message: null })
+    expect(board.listReady().map(row => row.task_id)).toEqual([second])
+  })
+
   it('should create a task', () => {
     const task = board.create({ type: 'agent', permission_profile: 'writer-worktree' })
     expect(task.task_id).toBeTruthy()
@@ -287,6 +312,17 @@ describe('LeaseManager', () => {
   })
 
   afterEach(() => store.close())
+
+  it('honors expiry before sweeping and only releases once', () => {
+    const old = leases.acquire('t1', 'reader', 'resource', -1)!
+    expect(leases.hasLease('t1')).toBe(false)
+    expect(leases.heartbeat(old.lease_id)).toBe(false)
+    expect(leases.hasLease('t1', 'resource')).toBe(false)
+    const fresh = leases.acquire('t1', 'reader', 'resource')!
+    leases.release(fresh.lease_id)
+    leases.release(fresh.lease_id)
+    expect(events.count({ type: 'LeaseReleased' })).toBe(1)
+  })
 
   it('should acquire a lease', () => {
     const lease = leases.acquire('task-1', 'holder-1', '/tmp/resource')
@@ -431,6 +467,20 @@ describe('MessageRouter', () => {
   })
 
   afterEach(() => store.close())
+
+  it('recovers pending deliveries and skips messages acknowledged through another router', () => {
+    const send = () => router.send({ sender_id: 'a', recipient_id: 'b', task_id: 't', type: 'direct', payload: {} }).message
+    send()
+    const other = new MessageRouter(store, new EventBus(store, 'another-session'))
+    other.flush()
+    expect(other.listPending('b')).toHaveLength(0)
+    const restarted = new MessageRouter(store, events)
+    restarted.flush()
+    expect(events.count({ type: 'MessageDelivered' })).toBe(1)
+    restarted.acknowledge(send().message_id)
+    router.flush()
+    expect(events.count({ type: 'MessageDelivered' })).toBe(1)
+  })
 
   it('should send a message', () => {
     const { message } = router.send({

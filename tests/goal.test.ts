@@ -54,6 +54,7 @@ describe('Goal progress', () => {
     expect(recordGoalTurnProgress(true)).toBeNull()
     for (let turn = 1; turn < GOAL_MAX_IDLE_TURNS; turn++) expect(recordGoalTurnProgress(false)).toBeNull()
     expect(recordGoalTurnProgress(false)).toBe(`no tool calls or file changes in the last ${GOAL_MAX_IDLE_TURNS} goal turns`)
+    updateGoal({ status: 'blocked', updatedAt: new Date().toISOString() })
     expect(resumeGoal().idleTurns).toBe(0)
   })
 })
@@ -198,6 +199,7 @@ describe('Blocked audit', () => {
   it('should stay active after 2 same blockers', () => {
     createGoal('Fix bug')
     markGoalBlocked('API key missing')
+    recordGoalTurnProgress(true)
     const result = markGoalBlocked('API key missing')
     expect(result.status).toBe('active')
     expect(result.consecutiveBlockCount).toBe(2)
@@ -206,7 +208,9 @@ describe('Blocked audit', () => {
   it('should mark blocked after 3 same blockers', () => {
     createGoal('Fix bug')
     markGoalBlocked('API key missing')
+    recordGoalTurnProgress(true)
     markGoalBlocked('API key missing')
+    recordGoalTurnProgress(true)
     const result = markGoalBlocked('API key missing')
     expect(result.status).toBe('blocked')
     expect(result.consecutiveBlockCount).toBe(3)
@@ -215,7 +219,9 @@ describe('Blocked audit', () => {
   it('should reset counter on new blocker', () => {
     createGoal('Fix bug')
     markGoalBlocked('API key missing')
+    recordGoalTurnProgress(true)
     markGoalBlocked('API key missing')
+    recordGoalTurnProgress(true)
     const result = markGoalBlocked('Different blocker')
     expect(result.consecutiveBlockCount).toBe(1)
     expect(result.status).toBe('active')
@@ -369,6 +375,7 @@ describe('Goal persistence round-trip', () => {
   it('should restore goal state from saved JSON', () => {
     createGoal('Refactor DB', 50000)
     markGoalBlocked('API key missing')
+    recordGoalTurnProgress(true)
 
     const saved = JSON.stringify(getGoal())
     setGoal(null)
@@ -392,4 +399,31 @@ describe('Goal persistence round-trip', () => {
     setGoal(undefined)
     expect(getGoal()).toBeNull()
   })
+})
+
+it('counts at most one blocker per turn and clears a streak after a clean turn', async () => {
+  createGoal('test')
+  for (let i = 0; i < 3; i++) await UpdateGoal.execute({ status: 'blocked', blocker: 'waiting' })
+  expect(getGoal()).toMatchObject({ status: 'active', consecutiveBlockCount: 1 })
+  recordGoalTurnProgress(true)
+  recordGoalTurnProgress(true)
+  expect(markGoalBlocked('waiting').consecutiveBlockCount).toBe(1)
+})
+
+it('keeps budget and usage limits in force across tool transitions', async () => {
+  for (const status of ['budget_limited', 'usage_limited'] as const) {
+    createGoal('test')
+    updateGoal({ status, updatedAt: new Date().toISOString() })
+    await UpdateGoal.execute({ status: 'paused' })
+    await UpdateGoal.execute({ status: 'active' })
+    expect(getGoal()?.status).toBe(status)
+    expect(resumeGoal().status).toBe(status)
+  }
+})
+
+it('rejects unsafe continuation limits and falls back for malformed persisted state', async () => {
+  const { validateSettings } = await import('../src/settings/repository.js')
+  const invalid = NaN
+  expect(validateSettings({ goal: { maxContinuations: invalid } })).toContainEqual(expect.objectContaining({ path: 'goal.maxContinuations' }))
+  expect(createGoal('test', undefined, invalid).maxContinuations).toBe(GOAL_MAX_CONTINUATIONS)
 })

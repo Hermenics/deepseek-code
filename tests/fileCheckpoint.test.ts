@@ -344,3 +344,45 @@ describe('fileCheckpoint', () => {
     expect((await stat(path)).mode & 0o777).toBe(modeBefore)
   })
 })
+
+it('restores exact bytes and rejects lossy line edits', async () => {
+  const { EditFile } = await import('../src/tools/EditFile/EditFile.js')
+  const { rollbackLast } = await getModule()
+  const path = join(testDir, 'bytes')
+  const bytes = Buffer.from([0x61, 0xff, 0x62])
+  await writeFile(path, bytes)
+  await checkpointWrite(path, null, 'after')
+  expect(await rollbackLast(testSessionId, context())).toStartWith('Restored')
+  expect(await readFile(path)).toEqual(bytes)
+  const result = await EditFile.execute({ path, edits: [{ line: 1, old: ['a'], new: ['A'] }] }, context())
+  expect(result).toContain('invalid UTF-8')
+  expect(await readFile(path)).toEqual(bytes)
+})
+
+it('reports actual changes for new files and identical large writes', async () => {
+  const { WriteFile } = await import('../src/tools/WriteFile/WriteFile.js')
+  const path = join(testDir, 'new.txt')
+  const write = async (content: string) => JSON.parse(await WriteFile.execute({ path, content }, context()))
+  expect(await write('first')).toMatchObject({ added: 1, removed: 0 })
+  const large = 'line\n'.repeat(5001)
+  expect(await write(large)).not.toHaveProperty('linesAdded')
+  expect(await write(large)).toMatchObject({ added: 0, removed: 0 })
+})
+
+it('rejects fractional edit positions, inverted read ranges and stuck Unicode reads', async () => {
+  const { EditFile } = await import('../src/tools/EditFile/EditFile.js')
+  const { ReadFile } = await import('../src/tools/ReadFile/ReadFile.js')
+  const path = join(testDir, 'source.txt')
+  await writeFile(path, 'a\nb')
+  expect(await EditFile.execute({ path, edits: [{ line: 1.5, old: ['a'], new: ['A'] }] }, context())).toContain('out of range')
+  expect(await ReadFile.execute({ path, start_line: 9 }, context())).toContain('End of file')
+  await writeFile(path, 'x' + '\u0301'.repeat(21000))
+  expect(await ReadFile.execute({ path, start_char: 0 }, context())).toContain('grapheme exceeds')
+})
+
+it.skipIf(process.platform === 'win32')('preserves literal backslashes in single-quoted paths', async () => {
+  const { normalizeDroppedPath } = await import('../src/ui/input/fileDrop.js')
+  const path = join(testDir, 'back\\slash')
+  await writeFile(path, '')
+  expect(normalizeDroppedPath("'" + path + "'")).toBe(path)
+})

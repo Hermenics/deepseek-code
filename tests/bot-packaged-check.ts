@@ -80,7 +80,7 @@ try {
   // Inspect the shipped schema before a source Store can migrate anything.
   const database = new Database(path, { readonly: true })
   try {
-    assert.equal(database.query<{ version: number }, []>('SELECT max(version) AS version FROM _schema_version').get()!.version, 40)
+    assert.equal(database.query<{ version: number }, []>('SELECT max(version) AS version FROM _schema_version').get()!.version, 41)
     const indexes = database.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='index'").all().map(row => row.name)
     assert.ok(indexes.includes('bot_run_created_at'))
     assert.ok(indexes.includes('bot_conversation_recent'))

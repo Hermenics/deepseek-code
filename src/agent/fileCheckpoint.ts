@@ -91,10 +91,10 @@ async function syncDirectory(directory: string): Promise<void> {
   try { await handle.sync() } finally { await handle.close() }
 }
 
-async function writeSyncedNewFile(path: string, contents: string): Promise<void> {
+async function writeSyncedNewFile(path: string, contents: string | Uint8Array): Promise<void> {
   const handle = await open(path, 'wx', 0o600)
   try {
-    await handle.writeFile(contents, 'utf8')
+    await handle.writeFile(contents)
     await handle.sync()
   } finally {
     await handle.close()
@@ -143,7 +143,7 @@ async function loadManifest(sessionId: string): Promise<FileCheckpointManifest> 
   }
 }
 
-function hash(content: string): string {
+function hash(content: string | Uint8Array): string {
   return createHash('sha256').update(content).digest('hex')
 }
 
@@ -184,12 +184,12 @@ export async function createFileCheckpoint(
   const backupFile = `${id}.bak`
 
   let existed = true
-  let content: string
-  try { content = await readFile(filePath, 'utf-8') }
+  let content: Uint8Array
+  try { content = await readFile(filePath) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     existed = false
-    content = ''
+    content = new Uint8Array()
   }
   await writeSyncedNewFile(join(filesDir, backupFile), content)
   await syncDirectory(filesDir)
@@ -236,7 +236,7 @@ async function restoreEntry(sessionId: string, entry: FileCheckpointEntry, conte
   const backupPath = join(getFilesDir(sessionId), entry.backupFile)
   const backupInfo = await lstat(backupPath)
   if (!backupInfo.isFile() || backupInfo.isSymbolicLink()) throw new Error('checkpoint backup is not a regular file')
-  const content = await readFile(backupPath, 'utf-8')
+  const content = await readFile(backupPath)
   if (entry.backupHash && hash(content) !== entry.backupHash) throw new Error('checkpoint backup hash mismatch')
   context.expectedFileVersion = { exists: entry.postExisted, hash: entry.postHash }
   if (entry.existed === false) {

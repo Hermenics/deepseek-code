@@ -259,10 +259,10 @@ async function assertExpectedFileVersion(filePath: string, expected: FileVersion
 }
 
 /** Serialize, stage and atomically publish a context-authorized file write. */
-export async function atomicWriteFile(filePath: string, content: string, context?: ToolExecutionContext, expectedFileVersion = context?.expectedFileVersion): Promise<string> {
+export async function atomicWriteFile(filePath: string, content: string | Uint8Array, context?: ToolExecutionContext, expectedFileVersion = context?.expectedFileVersion): Promise<string> {
   if (!expectedFileVersion) throw new Error('Write requires an expected file version')
   const safePath = await resolveSafePath(filePath, context)
-  if (await isWorkspaceWorkflowFile(path.resolve(context?.workspacePath ?? process.cwd()), safePath)) parseWorkflowSource(content)
+  if (await isWorkspaceWorkflowFile(path.resolve(context?.workspacePath ?? process.cwd()), safePath)) parseWorkflowSource(typeof content === 'string' ? content : new TextDecoder('utf-8', { fatal: true }).decode(content))
   const lease = await acquireFileLease(`file:${safePath}`, { sessionId: context?.sessionId, taskId: context?.taskId }, context?.signal)
   let temporary: string | undefined
   try {
@@ -291,7 +291,7 @@ export async function atomicWriteFile(filePath: string, content: string, context
       await fs.rename(temporary, safePath)
       temporary = undefined
     }
-    const contentHash = createHash('sha256').update(Buffer.from(content, 'utf8')).digest('hex')
+    const contentHash = createHash('sha256').update(content).digest('hex')
     await context?.onFileWriteCommitted?.(safePath, { exists: true, hash: contentHash })
     if (context?.taskId && context.effectId && context.markEffectOutcome) {
       const pathHash = createHash('sha256').update(safePath).digest('hex')

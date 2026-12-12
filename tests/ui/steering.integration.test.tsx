@@ -264,3 +264,110 @@ it('/btw answers immediately without aborting or replacing the active run', asyn
     ui.stdout.isTTY = false
   }
 }, 15_000)
+
+for (const resume of [false, true]) {
+  it(`dispatches a single continuation at the turn limit (resume=${resume})`, async () => {
+    setGoal(null)
+    const prompts: string[] = []
+    const run = spyOn(Agent.prototype, 'run').mockImplementation(async (input, callbacks) => {
+      prompts.push(typeof input === 'string' ? input : input.text)
+      callbacks.onToken('fixture')
+      callbacks.onDone()
+    })
+    const count = spyOn(Agent.prototype, 'getTurnToolCallCount').mockReturnValue(1)
+    try {
+      const ui = await renderApp('SETUP')
+      await waitFor(() => prompts.length === 1, 'setup')
+      await Bun.sleep(250)
+      if (resume) {
+        const { createGoal, updateGoal } = await import('../../src/agent/goal.js')
+        createGoal('audit', undefined, 1)
+        updateGoal({ status: 'paused', updatedAt: new Date().toISOString() })
+        await typeAndSubmit(ui.stdin, '/goal resume ')
+      } else {
+        await typeAndSubmit(ui.stdin, '/goal audit --turns 1')
+      }
+      await waitFor(() => getGoal()?.status === 'budget_limited', 'the single continuation to finish')
+      await Bun.sleep(500)
+      expect(prompts.filter(prompt => prompt.startsWith('[Goal continuation'))).toHaveLength(1)
+    } finally {
+      count.mockRestore()
+      run.mockRestore()
+      setGoal(null)
+    }
+  })
+}
+for (const scenario of ['keeps completed goals terminal on pause', 'accounts for the final turn on completion', 'does not advance an active goal on resume']) {
+  it(scenario, async () => {
+    const { createGoal, markGoalComplete } = await import('../../src/agent/goal.js')
+    setGoal(null)
+    const run = spyOn(Agent.prototype, 'run').mockImplementation(async function(this: Agent, _input, callbacks) {
+      if (getGoal()) {
+        this.tokenCount += 123
+        markGoalComplete()
+      }
+      callbacks.onToken('fixture')
+      callbacks.onDone()
+    })
+    try {
+      const ui = await renderApp('SETUP')
+      await waitFor(() => run.mock.calls.length === 1, 'setup')
+      await Bun.sleep(250)
+      if (scenario.startsWith('keeps')) {
+        createGoal('done')
+        markGoalComplete()
+        await typeAndSubmit(ui.stdin, '/goal pause ')
+        expect(getGoal()?.status).toBe('complete')
+      } else if (scenario.startsWith('accounts')) {
+        await typeAndSubmit(ui.stdin, '/goal finish now ')
+        await waitFor(() => getGoal()?.status === 'complete', 'final turn')
+        await Bun.sleep(350)
+        expect(getGoal()?.tokensUsed).toBe(123)
+      } else {
+        createGoal('in progress', undefined, 1)
+        await typeAndSubmit(ui.stdin, '/goal resume ')
+        await Bun.sleep(500)
+        expect(getGoal()?.continuations).toBe(0)
+      }
+    } finally {
+      run.mockRestore()
+      setGoal(null)
+    }
+  }, 15_000)
+}
+
+it('drains queued local commands before the next prompt and cancels a paused goal continuation', async () => {
+  setGoal(null)
+  const started = deferred()
+  const finish = deferred()
+  const prompts: string[] = []
+  const run = spyOn(Agent.prototype, 'run').mockImplementation(async (input, cb) => {
+    prompts.push(typeof input === 'string' ? input : input.text)
+    if (prompts.length === 2) {
+      started.resolve()
+      await finish.promise
+    }
+    cb.onToken('fixture')
+    cb.onDone()
+  })
+  try {
+    const ui = await renderApp('SETUP')
+    await waitFor(() => prompts.length === 1, 'setup')
+    await Bun.sleep(250)
+    await typeAndSubmit(ui.stdin, '/goal task --turns 1')
+    await started.promise
+    await typeAndSubmit(ui.stdin, '/goal pause ')
+    await typeAndSubmit(ui.stdin, '/cwd ')
+    await typeAndSubmit(ui.stdin, 'NEXT_PROMPT')
+    finish.resolve()
+    await waitFor(() => prompts.length >= 3, 'queued prompt after local commands')
+    await Bun.sleep(400)
+    expect(prompts.slice(2)).toEqual(['NEXT_PROMPT'])
+    expect(getGoal()?.status).toBe('paused')
+    expect(getGoal()?.continuations).toBe(0)
+  } finally {
+    finish.resolve()
+    run.mockRestore()
+    setGoal(null)
+  }
+}, 15_000)

@@ -32,6 +32,19 @@ describe('PathOwnership', () => {
   })
   afterEach(() => store.close())
 
+  it('checks durable claims from other instances and isolates mutable inputs and outputs', () => {
+    const stale = new PathOwnership(store, events)
+    const paths = ['src/ab*.ts']
+    expect(owner.declare('first', paths).ok).toBe(true)
+    paths[0] = 'lib/**'
+    owner.listClaims()[0]!.paths[0] = 'other/**'
+    expect(owner.isClaimed('src/abc.ts')).toBe('first')
+    expect(stale.declare('second', ['src/a*c.ts']).ok).toBe(false)
+    expect(stale.declare('third', ['src/d*.ts']).ok).toBe(true)
+    owner.release('first')
+    expect(stale.declare('second', ['src/a*c.ts']).ok).toBe(true)
+  })
+
   it('should declare path ownership', () => {
     expect(owner.declare('t1', ['src/editor/**']).ok).toBe(true)
     expect(owner.listClaims().length).toBe(1)

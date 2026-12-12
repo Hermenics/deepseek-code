@@ -3178,13 +3178,13 @@ export class Agent {
   }
 
   /** Replaces the conversation with a saved checkpoint and persists it; files on disk are not touched. */
-  async restoreCheckpoint(id: string): Promise<string> {
+  async restoreCheckpoint(id: string): Promise<{ ok: boolean; message: string }> {
     const cp = await loadCheckpoint(id)
-    if (!cp) return `Checkpoint ${id} not found.`
+    if (!cp) return { ok: false, message: `Checkpoint ${id} not found.` }
     const fileCheckpoints = await this.listFileEffectCheckpoints().catch(() => [])
     await this.loadSessionMessages(cp.messages, true, undefined, fileCheckpoints)
     await saveHistory(this.getRawMessages())
-    return `Restored checkpoint from ${cp.label} (${cp.filesModified.length} files tracked)`
+    return { ok: true, message: `Restored checkpoint from ${cp.label} (${cp.filesModified.length} files tracked)` }
   }
 
   // ── Compact ────────────────────────────────────────────────────────────────

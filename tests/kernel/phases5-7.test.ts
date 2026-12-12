@@ -39,6 +39,24 @@ describe('GoalEngine', () => {
   beforeEach(() => { store = new Store({ memory: true }); store.migrate(ALL); seed(store); events = new EventBus(store, SID); engine = new GoalEngine(store, events) })
   afterEach(() => store.close())
 
+  it('preserves the active interval and never reopens terminal goals', () => {
+    const id = engine.create({ thread_id: 'th1', objective: 'test', criteria: [] }).goal_id
+    engine.repo.update(id, { started_at: new Date(Date.now() - 61000).toISOString() })
+    engine.resume(id)
+    engine.pause(id)
+    expect(engine.repo.get(id)!.time_used_seconds).toBeGreaterThanOrEqual(60)
+    engine.cancel(id)
+    expect(engine.tryComplete(id).completed).toBe(false)
+    engine.resume(id)
+    engine.pause(id)
+    expect(engine.repo.get(id)!.status).toBe('cancelled')
+    const done = engine.create({ thread_id: 'th2', objective: 'test', criteria: [] }).goal_id
+    expect(engine.tryComplete(done).completed).toBe(true)
+    engine.cancel(done)
+    engine.resume(done)
+    expect(engine.repo.get(done)!.status).toBe('complete')
+  })
+
   it('should create a goal with criteria', () => {
     const goal = engine.create({ thread_id: 'th1', objective: 'Implement auth', criteria: [
       { kind: 'command', spec: 'bun test' },

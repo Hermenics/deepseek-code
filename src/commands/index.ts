@@ -113,7 +113,7 @@ export function parseCommand(input: string): CommandResult | null {
   const [cmd, ...args] = trimmed.slice(1).split(/\s+/)
 
   const command = commandsByName.get(cmd)
-  if (command) return command.parse(args)
+  if (command) return command.parse(args, trimmed.slice(cmd.length + 1).trimStart())
 
   return { type: 'unknown', input: `Unknown command: /${cmd}. Use /help to see available commands.` }
 }

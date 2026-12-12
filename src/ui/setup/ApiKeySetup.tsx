@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js'
+import { useContext, useState, useEffect } from 'react'
 import useInput from '../../ink/hooks/use-input.js'
 import type { Key } from '../../ink/events/input-event.js'
 import { updateFullConfig, loadFullConfig } from '../../utils/credentials.js'
@@ -99,6 +100,9 @@ interface Props {
 
 /** First-run wizard: picks a theme, then a provider, then prompts for that provider's fields, saving credentials and a provider profile before calling onDone. */
 export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogConnectivity }: Props) {
+  const size = useContext(TerminalSizeContext)
+  const rows = size?.rows ?? process.stdout.rows ?? 24
+  const compact = (size?.columns ?? process.stdout.columns ?? 80) < 72 || rows < 24
   const [step, setStep] = useState<Step>('theme')
   const [themeIdx, setThemeIdx] = useState(0)
   const [providerIdx, setProviderIdx] = useState(0)
@@ -288,6 +292,23 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
     return <Box marginTop={1}><Text color={colors.success}>{'✓ Saved! Starting DeepSeek Code…'}</Text></Box>
   }
 
+  if (compact && (step === 'theme' || step === 'provider')) {
+    const themes = step === 'theme'
+    const choices = themes ? THEMES : PROVIDERS
+    const selected = themes ? themeIdx : providerIdx
+    const limit = Math.max(1, rows - 4)
+    const start = Math.max(0, Math.min(selected - Math.floor(limit / 2), choices.length - limit))
+    return <Box flexDirection="column" paddingX={1}>
+      <Text bold>{themes ? 'Choose theme' : 'Choose provider'} · {selected + 1}/{choices.length}</Text>
+      {choices.slice(start, start + limit).map((choice, offset) => {
+        const focused = selected === start + offset
+        return <Text key={choice.value} bold={focused} color={focused ? colors.primary : colors.text} wrap="truncate-end">
+          {focused ? '› ' : '  '}{choice.label}
+        </Text>
+      })}
+      <Text color={colors.textDim}>↑↓ move · Enter · Esc {themes ? 'exit' : 'back'}</Text>
+    </Box>
+  }
   let content: React.ReactNode = null
 
   if (step === 'theme') {
@@ -359,7 +380,7 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
 
   return (
     <Box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
-      <WelcomeScreen theme={selectedTheme}>{content}</WelcomeScreen>
+      {compact ? content : <WelcomeScreen theme={selectedTheme}>{content}</WelcomeScreen>}
     </Box>
   )
 }

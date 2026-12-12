@@ -63,8 +63,9 @@ export const WriteFile: Tool = {
 
     await atomicWriteFile(filePath, content, context, context?.expectedFileVersion ?? { exists: existed, hash: oldHash })
 
-    const oldLines = oldContent.split('\n')
-    const newLines = content.split('\n')
+    if (oldContent === content) return JSON.stringify({ __diff: true, path: filePath, added: 0, removed: 0, firstChanged: 1, lines: [] })
+    const oldLines = oldContent ? oldContent.split('\n') : []
+    const newLines = content ? content.split('\n') : []
     const diff = computeDiff(oldLines, newLines)
 
     // Large file guard triggered — return summary instead of full diff
@@ -72,8 +73,8 @@ export const WriteFile: Tool = {
       return JSON.stringify({
         path: filePath,
         summary: `File too large for detailed diff (old: ${oldLines.length} lines, new: ${newLines.length} lines). Written successfully.`,
-        linesAdded: newLines.length,
-        linesRemoved: oldLines.length,
+        newLineCount: newLines.length,
+        oldLineCount: oldLines.length,
       })
     }
 

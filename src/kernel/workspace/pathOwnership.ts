@@ -31,7 +31,9 @@ function matchGlob(pattern: string, filePath: string): boolean {
 function staticSegments(pattern: string): string[] | null {
   const beforeWildcard = pattern.split(/[*?[]/)[0]
   if (!beforeWildcard) return null
-  return beforeWildcard.split('/').filter(Boolean)
+  // A partial filename before '*' cannot establish that two roots are disjoint.
+  const root = pattern.includes('*') ? beforeWildcard.slice(0, beforeWildcard.lastIndexOf('/') + 1) : beforeWildcard
+  return root.split('/').filter(Boolean)
 }
 
 function isSegmentPrefixOf(a: string[], b: string[]): boolean {
@@ -55,58 +57,48 @@ export interface OverlapReport {
 
 /**
  * Durable path ownership. Claims are persisted to the `path_claims` table
- * (migration v4) and rehydrated on construction, so active claims survive
+ * (migration v4) and read inside the declaration transaction, so active claims survive
  * process restarts.
  */
 export class PathOwnership {
-  private readonly claims = new Map<string, PathClaim>()
-
   constructor(
     private readonly store: Store,
     private readonly events: EventBus,
-  ) {
-    this.rehydrate()
-  }
+  ) {}
 
   /** Declare path ownership for a task. Fails if overlap with another active task. */
   declare(taskId: string, paths: string[]): { ok: true } | { ok: false; overlaps: OverlapReport[] } {
-    const claim: PathClaim = { task_id: taskId, paths, acquired_at: new Date().toISOString() }
-
-    const overlaps: OverlapReport[] = []
-    for (const [otherId, existing] of this.claims) {
-      if (otherId === taskId) continue
-      const overlapping = this.findOverlap(paths, existing.paths)
-      if (overlapping.length > 0) {
-        overlaps.push({ task_a: taskId, task_b: otherId, overlapping_paths: overlapping })
+    const overlaps = this.store.db.transaction(() => {
+      const conflicts: OverlapReport[] = []
+      for (const existing of this.listClaims()) {
+        if (existing.task_id === taskId) continue
+        const overlapping = this.findOverlap(paths, existing.paths)
+        if (overlapping.length) conflicts.push({ task_a: taskId, task_b: existing.task_id, overlapping_paths: overlapping })
       }
-    }
-
-    if (overlaps.length > 0) {
+      if (!conflicts.length) this.store.run(
+        'INSERT OR REPLACE INTO path_claims (task_id, paths, acquired_at) VALUES (?, ?, ?)',
+        taskId, JSON.stringify(paths), new Date().toISOString(),
+      )
+      return conflicts
+    }).immediate()
+    if (overlaps.length) {
       this.events.emit('PathOverlapDetected', { task_id: taskId, overlaps }, { task_id: taskId })
       return { ok: false, overlaps }
     }
-
-    // Persist before advertising the claim.
-    this.store.run(
-      'INSERT OR REPLACE INTO path_claims (task_id, paths, acquired_at) VALUES (?, ?, ?)',
-      taskId, JSON.stringify(paths), claim.acquired_at,
-    )
-    this.claims.set(taskId, claim)
-    this.events.emit('PathClaimed', { task_id: taskId, paths }, { task_id: taskId })
+    this.events.emit('PathClaimed', { task_id: taskId, paths: [...paths] }, { task_id: taskId })
     return { ok: true }
   }
 
   /** Release all path claims for a task. */
   release(taskId: string): void {
-    if (!this.claims.has(taskId)) return
-    this.store.run('DELETE FROM path_claims WHERE task_id = ?', taskId)
-    this.claims.delete(taskId)
+    if (!this.store.run('DELETE FROM path_claims WHERE task_id = ?', taskId)) return
     this.events.emit('PathReleased', { task_id: taskId }, { task_id: taskId })
   }
 
   /** Check if a specific file matches any claimed path. */
   isClaimed(filePath: string, excludeTaskId?: string): string | null {
-    for (const [taskId, claim] of this.claims) {
+    for (const claim of this.listClaims()) {
+      const taskId = claim.task_id
       if (taskId === excludeTaskId) continue
       for (const pattern of claim.paths) {
         if (matchGlob(pattern, filePath)) return taskId
@@ -117,23 +109,9 @@ export class PathOwnership {
 
   /** Get all active claims. */
   listClaims(): PathClaim[] {
-    return [...this.claims.values()]
-  }
-
-  /** Rehydrate claims from durable storage (restart recovery). */
-  private rehydrate(): void {
-    const rows = this.store.query<{ task_id: string; paths: string; acquired_at: string }>(
+    return this.store.query<{ task_id: string; paths: string; acquired_at: string }>(
       'SELECT task_id, paths, acquired_at FROM path_claims',
-    )
-    for (const row of rows) {
-      try {
-        this.claims.set(row.task_id, {
-          task_id: row.task_id,
-          paths: JSON.parse(row.paths) as string[],
-          acquired_at: row.acquired_at,
-        })
-      } catch { /* skip corrupt rows */ }
-    }
+    ).map(row => ({ ...row, paths: JSON.parse(row.paths) as string[] }))
   }
 
   /** Returns `a ↔ b` labels for every pattern pair that matches or could match the same files. */
@@ -151,6 +129,10 @@ export class PathOwnership {
 
   /** Conservative overlap check on static roots: patterns intersect when one root is a segment prefix of the other, or when either starts with a wildcard. */
   private globsIntersect(a: string, b: string): boolean {
+    // Disjoint literal prefixes rule out a match even within the same directory.
+    const prefixA = a.split('*', 1)[0]!
+    const prefixB = b.split('*', 1)[0]!
+    if (!prefixA.startsWith(prefixB) && !prefixB.startsWith(prefixA)) return false
     const segmentsA = staticSegments(a)
     const segmentsB = staticSegments(b)
 

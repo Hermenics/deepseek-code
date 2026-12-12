@@ -35,25 +35,26 @@ function getLegacySessionsDir(): string {
   return join(process.env.HOME || homedir(), '.deepseek', 'sessions')
 }
 
-/** Loads every parseable `*.json` session in a directory; unreadable files and a missing directory yield no entries. */
-async function readSessionsDir(dir: string): Promise<SessionData[]> {
-  try {
-    const files = await readdir(dir)
-    const sessions = await Promise.all(
-      files
-        .filter((f) => f.endsWith('.json'))
-        .map((f) => readJson<SessionData>(join(dir, f)).then(session => redactSecrets(session) as SessionData).catch(() => null))
-    )
-    return sessions.filter(Boolean) as SessionData[]
-  } catch {
-    return []
-  }
+function validSession(session: Partial<SessionData> | null, id: string): session is SessionData {
+  return !!session && session.id === id && !!id && id !== '.' && id !== '..'
+    && typeof session.cwd === 'string' && session.cwd.length > 0
+    && typeof session.createdAt === 'string' && typeof session.updatedAt === 'string'
+    && typeof session.model === 'string' && !!session.model
+    && typeof session.provider === 'string' && !!session.provider
+    && Array.isArray(session.agentMessages) && Array.isArray(session.uiMessages)
+    && session.uiMessages.every(message => typeof message?.content === 'string' && typeof message.role === 'string')
+    && Array.isArray(session.filesModified)
 }
 
-/** Drops duplicate session ids (the same session found in several layouts), keeping the last occurrence. */
-function dedupeSessions(sessions: SessionData[]): SessionData[] {
-  return [...new Map(sessions.map(session => [session.id, session])).values()]
+async function readSessionsDir(dir: string): Promise<SessionData[]> {
+  const files = await readdir(dir).catch(() => [] as string[])
+  const records = await Promise.all(files.filter(f => f.endsWith('.json')).map(async file => {
+    const data = await readJson<SessionData>(join(dir, file)).catch(() => null)
+    return validSession(data, file.slice(0, -5)) ? redactSecrets(data) as SessionData : null
+  }))
+  return records.filter((record): record is SessionData => !!record)
 }
+
 let maxSessions = 50
 
 /** Sets how many sessions are kept globally before the oldest are pruned (minimum 1). */
@@ -82,6 +83,7 @@ export interface SessionData {
 /** Persist an independent transcript copy; the source object is never mutated. */
 export async function createSessionBranch(source: SessionData, title?: string): Promise<SessionData> {
   const now = new Date().toISOString()
+  if (maxSessions < 2) throw new Error('Branching requires session retention of at least 2. The original session was kept.')
   const label = title?.trim() || source.title || source.uiMessages.find(message => message.role === 'user')?.content?.split('\n')[0] || 'session'
   const branch: SessionData = {
     ...structuredClone(source),
@@ -91,7 +93,8 @@ export async function createSessionBranch(source: SessionData, title?: string): 
     createdAt: now,
     updatedAt: now,
   }
-  await saveSession(branch)
+  await saveSessionCheckpoint(branch)
+  await pruneOldSessions([source.id, branch.id])
   return branch
 }
 
@@ -105,7 +108,7 @@ export async function branchSession(id: string, cwd = process.cwd(), title?: str
 /** Renames a saved session; does nothing when the session does not exist. */
 export async function updateSessionTitle(id: string, title: string, cwd = process.cwd()): Promise<void> {
   const session = await loadSession(id, cwd)
-  if (session) await saveSession({ ...session, title })
+  if (session) await saveSessionCheckpoint({ ...session, title })
 }
 
 /** Generates a 12-hex-char session id (the format exportSession validates). */
@@ -113,35 +116,29 @@ export function newSessionId(): string {
   return randomBytes(6).toString('hex')
 }
 
-/** Whether this session can actually be resumed, including after /cwd moves it to another project directory. */
-function isResumableSessionFile(path: string, id: string): boolean {
+/** The exit hint must name the actual project, even after /cwd. */
+export function savedSessionCwd(id: string): string | undefined {
+  if (!/^[a-f0-9]{12}$/i.test(id)) return
+  const root = getLegacySessionsDir()
+  let newest: SessionData | undefined
   try {
-    const session = JSON.parse(readFileSync(path, 'utf8')) as Partial<SessionData>
-    return session !== null && typeof session === 'object'
-      && session.id === id
-      && typeof session.createdAt === 'string'
-      && typeof session.updatedAt === 'string'
-      && typeof session.cwd === 'string' && session.cwd.length > 0
-      && typeof session.model === 'string' && session.model.length > 0
-      && typeof session.provider === 'string' && session.provider.length > 0
-      && Array.isArray(session.agentMessages)
-      && Array.isArray(session.uiMessages)
-      && Array.isArray(session.filesModified)
-  } catch {
-    return false
-  }
+    const dirs = readdirSync(root, { withFileTypes: true }).filter(e => e.isDirectory()).map(e => join(root, e.name))
+    for (const dir of [...dirs, root]) {
+      try {
+        const record = JSON.parse(readFileSync(join(dir, id + '.json'), 'utf8'))
+        if (!validSession(record, id)) continue
+        const current = dir === getSessionsDir(record.cwd)
+        if (!current && dir !== root && dir !== getPreviousProjectDir(record.cwd)) continue
+        if (!newest || Date.parse(record.updatedAt) > Date.parse(newest.updatedAt)
+          || (record.updatedAt === newest.updatedAt && current)) newest = record
+      } catch { /* Missing or incomplete record. */ }
+    }
+  } catch { return }
+  return newest?.cwd
 }
 
 export function hasSavedSession(id: string): boolean {
-  if (!/^[a-f0-9]{12}$/i.test(id)) return false
-  const root = getLegacySessionsDir()
-  try {
-    if (isResumableSessionFile(join(root, `${id}.json`), id)) return true
-    return readdirSync(root, { withFileTypes: true })
-      .some(entry => entry.isDirectory() && isResumableSessionFile(join(root, entry.name, `${id}.json`), id))
-  } catch {
-    return false
-  }
+  return !!savedSessionCwd(id)
 }
 
 async function syncDirectory(path: string): Promise<void> {
@@ -221,39 +218,37 @@ export async function loadSession(id: string, cwd?: string): Promise<SessionData
  * directory; without it, returns sessions across every project. Never throws.
  */
 export async function listSessions(cwd?: string): Promise<SessionData[]> {
-  try {
-    if (cwd) {
-      const requestedCwd = resolvedCwd(cwd)
-      const sessions = [
-        ...(await readSessionsDir(getSessionsDir(requestedCwd))),
-        ...(await readSessionsDir(getPreviousProjectDir(requestedCwd))),
-        ...(await readSessionsDir(getLegacySessionsDir())),
-      ].filter(session => resolvedCwd(session.cwd) === requestedCwd)
-      return dedupeSessions(sessions)
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-    }
-
-    const root = join(process.env.HOME || homedir(), '.deepseek', 'sessions')
-    await mkdir(root, { recursive: true })
-    const entries = await readdir(root, { withFileTypes: true })
-    const sessions = [
-      ...(await readSessionsDir(getLegacySessionsDir())),
-      ...(await Promise.all(entries.filter(entry => entry.isDirectory()).map(entry => readSessionsDir(join(root, entry.name))))).flat(),
-    ]
-    return dedupeSessions(sessions)
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-  } catch {
-    return []
+  const records = await sessionRecords(cwd)
+  const seen = new Map<string, SessionData>()
+  for (const record of records) {
+    const prior = seen.get(record.id)
+    if (!prior || (Date.parse(record.updatedAt) || 0) > (Date.parse(prior.updatedAt) || 0)) seen.set(record.id, record)
   }
+  return [...seen.values()].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+}
+
+async function sessionRecords(cwd?: string): Promise<SessionData[]> {
+  const root = getLegacySessionsDir()
+  const dirs = cwd ? [getSessionsDir(cwd), getPreviousProjectDir(cwd)] :
+    (await readdir(root, { withFileTypes: true }).catch(() => [])).filter(e => e.isDirectory()).map(e => join(root, e.name))
+  const groups = await Promise.all([...new Set([...dirs, root])].map(async dir => {
+    const sessions = await readSessionsDir(dir)
+    return sessions.filter(session => (!cwd || resolvedCwd(session.cwd) === resolvedCwd(cwd))
+      && (dir === root || dir === getSessionsDir(session.cwd) || dir === getPreviousProjectDir(session.cwd)))
+      .map(session => ({ session, current: dir === getSessionsDir(session.cwd) }))
+  }))
+  return groups.flat().sort((a,b) => Number(b.current) - Number(a.current)).map(entry => entry.session)
 }
 
 /** Deletes sessions beyond the global retention limit (oldest by updatedAt) from all three directory layouts. Best-effort. */
-async function pruneOldSessions(): Promise<void> {
+async function pruneOldSessions(keep: string[] = []): Promise<void> {
   try {
-    const sessions = await listSessions()
+    const sessions = (await sessionRecords()).sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
     if (sessions.length <= maxSessions) return
-    const toDelete = sessions.slice(maxSessions)
-    await Promise.all(toDelete.map(session => deleteFileCheckpoints(session.id)))
+    const retained = new Set(keep)
+    for (const session of sessions) if (retained.size < maxSessions) retained.add(session.id)
+    const toDelete = sessions.filter(session => !retained.has(session.id))
+    await Promise.all([...new Set(toDelete.map(session => session.id))].map(id => deleteFileCheckpoints(id)))
     await Promise.all(
       toDelete.map((s) => Promise.all([
         unlink(join(getSessionsDir(s.cwd), `${s.id}.json`)).catch(() => {}),
@@ -275,14 +270,15 @@ export async function deleteSession(session: Pick<SessionData, 'id' | 'cwd'>): P
 
 /** Deletes all sessions for the current project, or every session when scope is `global`; returns how many were removed. */
 export async function clearSessions(scope: 'project' | 'global', cwd = process.cwd()): Promise<number> {
-  const selected = scope === 'global' ? await listSessions() : await listSessions(cwd)
-  await Promise.all(selected.map(session => deleteFileCheckpoints(session.id)))
+  const selected = scope === 'global' ? await sessionRecords() : await listSessions(cwd)
+  const ids = new Set(selected.map(session => session.id))
+  await Promise.all([...ids].map(id => deleteFileCheckpoints(id)))
   await Promise.all(selected.map(session => Promise.all([
     rm(join(getSessionsDir(session.cwd), `${session.id}.json`), { force: true }),
     rm(join(getPreviousProjectDir(session.cwd), `${session.id}.json`), { force: true }),
     rm(join(getLegacySessionsDir(), `${session.id}.json`), { force: true }),
   ])))
-  return selected.length
+  return ids.size
 }
 
 /** Returns the most recently updated session for the project, or null. */
@@ -324,6 +320,12 @@ export async function exportSession(id: string, format: SessionExportFormat, cwd
   const dir = join(cwd, '.deepseek')
   const path = join(dir, `session-${id}.sanitized.${format}`)
   await mkdir(dir, { recursive: true })
-  await writeFile(path, formatSessionExport(session, format), { encoding: 'utf8', mode: 0o600 })
+  const temporary = path + '.' + randomUUID() + '.tmp'
+  try {
+    await writeFile(temporary, formatSessionExport(session, format), { flag: 'wx', mode: 0o600 })
+    await rename(temporary, path)
+  } finally {
+    await unlink(temporary).catch(() => {})
+  }
   return path
 }

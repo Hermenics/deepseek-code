@@ -32,6 +32,7 @@ export function InputLine({
   const colors = useThemeColors()
   const value = cursor.text
   const cursorPos = cursor.offset
+  const nextOffset = cursor.measuredText.nextOffset(cursorPos)
   const prefixLen = prefix.length
   // Available width for text (leave some margin for the chrome and prefix)
   const wrapWidth = inputWrapWidth(columns, prefixLen)
@@ -57,8 +58,8 @@ export function InputLine({
   // Single line, no wrap needed — use simple rendering
   if (visualLines.length === 1 && !value.includes('\n')) {
     const beforeCursor = value.slice(0, cursorPos)
-    const atCursor = value.slice(cursorPos, cursorPos + 1) || ' '
-    const afterCursor = value.slice(cursorPos + 1)
+    const atCursor = value.slice(cursorPos, nextOffset) || ' '
+    const afterCursor = value.slice(nextOffset)
     return (
       <>
         {prefix && <Text color={prefixColor}>{prefix}</Text>}
@@ -98,7 +99,7 @@ export function InputLine({
       {visibleLines.map((vl, vi) => {
         const globalVi = viewStart + vi
         const lineEnd = vl.offsetInValue + vl.text.length
-        const cursorInLine = cursorPos >= vl.offsetInValue && cursorPos <= lineEnd
+        const cursorInLine = globalVi === cursorVisualLineIdx && cursorPos <= lineEnd
 
         const linePrefix = globalVi === 0 ? prefix : ' '.repeat(prefixLen)
         const linePrefixColor = globalVi === 0 && prefix ? prefixColor : undefined
@@ -114,8 +115,8 @@ export function InputLine({
 
         const localPos = cursorPos - vl.offsetInValue
         const before = vl.text.slice(0, localPos)
-        const at = vl.text.slice(localPos, localPos + 1) || ' '
-        const after = vl.text.slice(localPos + 1)
+        const at = vl.text.slice(localPos, nextOffset - vl.offsetInValue) || ' '
+        const after = vl.text.slice(nextOffset - vl.offsetInValue)
         const isLastVisualLine = globalVi === visualLines.length - 1
 
         return (

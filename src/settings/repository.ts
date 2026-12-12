@@ -48,8 +48,8 @@ export const DEFAULT_SETTINGS: DeepSeekSettings = {
     showThoughts: true,
     showToolCalls: true,
     showDiffs: true,
-    statusBar: ['mode', 'model', 'tokens', 'branch', 'context'],
-    narrowPriority: ['mode', 'context', 'model', 'branch', 'tokens'],
+    statusBar: ['mode', 'workspace', 'model', 'tokens', 'branch', 'context'],
+    narrowPriority: ['mode', 'workspace', 'context', 'model', 'branch', 'tokens'],
   },
 }
 
@@ -316,6 +316,8 @@ export function validateSettings(settings: DeepSeekSettings, level?: SettingsLev
   if (aggregateTokens !== undefined && (!Number.isSafeInteger(aggregateTokens) || aggregateTokens < 1)) add('agents.maxAggregateTokens', 'Must be a positive safe integer')
   const aggregateCost = settings.agents?.maxAggregateCostUsd
   if (aggregateCost !== undefined && (typeof aggregateCost !== 'number' || !Number.isFinite(aggregateCost) || aggregateCost <= 0)) add('agents.maxAggregateCostUsd', 'Must be a positive finite number')
+  const turns = settings.goal?.maxContinuations
+  if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) add('goal.maxContinuations', 'Must be a positive safe integer')
   const retention = settings.sessions?.retention
   if (retention !== undefined && (!Number.isInteger(retention) || retention < 1)) add('sessions.retention', 'Must be a positive integer')
   const workflows = settings.workflows as unknown
