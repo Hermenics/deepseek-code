@@ -11,7 +11,7 @@ import { SettingsRepository } from '../../settings/repository.js'
 import { runHookCommand } from '../../hooks/executor.js'
 import type { HookCommand, HookEvent, HooksConfig } from '../../hooks/types.js'
 
-interface Props { scope: SettingsLevel; theme: ThemeName; onBack(): void }
+interface Props { cwd?: string; scope: SettingsLevel; theme: ThemeName; onBack(): void }
 interface FlatHook { event: HookEvent; matcher: string; matcherId?: string; matcherEnabled?: boolean; command: HookCommand }
 type EditMode = 'new' | 'command' | 'matcher' | 'timeout' | null
 let hookTestSessionConfirmed = false
@@ -69,9 +69,9 @@ function unflatten(items: FlatHook[]): HooksConfig {
 export { flatten as flattenHooks, unflatten as unflattenHooks }
 
 /** Settings screen that lists every hook in the given settings scope and lets the user add, edit, toggle, delete or test-run hooks (test runs need a once/session confirmation). */
-export default function HookLibrary({ scope, theme, onBack }: Props) {
+export default function HookLibrary({ cwd = process.cwd(), scope, theme, onBack }: Props) {
   const colors = getThemeColors(theme)
-  const [repository] = useState(() => new SettingsRepository())
+  const [repository] = useState(() => new SettingsRepository(cwd))
   const [hooks, setHooks] = useState<FlatHook[]>([])
   const [ignoredCount, setIgnoredCount] = useState(0)
   const [index, setIndex] = useState(0)
@@ -109,7 +109,7 @@ export default function HookLibrary({ scope, theme, onBack }: Props) {
     const started = Date.now()
     const { buildInput } = await import('../../hooks/executor.js')
     const output = await runHookCommand(selected.command, buildInput({
-      event: selected.event,
+      cwd, event: selected.event,
       session_id: 'settings-preview',
       tool_name: isMatcherEvent(selected.event) ? 'read_file' : undefined,
       tool_input: isMatcherEvent(selected.event) ? { path: 'README.md', simulated: true } : undefined,
@@ -119,6 +119,7 @@ export default function HookLibrary({ scope, theme, onBack }: Props) {
   }
 
   useInput((text: string, key: Key) => {
+    if (key.isPasted && !editMode) return
     if (confirmTest) {
       if (text === '1') void test(false)
       else if (text === '2') void test(true)

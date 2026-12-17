@@ -201,8 +201,9 @@ export default function RepositoryOnboarding() {
           <h2><span className="anchor">#</span>Git and worktree policy</h2>
           <p>
             <code className="inline">git.worktree</code> defaults to <code className="inline">ask</code>. Before
-            the first mutating Build or Auto turn in a Git repository, DeepSeek Code can ask whether to create an
-            isolated worktree. Use <code className="inline">auto</code> for routine isolation or
+            sending a Build or Auto request, the CLI can ask where to work even for a read-only question.
+            Press <b>n</b> to stay in this folder once or <b>c</b> to stay for this open chat.
+            Use <code className="inline">auto</code> for routine isolation or
             <code className="inline">off</code> when you intentionally want the active checkout.
           </p>
           <CodeBlock lang="json">{"{\n  \"git\": {\n    \"worktree\": \"ask\",\n    \"branchPattern\": \"deepseek/{slug}-{shortId}\"\n  }\n}"}</CodeBlock>

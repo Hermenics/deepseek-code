@@ -100,6 +100,38 @@ sandboxTest('records a real sandboxed test receipt without a UI or inherited pro
   }, "import { it, expect } from 'bun:test'; it('provider keys absent', () => expect(process.env.DEEPSEEK_API_KEY).toBeUndefined())")
 })
 
+it('refuses invalid receipt requests before prompting and leaves focused tests subject to normal shell approval', async () => {
+  await fixture(async (root) => {
+    const { Agent } = await import('../src/agent/agent.js')
+    const agent = new Agent({ provider: 'local', localBaseUrl: 'http://127.0.0.1:65535/v1', localModel: 'fixture' },
+      { projectRoot: root, logFile: null, snapshotFile: null })
+    try {
+      await agent.readyPromise
+      const internal = agent as any
+      internal.settings = { risk: { enabled: false }, permissions: { ask: ['shell'] } }
+      let approvals = 0
+      agent.setToolPermissionHandler(async () => { approvals++; return 'reject' })
+      const callbacks = { onToken() {}, onToolCall() {}, onToolResult() {}, onDone() {} }
+      const run = async (id: string, verification: boolean) => {
+        const args = { command: 'node --test timer.test.js', ...(verification && { verification: true }) }
+        const call = { id, type: 'function', function: { name: 'shell', arguments: JSON.stringify(args) } }
+        return JSON.parse((await internal.checkAndExecuteTool(call, args, callbacks)).result)
+      }
+      const targeted = await run('focused', true)
+      expect(approvals).toBe(0)
+      expect(targeted.error.code).toBe('VERIFICATION_COMMAND_MISMATCH')
+      expect(targeted.error.message).toContain('Command not run')
+      await rm(join(root, 'package.json'))
+      const noSuite = await run('no-suite', true)
+      expect(noSuite.error.message).toContain('No project test command')
+      expect(approvals).toBe(0)
+      expect(internal.sessionEvidence.latest('verification')).toBeUndefined()
+      await run('normal', false)
+      expect(approvals).toBe(1)
+    } finally { await agent.shutdown() }
+  })
+})
+
 sandboxTest('refuses arbitrary commands and background verification without running their effects', async () => {
   await fixture(async (root, context, receipts) => {
     const result = JSON.parse(await Shell.execute({ command: 'touch /mnt/should-not-exist; echo "1 pass"', verification: true }, context))

@@ -1,4 +1,9 @@
-import React from 'react'
+import { previewLine } from '../../utils/terminalPreview.js'
+import { stringWidth } from '../../ink/stringWidth.js'
+import wrapText from '../../ink/wrap-text.js'
+import React, { useEffect, useMemo, useState } from 'react'
+import { homedir } from 'node:os'
+import { sep } from 'node:path'
 import type { Message, ToolStatus } from '../App.js'
 import { ToolUseDisplay } from './ToolUseDisplay.js'
 import { DiffView } from './DiffView.js'
@@ -9,15 +14,28 @@ import { ToolLabel } from './ToolLabel.js'
 import { MarkdownText } from './MarkdownText.js'
 import { DIVIDER_CHAR, getThemeColors, STATUS_ICONS } from '../theme.js'
 import type { ThemeName } from '../theme.js'
-import pkg from '../../../package.json' with { type: 'json' }
 import Box from '../../ink/components/Box.js'
 import Text from '../../ink/components/Text.js'
-import { DeepSeekMascot } from '../layout/WelcomeScreen.js'
 import { useClock } from '../clock.js'
 import { isFullscreenActive } from '../../utils/fullscreen.js'
 import { stepToolFlags } from './steps.js'
 import { collapseToolGroups, ToolGroupLine } from './toolGroups.js'
 import { safeGraphemeEnd } from '../../utils/textBoundaries.js'
+import { TranscriptAction, TranscriptKeyboardContext } from './TranscriptAction.js'
+
+// Shell receipts remain in the tool result. A terminal reader needs the
+// command output and any incomplete-capture warning, not its wire format.
+function shellTranscript(output: string): string {
+  const marker = '\n\n[Shell channel provenance JSON: '
+  const start = output.lastIndexOf(marker)
+  if (start < 0 || !output.endsWith(']')) return output
+  try {
+    const info = JSON.parse(output.slice(start + marker.length, -1))
+    if (info.schema !== 'shell_channel_provenance_v1' || info.ordering !== 'observed-arrival') return output
+    const warning = info.drainTimedOut || info.contentOmitted ? '\n[Shell output may be incomplete.]' : ''
+    return output.slice(0, start) + warning
+  } catch { return output }
+}
 
 /** The first non-empty line of a script, which identifies a Code Mode run in the collapsed transcript. */
 function firstScriptLine(script: string): string {
@@ -40,6 +58,7 @@ export function formatToolLine(rawName: string, detail: string, full = false): {
       const rawArg = String(parsed.arg ?? '')
       arg = truncate(rawName === 'code_mode' ? firstScriptLine(rawArg) : rawArg)
       output = String(parsed.output ?? '')
+      if (rawName === 'shell') output = shellTranscript(output)
       if (rawName === 'code_mode' && full) body = rawArg
     } else if (parsed && typeof parsed === 'object') {
       arg = summarizeToolPayload(rawName, detail)
@@ -62,8 +81,6 @@ export function shouldShowWorkDivider(messages: Message[], index: number): boole
   }
   return false
 }
-
-export const WORK_TRUNCATED_LABEL = 'Work truncated (ctrl+o to expand)'
 
 /** Formats elapsed work time as `12s`, `3m 5s` or `1h 2m 3s`. */
 export function formatWorkedDuration(workedMs: number): string {
@@ -108,7 +125,13 @@ export function dividerLine(label = '', width = process.stdout.columns ?? 80): s
   return `${DIVIDER_CHAR.repeat(left)}${visibleLabel}${DIVIDER_CHAR.repeat(dashes - left)}`
 }
 
-type DisplayMessage = { kind: 'message'; message: Message; index: number } | { kind: 'truncated'; index: number }
+const WORK_COLLAPSED_LABEL = 'Work collapsed (ctrl+o to expand)'
+
+function formatThinkingSeconds(seconds: number): string {
+  return `${Math.max(0, seconds)} second${seconds === 1 ? '' : 's'}`
+}
+
+export type DisplayMessage = { kind: 'message'; message: Message; index: number } | { kind: 'truncated'; index: number; start: number; end: number }
 
 function isWorkMessage(message: Message): boolean {
   return message.role === 'tool' || message.role === 'terminal'
@@ -123,13 +146,13 @@ export function getNormalMessageItems(messages: Message[]): DisplayMessage[] {
       result.push({ kind: 'message', message: messages[cursor]!, index: cursor++ })
       continue
     }
-    const nextUser = messages.findIndex((message, index) => index > cursor && message.role === 'user')
-    const end = nextUser < 0 ? messages.length : nextUser
+    let end = cursor + 1
+    while (end < messages.length && messages[end]!.role !== 'user') end++
     const lastAssistant = messages.slice(cursor + 1, end).reduce((last, message, offset) => message.role === 'assistant' ? cursor + 1 + offset : last, -1)
     const hasWork = messages.slice(cursor + 1, end).some(isWorkMessage)
     result.push({ kind: 'message', message: messages[cursor]!, index: cursor })
     if (hasWork && lastAssistant > cursor && messages[lastAssistant]!.workedMs != null) {
-      result.push({ kind: 'truncated', index: lastAssistant })
+      result.push({ kind: 'truncated', index: lastAssistant, start: cursor + 1, end })
       result.push({ kind: 'message', message: messages[lastAssistant]!, index: lastAssistant })
       cursor = end
     } else {
@@ -167,9 +190,9 @@ function StepHeading({ message, reducedMotion = false, theme }: { message: Messa
   )
 }
 
-function WorkDivider({ theme }: { theme: ThemeName }) {
+function WorkDivider({ theme, columns }: { theme: ThemeName; columns: number }) {
   const colors = getThemeColors(theme)
-  return <Box marginTop={1}><Text color={colors.textSubtle}>{dividerLine()}</Text></Box>
+  return <Box marginTop={1}><Text color={colors.textSubtle}>{dividerLine('', columns)}</Text></Box>
 }
 
 export interface DiffPayload {
@@ -209,26 +232,29 @@ export function getDiffPayload(content: string): DiffPayload | null {
 }
 
 /** Renders one transcript message by role (user, tool call with output preview and optional diff, terminal, thinking, assistant markdown); `fullMode` shows complete tool output and thinking. */
-function MessageItem({ message: m, theme, agentLabel: _agentLabel, showDiffs = true, showWordDiff = true, compact = false, fullMode = false, reducedMotion = false, onOpenDiff }: {
+function MessageItem({ message: m, theme, agentLabel, showHeading, showDiffs = true, showWordDiff = true, compact = false, fullMode = false, reducedMotion = false, columns, onOpenDiff, onCopyReply }: {
   message: Message
   theme: ThemeName
   agentLabel: string
+  showHeading?: boolean
   showDiffs?: boolean
   showWordDiff?: boolean
   compact?: boolean
   fullMode?: boolean
   reducedMotion?: boolean
+  columns: number
   onOpenDiff?: (diff: Pick<DiffPayload, 'path' | 'lines'>) => void
+  onCopyReply?: (content: string) => void | Promise<void>
   key?: React.Key
 }) {
   const colors = getThemeColors(theme)
-  const marginTop = compact ? 0 : 1
+  const marginTop = compact ? 1 : 2
 
   if (m.role === 'user') {
     return (
       <Box flexDirection="column" marginTop={marginTop}>
-        <Box flexDirection="row" gap={1}>
-          <Text color={colors.primary}>{STATUS_ICONS.user}</Text>
+        <Box flexDirection="row" gap={2}>
+          <Text color={colors.primary}>{STATUS_ICONS.prompt}</Text>
           <Text color={colors.text}>{m.content}</Text>
         </Box>
       </Box>
@@ -242,11 +268,11 @@ function MessageItem({ message: m, theme, agentLabel: _agentLabel, showDiffs = t
         return (
           <Box flexDirection="row" paddingLeft={2} gap={1}>
             <Text color={colors.primary}>{STATUS_ICONS.tool}</Text>
-            <Text color={colors.textDim}>{m.content.startsWith('✓ patch_file') ? 'patch' : 'write'} {diff.path} (+{diff.added} −{diff.removed}) · diff hidden</Text>
+            <Text color={colors.textDim}>{m.content.startsWith('✓ patch_file') ? 'patch' : 'write'} {previewLine(diff.path)} (+{diff.added} −{diff.removed}) · diff hidden</Text>
           </Box>
         )
       }
-      return <DiffView {...diff} theme={theme} showWordDiff={showWordDiff} onOpen={() => onOpenDiff?.(diff)} />
+      return <DiffView {...diff} theme={theme} columns={columns} showWordDiff={showWordDiff} onOpen={onOpenDiff ? () => onOpenDiff(diff) : undefined} />
     }
     if (m.content.startsWith('✓ subagent →') || m.content.startsWith('⚙ subagent')) {
       const isDone = m.content.startsWith('✓')
@@ -324,7 +350,7 @@ function MessageItem({ message: m, theme, agentLabel: _agentLabel, showDiffs = t
       return (
         <Box flexDirection="row" marginTop={marginTop} marginLeft={2} gap={1}>
           <Text color={colors.textSubtle}>{STATUS_ICONS.thinking}</Text>
-          <Text color={colors.textSubtle}>{m.thinkingMs != null ? 'Thought for ' + Math.round(m.thinkingMs / 1000) + ' seconds (ctrl+o to expand)' : 'Thought (ctrl+o to expand)'}</Text>
+          <Text color={colors.textSubtle}>{m.thinkingMs != null ? `Thought for ${formatThinkingSeconds(Math.round(m.thinkingMs / 1000))} (ctrl+o to expand)` : 'Thought (ctrl+o to expand)'}</Text>
         </Box>
       )
     }
@@ -343,75 +369,119 @@ function MessageItem({ message: m, theme, agentLabel: _agentLabel, showDiffs = t
     )
   }
 
-  // assistant
-  return (
-    <Box flexDirection="column" marginTop={marginTop}>
-      <Box flexDirection="row" gap={1}>
-        <Text color={colors.suggestion}>{STATUS_ICONS.assistant}</Text>
-        <Box flexDirection="column" flexShrink={1}>
-          <MarkdownText content={m.content} theme={theme} />
-        </Box>
-      </Box>
-    </Box>
-  )
+  return <AssistantReply content={m.content} agentLabel={agentLabel} theme={theme} compact={compact} onCopy={onCopyReply} showHeading={showHeading} />
 }
 
-/** Transcript context; the welcome animation replaces the static mascot only when it can fit. */
-export function Header({ cwd = process.cwd(), provider, agentName, theme = 'dark', showMascot = false, reducedMotion = false }: { cwd?: string; provider: string; agentName: string | null; theme?: ThemeName; showMascot?: boolean; reducedMotion?: boolean }) {
+function AssistantReply({ content, theme, compact, agentLabel, showHeading = true, streaming = false, onCopy }: {
+  content: string
+  theme: ThemeName
+  compact: boolean
+  agentLabel: string
+  showHeading?: boolean
+  streaming?: boolean
+  onCopy?: (text: string) => void | Promise<void>
+}) {
   const colors = getThemeColors(theme)
-  const cols = process.stdout.columns ?? 80
-  const isNarrow = cols < 60
-
-  if (showMascot) {
-    return (
-      <Box flexDirection="row" gap={2} marginLeft={1} marginTop={1}>
-        <DeepSeekMascot theme={theme} blink={!reducedMotion} />
-        <Box flexDirection="column" flexShrink={1}>
-          <Text color={colors.primary} wrap="truncate">{STATUS_ICONS.agent + ' DeepSeek Code'}</Text>
-          {!isNarrow && <Text color={colors.textDim} wrap="truncate">{`v${pkg.version} · ${provider}`}</Text>}
-          {agentName && <Text color={colors.h3} wrap="truncate">{`[${agentName}]`}</Text>}
-          {!isNarrow && <Box flexDirection="row" gap={1}>
-            <Text color={colors.textDim}>cwd:</Text>
-            <Text color={colors.info} wrap="truncate-middle">{cwd}</Text>
-          </Box>}
-          <Text color={colors.textDim}>{isNarrow ? '/help · /quit' : '@ files · / commands · /help'}</Text>
-        </Box>
-      </Box>
-    )
+  const [hovered, setHovered] = useState(false)
+  const [copyStatus, setCopyStatus] = useState('')
+  useEffect(() => {
+    if (!copyStatus) return
+    const timer = setTimeout(() => setCopyStatus(''), 1800)
+    return () => clearTimeout(timer)
+  }, [copyStatus])
+  const copy = async () => {
+    try {
+      await onCopy?.(content)
+      setCopyStatus('Copied')
+    } catch {
+      setCopyStatus('Copy failed')
+    }
   }
-
   return (
-    <Box flexDirection="column" marginLeft={1} marginTop={1}>
-      <Box flexDirection="row" gap={1}>
-        <Text color={colors.primary}>{STATUS_ICONS.agent + ' DeepSeek Code'}</Text>
-        <Text color={colors.textDim}>{`v${pkg.version} · ${provider}`}</Text>
-        {agentName && <Text color={colors.h3}>{`[${agentName}]`}</Text>}
-      </Box>
-      {!isNarrow && (
-        <Box flexDirection="row" gap={1}>
-          <Text color={colors.textDim}>cwd:</Text>
-          <Text color={colors.info} wrap="truncate-middle">{cwd}</Text>
-        </Box>
-      )}
-      {cols < 70 && <Text color={colors.textDim}>{isNarrow ? '/help · /quit' : '@ files · / commands · /help'}</Text>}
+    <Box flexDirection="column" marginTop={compact ? 1 : 2}
+      onMouseEnter={onCopy ? () => setHovered(true) : undefined} onMouseLeave={onCopy ? () => setHovered(false) : undefined}>
+      {(showHeading || onCopy) && <Box flexDirection="row" justifyContent={showHeading ? 'space-between' : 'flex-end'}>
+        {showHeading && <Text bold color={colors.primary} wrap="truncate-end">{agentLabel}</Text>}
+        {onCopy && (
+          <TranscriptAction onPress={() => void copy()}>
+            {focused => (
+              <Text color={colors.info} underline={focused}>
+                {copyStatus || ((focused || hovered) ? 'Copy reply' : '          ')}
+              </Text>
+            )}
+          </TranscriptAction>
+        )}
+      </Box>}
+      {content && <Box marginTop={showHeading && !compact ? 1 : 0}><MarkdownText content={content} streaming={streaming} theme={theme} /></Box>}
     </Box>
   )
 }
 
-/** Renders the conversation: header, messages (collapsing each turn's tool work to a "Work truncated" divider unless fullMode), a changed-files summary, live thinking and the currently streaming reply. */
-export function MessageList({ cwd, messages, streamText, thinkingText, streamRole = 'assistant', liveTool = null, theme, activeAgent, headerProvider, headerAgent, showHeaderMascot = false, showToolCalls = true, showDiffs = true, showWordDiff = true, density = 'comfortable', fullMode = false, reducedMotion = false, thinkingStartedAt = null, onOpenDiff }: {
+export function Header({ cwd = process.cwd(), title, agentName, theme, columns = 80 }: {
+  columns?: number
+  cwd?: string
+  title: string | null
+  agentName?: string | null
+  theme: ThemeName
+}) {
+  const colors = getThemeColors(theme)
+  const home = homedir()
+  const path = cwd === home || cwd.startsWith(home + sep) ? '~' + cwd.slice(home.length) : cwd
+  const dir = wrapText(previewLine(path), title ? Math.floor(columns * 0.45) : Math.max(1, columns - 16), 'truncate-middle')
+  return (
+    <Box gap={3} marginTop={1}>
+      {!title && <Text color={colors.primary} bold wrap="truncate-end">DeepSeek Code</Text>}
+      <Box flexShrink={0} width={stringWidth(dir)}>
+        <Text color={colors.textDim} wrap="truncate-middle">{dir}</Text>
+      </Box>
+      {title && <Text color={colors.text} bold wrap="truncate-end">{previewLine(title)}</Text>}
+      {agentName && <Text color={colors.h3} wrap="truncate-end">{agentName}</Text>}
+    </Box>
+  )
+}
+
+function CollapsedWork({ entries, render, theme, columns }: {
+  key?: React.Key
+  entries: Message[]
+  render: (message: Message, index: number) => React.ReactNode
+  theme: ThemeName
+  columns: number
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const colors = getThemeColors(theme)
+  if (!entries.some(isWorkMessage)) return null
+  const failures = entries.filter(entry => entry.role === 'tool' && entry.content.startsWith(STATUS_ICONS.error)).length
+  const warning = `${failures} tool call${failures === 1 ? '' : 's'} failed (ctrl+o to expand)`
+  const label = (expanded ? 'Hide work' : failures ? warning : WORK_COLLAPSED_LABEL).slice(0, Math.max(1, columns - 1))
+  const [left, right] = dividerLine(label, columns).split(label)
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      <Box>
+        <Text color={colors.textSubtle}>{left}</Text>
+        <TranscriptAction onPress={() => setExpanded(previous => !previous)}>
+          {focused => <Text color={focused ? colors.info : failures && !expanded ? colors.warning : colors.textSubtle} underline={focused}>{label}</Text>}
+        </TranscriptAction>
+        <Text color={colors.textSubtle}>{right}</Text>
+      </Box>
+      {expanded && <Box flexDirection="column">{entries.map(render)}</Box>}
+    </Box>
+  )
+}
+
+export function MessageList({ cwd, messages, streamText, assistantWorking = false, thinkingText, streamRole = 'assistant', liveTool = null, approvalFor, theme, activeAgent, headerAgent, sessionTitle, showToolCalls = true, showDiffs = true, showWordDiff = true, density = 'comfortable', fullMode = false, reducedMotion = false, thinkingStartedAt = null, columns: terminalColumns, changesExpanded, onChangesExpandedChange, onOpenDiff, onOpenFile, onCopyReply, actionsFocusable = true }: {
   messages: Message[]
   streamText: string
+  assistantWorking?: boolean
   thinkingText?: string
   streamRole?: 'assistant' | 'terminal'
   /** The running tool call; drawn right after the messages so it sits inside the open step. */
   liveTool?: ToolStatus | null
+  approvalFor?: string
   theme: ThemeName
   activeAgent?: string | null
-  headerProvider?: string
   cwd?: string
-  showHeaderMascot?: boolean
   headerAgent?: string | null
+  sessionTitle?: string | null
   showToolCalls?: boolean
   showDiffs?: boolean
   showWordDiff?: boolean
@@ -420,88 +490,111 @@ export function MessageList({ cwd, messages, streamText, thinkingText, streamRol
   /** Static dots instead of animated ones on running steps. */
   reducedMotion?: boolean
   thinkingStartedAt?: number | null
+  columns?: number
+  changesExpanded?: boolean
+  onChangesExpandedChange?: (expanded: boolean) => void
   onOpenDiff?: (diff: Pick<DiffPayload, 'path' | 'lines'>) => void
+  onOpenFile?: (path: string, line: number) => void
+  onCopyReply?: (content: string) => void | Promise<void>
+  actionsFocusable?: boolean
 }) {
   const colors = getThemeColors(theme)
-  const agentLabel = activeAgent ?? 'deepseek'
-  const diffFiles = new Map<string, DiffFileSummary>()
-  for (const message of messages) {
-    if (message.role !== 'tool') continue
-    const diff = getDiffPayload(message.content)
-    if (!diff) continue
-    const current = diffFiles.get(diff.path) ?? { path: diff.path, added: 0, removed: 0 }
-    current.added += diff.added
-    current.removed += diff.removed
-    diffFiles.set(diff.path, current)
-  }
+  const agentLabel = activeAgent && activeAgent !== 'deepseek' ? activeAgent : 'DeepSeek'
+  const columns = (terminalColumns ?? process.stdout.columns ?? 80) - (isFullscreenActive() ? 1 : 0)
+  const padding = columns >= 50 ? 3 : 1
+  const contentWidth = Math.max(1, columns - padding * 2)
+  const compact = density === 'compact' || columns < 52
+  const title = (sessionTitle || messages.find(message => message.role === 'user')?.content)?.replace(/\s+/g, ' ').trim() || null
+  const [localChangesExpanded, setLocalChangesExpanded] = useState(false)
+  const { diffFiles, diffIndexes } = useMemo(() => {
+    const files = new Map<string, DiffFileSummary>()
+    const indexes = new Set<number>()
+    messages.forEach((message, index) => {
+      if (message.role !== 'tool') return
+      const diff = getDiffPayload(message.content)
+      if (!diff) return
+      const current = files.get(diff.path)
+      files.set(diff.path, { path: diff.path, added: (current?.added ?? 0) + diff.added, removed: (current?.removed ?? 0) + diff.removed, latest: diff })
+      indexes.add(index)
+    })
+    return { diffFiles: [...files.values()], diffIndexes: indexes }
+  }, [messages])
   const inStep = stepToolFlags(messages)
+  const activePromptIndex = assistantWorking ? messages.findLastIndex(message => message.role === 'user') : -1
   const displayMessages = fullMode
     ? messages.map((message, index): DisplayMessage => ({ kind: 'message', message, index }))
     : collapseToolGroups(getNormalMessageItems(messages))
 
   return (
-    <Box flexDirection="column" marginBottom={density === 'compact' ? 0 : 1}>
-      <Header cwd={cwd} provider={headerProvider ?? 'deepseek'} agentName={headerAgent ?? null} theme={theme} showMascot={showHeaderMascot} reducedMotion={reducedMotion} />
+    <TranscriptKeyboardContext.Provider value={actionsFocusable}>
+    <Box flexDirection="column" paddingX={padding} marginBottom={compact ? 0 : 1}>
+      <Header columns={contentWidth} cwd={cwd} title={title} agentName={headerAgent || (activeAgent !== 'deepseek' ? activeAgent : null)} theme={theme} />
       {displayMessages.map((item) => {
         if (item.kind === 'truncated') {
-          return <Box key={`truncated-${item.index}`} marginTop={1}><Text color={colors.textSubtle}>{dividerLine(WORK_TRUNCATED_LABEL)}</Text></Box>
+          const entries = messages.slice(item.start, item.end).filter((message, offset) => (
+            item.start + offset !== item.index
+            && (message.role !== 'tool' || showToolCalls)
+          ))
+          return <CollapsedWork key={`truncated-${item.index}`} entries={entries} theme={theme} columns={contentWidth}
+            render={(message, index) => (
+              <MessageItem key={index} message={message} theme={theme} agentLabel={agentLabel} showDiffs={showDiffs}
+                showWordDiff={showWordDiff} compact fullMode columns={contentWidth - 4} reducedMotion={reducedMotion} onOpenDiff={onOpenDiff} />
+            )}
+          />
         }
         if (item.kind === 'group') {
           return showToolCalls
-            ? <Box key={`group-${item.index}`} paddingLeft={inStep[item.index] ? 2 : 0}><ToolGroupLine group={item.group} theme={theme} /></Box>
+            ? <Box key={`group-${item.index}`} flexDirection="column" paddingLeft={inStep[item.index] ? 2 : 0}>
+                <ToolGroupLine group={item.group} theme={theme}>
+                  {item.messages.map((message, index) => (
+                    <MessageItem key={index} message={message} theme={theme} agentLabel={agentLabel} columns={contentWidth}
+                      compact fullMode reducedMotion={reducedMotion} />
+                  ))}
+                </ToolGroupLine>
+              </Box>
             : null
         }
         const { message, index } = item
-        if (message.role === 'tool' && !showToolCalls) return null
+        // A model's running-step label can describe work that has not been authorized yet.
+        if (approvalFor && message.role === 'step' && message.doneLabel) return null
+        if (message.role === 'tool' && (!showToolCalls || (!fullMode && showDiffs && diffIndexes.has(index)))) return null
         const showDivider = fullMode && showToolCalls && shouldShowWorkDivider(messages, index)
         return (
           <Box key={`${message.role}-${index}`} flexDirection="column">
-            {showDivider && <WorkDivider theme={theme} />}
+            {showDivider && <WorkDivider theme={theme} columns={contentWidth} />}
             <Box flexDirection="column" paddingLeft={inStep[index] ? 2 : 0}>
-              <MessageItem message={message} theme={theme} agentLabel={agentLabel} showDiffs={showDiffs} showWordDiff={showWordDiff} compact={showDivider || density === 'compact'} fullMode={fullMode} reducedMotion={reducedMotion} onOpenDiff={onOpenDiff} />
+              <MessageItem message={message} theme={theme} agentLabel={agentLabel} showHeading={activePromptIndex < 0 || index <= activePromptIndex} showDiffs={showDiffs} showWordDiff={showWordDiff} compact={showDivider || compact} fullMode={fullMode} reducedMotion={reducedMotion} columns={contentWidth - (inStep[index] ? 2 : 0)} onOpenDiff={onOpenDiff} onCopyReply={onCopyReply} />
             </Box>
+            {index === activePromptIndex && <AssistantReply content="" theme={theme} compact={compact} agentLabel={agentLabel} />}
             {message.role === 'assistant' && message.workedMs != null && (
-              <Text color={colors.textSubtle}>{workedLine(message.workedMs, undefined, turnToolCount(messages, index))}</Text>
+              <Text color={colors.textSubtle}>{workedLine(message.workedMs, contentWidth, turnToolCount(messages, index))}</Text>
             )}
           </Box>
         )
       })}
-      {liveTool && showToolCalls && (
+      {approvalFor ? (
+        <Text color={colors.warning}>
+          Waiting for approval{approvalFor === 'shell' && diffFiles.length > 0 ? " · Deny won't undo edits" : ''}
+        </Text>
+      ) : liveTool && showToolCalls && (
         // Indented like a finished tool appended now; column so the row stretches and its status stays right-aligned.
         <Box flexDirection="column" paddingLeft={stepToolFlags([...messages, { role: 'tool', content: '' }]).at(-1) ? 2 : 0}>
           <ToolUseDisplay tool={liveTool} theme={theme} />
         </Box>
       )}
-      {diffFiles.size > 0 && (
-        <Box flexDirection="column" marginTop={1} paddingLeft={2}>
-          <Text color={colors.textDim}>Changed files · Ctrl+D opens the latest diff</Text>
-          <DiffFileList files={[...diffFiles.values()]} theme={theme} />
-        </Box>
-      )}
-      {thinkingText ? <LiveThinking content={thinkingText} fullMode={fullMode} startedAt={thinkingStartedAt} theme={theme} /> : null}
+      {!approvalFor && thinkingText ? <LiveThinking content={thinkingText} fullMode={fullMode} startedAt={thinkingStartedAt} theme={theme} /> : null}
       {streamText ? (
-        <Box flexDirection="column" marginTop={1}>
-          {streamRole === 'terminal' ? (
-            <>
-              <Box flexDirection="row" gap={1}>
-                <Text color={colors.bashBorder}>{STATUS_ICONS.terminal}</Text>
-                <Text color={colors.bashBorder}>terminal</Text>
-              </Box>
-              <Box marginLeft={2}>
-                <Text color={colors.text}>{streamText}</Text>
-              </Box>
-            </>
-          ) : (
-            <Box flexDirection="row" gap={1}>
-              <Text color={colors.suggestion}>{STATUS_ICONS.assistant}</Text>
-              <Box flexDirection="column" flexShrink={1}>
-                <MarkdownText content={streamText} streaming theme={theme} />
-              </Box>
-            </Box>
-          )}
-        </Box>
+        streamRole === 'terminal'
+          ? <MessageItem message={{ role: 'terminal', content: streamText }} theme={theme} agentLabel={agentLabel} compact={compact} columns={contentWidth} />
+          : <AssistantReply content={streamText} theme={theme} compact={compact} agentLabel={agentLabel} showHeading={activePromptIndex < 0} streaming />
       ) : null}
+      {showDiffs && !fullMode && diffFiles.length > 0 && (
+        <DiffFileList cwd={cwd} files={diffFiles} theme={theme} columns={contentWidth} compact={compact}
+          showWordDiff={showWordDiff} expanded={changesExpanded ?? localChangesExpanded}
+          onExpandedChange={onChangesExpandedChange ?? setLocalChangesExpanded} onOpenDiff={onOpenDiff} onOpenFile={onOpenFile} />
+      )}
     </Box>
+    </TranscriptKeyboardContext.Provider>
   )
 }
 
@@ -568,7 +661,7 @@ function LiveThinking({ content, fullMode, startedAt, theme }: {
   return (
     <Box flexDirection="row" marginTop={1} marginLeft={2} gap={1}>
       <Wave tick={tick} theme={theme} />
-      <Text color={colors.textSubtle}>{'Thinking for ' + seconds + ' seconds...'}</Text>
+      <Text color={colors.textSubtle}>{`Thinking for ${formatThinkingSeconds(seconds)}...`}</Text>
     </Box>
   )
 }

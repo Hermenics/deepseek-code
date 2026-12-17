@@ -6,7 +6,7 @@ const TOC = [
   { id: "save", label: "When sessions are saved" },
   { id: "ids", label: "Session IDs" },
   { id: "list", label: "List saved sessions" },
-  { id: "command-center", label: "Command center" },
+  { id: "command-center", label: "Chats" },
   { id: "resume", label: "Resume by ID or picker" },
   { id: "restored", label: "What resume restores" },
   { id: "auto", label: "Automatic project resume" },
@@ -117,7 +117,7 @@ export default function SessionLifecycle() {
           <CodeBlock lang="text">{"Resume this session:\ndeepseek --resume a1b2c3d4e5f6"}</CodeBlock>
           <p>
             Resuming or reopening a saved record keeps <b>its original ID</b>. Later saves update that record,
-            so it appears only once in the command center. Starting a fresh session creates a new ID;
+            so it appears only once in Chats. Starting a fresh session creates a new ID;
             <code className="inline">/branch</code> creates an independent copy with its own ID. Set retention to at least two so both the source and the branch fit.
           </p>
           <Note>
@@ -142,9 +142,17 @@ export default function SessionLifecycle() {
         </section>
 
         <section id="command-center">
-          <h2><span className="anchor">#</span>Switch sessions in the command center</h2>
+          <h2><span className="anchor">#</span>Switch conversations in Chats</h2>
           <p>
-            Press <code className="inline">Left</code> on an empty prompt to open the command center. It shows
+            In fullscreen at 132 columns and 18 rows or larger, the Chats sidebar groups sessions by project.
+            Click a chat or press <code className="inline">Left</code> on an empty prompt, then use the arrows and Enter.
+            Press Esc or Right to return to your prompt. Use New or press <code className="inline">n</code> for a fresh chat.
+            Finish your draft before switching.
+          </p>
+          <p>
+            Type <code className="inline">/resume</code>, click All chats or press <code className="inline">a</code> in
+            the sidebar to open the full list.
+            On smaller screens, Left on an empty prompt opens it directly. It shows
             the current session and saved sessions across projects, with status tabs and a details pane on
             wide terminals. Press <code className="inline">Enter</code> or <code className="inline">Right</code>{" "}
             to open a selection, <code className="inline">n</code> for a fresh session, and
@@ -154,16 +162,16 @@ export default function SessionLifecycle() {
           <p>
             Use <code className="inline">Tab</code>/<code className="inline">Shift+Tab</code> to filter by
             status, <code className="inline">g</code> to group by project, status or model, and
-            <code className="inline">f</code> to search titles, prompts and paths. Press
+            <code className="inline">/</code> or <code className="inline">f</code> to search titles, prompts and paths. Press
             <code className="inline">r</code> to rename a selected session or
             <code className="inline">Backspace</code> to request deletion of a saved session;
             <code className="inline">y</code> confirms. The current session cannot be deleted.
           </p>
           <Note>
-            The command center's Working, Needs input and Ready statuses describe only this process's
-            current session. Other saved sessions are shown as Inactive; they do not continue running
-            in the background. Reopening one whose project directory no longer exists gives it a fresh ID
-            in the current workspace.
+            Only the current chat can be Working, Needs you or Ready in this process. Other saved chats are
+            Inactive. Opening a chat reloads its project settings. New chats start in that project.
+            If the folder or session is gone, the current conversation stays open. Finish queued turns
+            and drafts, including a draft saved with Ctrl+T, before switching.
           </Note>
         </section>
 
@@ -179,10 +187,9 @@ export default function SessionLifecycle() {
             saved absolute <code className="inline">cwd</code> equals the shell&apos;s current absolute directory.
             An ID that exists under another project is treated as not found until you launch from that project.
           </p>
-          <CodeBlock lang="text">{"$ cd /home/you/projects/other\n$ deepseek --resume a1b2c3d4e5f6\n⚠ Session not found. Starting a new session."}</CodeBlock>
           <Note>
-            The current not-found screen displays that warning but does not transition into the normal input
-            view. Restart without the invalid ID to begin a usable fresh session.
+            A missing ID opens the picker with a warning. If there are no chats here, Enter starts a new one
+            and Esc exits. Use <code className="inline">/resume</code> in fullscreen to search other projects.
           </Note>
         </section>
 

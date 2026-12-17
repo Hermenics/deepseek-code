@@ -1,4 +1,4 @@
-import { isIP } from 'node:net'
+import { listDeepSeekModels } from '../../agent/providers/catalog.js'
 import type { ProviderConfig } from '../../types/provider.js'
 import { fromEnv, fromIni } from '@aws-sdk/credential-providers'
 import { BedrockClient, ListFoundationModelsCommand } from '@aws-sdk/client-bedrock'
@@ -60,7 +60,7 @@ export async function probeProviderCatalog(
 
   try {
     const modelCount = provider === 'deepseek'
-      ? await probeDeepSeekCatalog(config, options.fetchImpl ?? globalThis.fetch, timeoutMs)
+      ? (await listDeepSeekModels(config, options.fetchImpl, timeoutMs)).length
       : (await checkProviderModelCatalogConnectivity(config, {
           timeoutMs,
           probes: {
@@ -123,55 +123,6 @@ async function probeVertexCatalog(
     .filter(Boolean)
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-  if (normalized === 'localhost' || normalized.endsWith('.localhost')) return true
-  if (isIP(normalized) === 4) return normalized.split('.')[0] === '127'
-  return normalized === '::1'
-}
-
-function probeUrl(config: ProviderConfig): URL {
-  const raw = config.baseURL ?? process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com'
-  const value = raw.trim()
-  const hasScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(value)
-  // Match the application's existing base-URL interpretation, then refuse
-  // credentialed probes if that interpretation would use remote plaintext.
-  const url = new URL(hasScheme ? value : `http://${value}`)
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHostname(url.hostname))) {
-    throw new Error('Provider configuration is incomplete: remote catalog endpoints must use HTTPS')
-  }
-  const path = url.pathname.replace(/\/+$/, '')
-  if (!path && url.hostname !== 'api.deepseek.com') url.pathname = '/v1'
-  url.pathname = `${url.pathname.replace(/\/+$/, '')}/models`
-  return url
-}
-
-async function probeDeepSeekCatalog(config: ProviderConfig, fetchImpl: FetchLike, timeoutMs: number): Promise<number> {
-  const url = probeUrl(config)
-  const controller = new AbortController()
-  let timedOut = false
-  const timer = setTimeout(() => { timedOut = true; controller.abort() }, timeoutMs)
-  try {
-    const apiKey = config.apiKey?.trim() ? config.apiKey : process.env.DEEPSEEK_API_KEY
-    const response = await fetchImpl(url, {
-      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
-      signal: controller.signal,
-    })
-    if (response.status === 401 || response.status === 403) throw Object.assign(new Error('provider authentication rejected'), { status: response.status })
-    if (response.status === 408 || response.status === 504) throw Object.assign(new Error('provider request timed out'), { status: response.status })
-    if (!response.ok) throw Object.assign(new Error('provider catalog request failed'), { status: response.status })
-    const body = await response.json() as { data?: Array<{ id?: unknown }> }
-    const count = Array.isArray(body.data) ? body.data.filter(item => typeof item?.id === 'string' && item.id.length > 0).length : 0
-    if (count === 0) throw new Error('provider returned no model catalog entries')
-    return count
-  } catch (error) {
-    if (timedOut) throw Object.assign(new Error('provider catalog request timed out'), { code: 'ETIMEDOUT' })
-    throw error
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 export function classifyProviderError(error: unknown): ProviderProbeStatus {
   const value = error && typeof error === 'object' ? error as Record<string, unknown> : {}
   const metadata = value.$metadata && typeof value.$metadata === 'object' ? value.$metadata as Record<string, unknown> : {}
@@ -180,7 +131,7 @@ export function classifyProviderError(error: unknown): ProviderProbeStatus {
   const code = String(value.code ?? cause.code ?? value.name ?? '').toUpperCase()
   const message = error instanceof Error ? error.message : String(error)
 
-  if (/configuration is incomplete|requires a service account|invalid url|configured local model .* was not returned|credentialsprovidererror|could not load credentials|profile .* (?:not found|could not be found|does not exist)/i.test(`${code} ${message}`) || ['ENOENT', 'EACCES', 'EISDIR'].includes(code)) return 'configuration-error'
+  if (/configuration is incomplete|API key is required|requires a service account|invalid url|configured local model .* was not returned|credentialsprovidererror|could not load credentials|profile .* (?:not found|could not be found|does not exist)/i.test(`${code} ${message}`) || ['ENOENT', 'EACCES', 'EISDIR'].includes(code)) return 'configuration-error'
   if ([401, 403].includes(status) || /unauthori[sz]ed|forbidden|authentication|invalid credentials?|invalid_grant|invalid_client|invalid_credential|credential(?:s)? (?:were|was|are|is) (?:rejected|invalid|expired)|access denied|accessdenied|unrecognizedclient|expiredtoken|invalidsignature|security token/i.test(`${code} ${message}`)) return 'authentication-error'
   if ([408, 504].includes(status) || /timed?\s*out|timeout|deadline exceeded|aborterror/i.test(`${code} ${message}`) || /ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT/.test(code)) return 'timeout'
   if (['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNABORTED', 'UND_ERR_CONNECT'].includes(code) || /fetch failed|network error|socket hang up/i.test(message)) return 'network-error'

@@ -3,6 +3,7 @@ import React from 'react'
 import { PassThrough } from 'node:stream'
 import { invalidateInkFrame, renderSync } from '../../../src/ink/root.js'
 import { ModelSelector } from '../../../src/ui/setup/ModelSelector.js'
+import { terminalText } from '../../helpers/terminalText.js'
 
 class Terminal extends PassThrough {
   isTTY = true
@@ -33,6 +34,7 @@ test('wraps to the last model in a short terminal and commits the visible ID', a
     frame = ''
     invalidateInkFrame(output)
     await Bun.sleep(100)
+    expect(terminalText(output)).toContain('This session only')
     expect(frame).toContain('40/40')
     expect(frame).toContain('local-fixture-39')
     expect(frame).not.toContain('local-fixture-0')
@@ -44,6 +46,7 @@ test('wraps to the last model in a short terminal and commits the visible ID', a
       <ModelSelector models={refreshed} currentModel={models[0]!} onSelect={id => { selected = id }} onCancel={() => {}} />,
     )
     await Bun.sleep(100)
+    expect(terminalText(output)).toContain('Session only')
     stdin.write('\r')
     await Bun.sleep(100)
     expect(selected).toBe(models[39]!)

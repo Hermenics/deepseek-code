@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react'
+import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js'
+import { useState, useEffect, useContext } from 'react'
 import pkg from '../../../package.json' with { type: 'json' }
 import Box from '../../ink/components/Box.js'
 import Text from '../../ink/components/Text.js'
@@ -58,8 +59,9 @@ export function DeepSeekMascot({ theme = 'dark', showTail = true, blink = false 
 /** Startup banner with name and version: a compact mascot-plus-tagline layout under 100 columns, otherwise the full starfield-and-waves scene. */
 export function WelcomeArt({ theme = 'dark' }: { theme?: ThemeName }) {
   const colors = getThemeColors(theme)
-  const cols = process.stdout.columns ?? 80
-  const isNarrow = cols < 100
+  const size = useContext(TerminalSizeContext)
+  const cols = size?.columns ?? process.stdout.columns ?? 80
+  const isNarrow = cols < 100 || (size?.rows ?? process.stdout.rows ?? 24) < 30
 
   if (isNarrow) {
     return (

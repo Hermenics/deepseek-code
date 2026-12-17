@@ -27,6 +27,7 @@ export interface ThemeColors {
   userMessageBgHover: string
   thinkingBg: string
   bashMessageBg: string
+  hoverBg: string
   selectionBg: string
   inputCursorBg: string
   inputCursorText: string
@@ -87,6 +88,7 @@ const darkTheme: ThemeColors = {
   userMessageBgHover: '',
   thinkingBg: '#111b2d',
   bashMessageBg: '',
+  hoverBg: '#164457',
   selectionBg: '#243653',
   inputCursorBg: '#9dc2ff',
   inputCursorText: '#152238',
@@ -142,6 +144,7 @@ const lightTheme: ThemeColors = {
   userMessageBgHover: '',
   thinkingBg: '#edf3fb',
   bashMessageBg: '',
+  hoverBg: '#bcece6',
   selectionBg: '#dbeafe',
   inputCursorBg: '#245fba',
   inputCursorText: '#ffffff',
@@ -217,6 +220,7 @@ const darkAnsiTheme: ThemeColors = {
   userMessageBgHover: '',
   thinkingBg: '',
   bashMessageBg: '',
+  hoverBg: 'ansi256(23)',
   selectionBg: '',
   inputCursorBg: 'blue',
   inputCursorText: 'white',
@@ -237,6 +241,7 @@ const darkAnsiTheme: ThemeColors = {
 
 const lightAnsiTheme: ThemeColors = {
   ...darkAnsiTheme,
+  hoverBg: 'ansi256(159)',
   text: 'black',
   textDim: 'gray',
 }

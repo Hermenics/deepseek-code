@@ -176,3 +176,13 @@ describe('logout', () => {
     expect(await Bun.file(profilePath).exists()).toBe(false)
   })
 })
+
+it('preserves a malformed credentials file and its migration source instead of resetting either', async () => {
+  const envPath = join(configDir, '.env')
+  await Bun.write(configPath, '{ "incomplete":')
+  await Bun.write(envPath, 'DEEPSEEK_API_KEY=fixture-key\n')
+  await expect(migrateConfigIfNeeded(configPath, envPath)).rejects.toThrow(/config.json/)
+  await expect(updateFullConfig(() => ({}), configPath)).rejects.toThrow(/config.json/)
+  expect(await readFile(configPath, 'utf8')).toBe('{ "incomplete":')
+  expect(await readFile(envPath, 'utf8')).toContain('fixture-key')
+})

@@ -119,7 +119,9 @@ export function migrateLegacyProviderProfile(
   const profile: ProviderProfile = {
     id: 'legacy-default', name: `${provider} (current)`, provider,
     apiKey: provider === 'deepseek' ? credentials.DEEPSEEK_API_KEY ?? environment.DEEPSEEK_API_KEY : undefined,
-    baseURL: provider === 'deepseek' ? settings.provider?.endpoint ?? credentials.DEEPSEEK_BASE_URL ?? environment.DEEPSEEK_BASE_URL : undefined,
+    baseURL: provider !== 'deepseek' ? undefined : credentials.DEEPSEEK_API_KEY
+      ? settings.provider?.endpoint ?? credentials.DEEPSEEK_BASE_URL
+      : environment.DEEPSEEK_BASE_URL ?? settings.provider?.endpoint ?? credentials.DEEPSEEK_BASE_URL,
     awsRegion: provider === 'bedrock' ? settings.provider?.region ?? credentials.AWS_REGION : undefined,
     awsProfile: provider === 'bedrock' ? settings.provider?.profile ?? credentials.AWS_PROFILE : undefined,
     gcpProject: provider === 'vertex' ? settings.provider?.projectId ?? credentials.GCP_PROJECT : undefined,

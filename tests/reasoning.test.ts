@@ -22,9 +22,8 @@ beforeAll(() => {
 
 // Helper: create an async iterable from streaming chunks.
 async function* makeStream(chunks: object[]) {
-  for (const chunk of chunks) {
-    yield chunk
-  }
+  yield* chunks
+  yield { choices: [{ delta: {}, finish_reason: 'stop' }] }
 }
 
 // Helper: create no-op callbacks for Agent.run().

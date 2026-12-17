@@ -268,12 +268,23 @@ export async function atomicWriteFile(filePath: string, content: string | Uint8A
   try {
     assertExecutionActive(context)
     await fs.mkdir(path.dirname(safePath), { recursive: true })
-    let mode = 0o600
-    try { mode = (await fs.stat(safePath)).mode } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    const stagePath = path.join(path.dirname(safePath), `.${path.basename(safePath)}.${process.pid}.${randomUUID()}.tmp`)
+    const stage = await fs.open(stagePath, 'wx', 0o600)
+    temporary = stagePath
+    try {
+      await stage.writeFile(content, { encoding: 'utf8', signal: context?.signal })
+      // Creation applies umask. Restore ordinary permission bits on replacements only,
+      // without carrying privilege bits over to the new contents.
+      if (expectedFileVersion.exists && process.platform !== 'win32') {
+        const target = await fs.stat(safePath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+          return null // The version check below reports a concurrent deletion.
+        })
+        if (target) await stage.chmod(target.mode & 0o777)
+      }
+    } finally {
+      await stage.close()
     }
-    temporary = path.join(path.dirname(safePath), `.${path.basename(safePath)}.${process.pid}.${randomUUID()}.tmp`)
-    await fs.writeFile(temporary, content, { encoding: 'utf8', mode, signal: context?.signal })
     assertExecutionActive(context)
     if (await resolveSafePath(safePath, context) !== safePath) throw new Error('Write target changed during authorization')
     assertExecutionActive(context)

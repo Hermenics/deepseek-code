@@ -1,13 +1,17 @@
-import { useState, useEffect } from 'react'
+import { useContext, useEffect, useState, type Key } from 'react'
 import { basename } from 'node:path'
 import { execa } from 'execa'
 import type { Model } from '../../commands.js'
 import { MODE_LABELS, type InteractionMode } from '../interactionMode.js'
-import { getThemeColors, PROGRESS_CHARS, STATUS_ICONS } from '../theme.js'
+import { formatModelLabel } from '../../agent/modelInfo.js'
+import { getThemeColors } from '../theme.js'
 import type { ThemeName } from '../theme.js'
 import type { StatusBarItem } from '../../settings/types.js'
 import Box from '../../ink/components/Box.js'
+import { ActionBox } from '../design-system/ActionBox.js'
 import Text from '../../ink/components/Text.js'
+import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js'
+import type { ClickEvent } from '../../ink/events/click-event.js'
 
 /** Current git branch of the working directory, or an empty string outside a repository or when git fails. */
 async function getGitBranch(cwd: string): Promise<string> {
@@ -32,26 +36,10 @@ export function browserIndicator(status: { visible: boolean; contexts: Array<{ k
   return { host, tabs: context.tabs.length, visible: status.visible }
 }
 
-/** Context-usage bar drawn with eighth-block glyphs for sub-cell precision, turning warning at 70% and error at 90%. */
-function ProgressBar({ percent, width = 20, theme = 'dark' }: { percent: number; width?: number; theme?: ThemeName }) {
-  const colors = getThemeColors(theme)
-  const filled = Math.floor((percent / 100) * width)
-  const remainder = ((percent / 100) * width) - filled
-  const partialIdx = Math.floor(remainder * 8)
-  const partial = partialIdx > 0 && partialIdx < 8 ? PROGRESS_CHARS[partialIdx] : ''
-  const empty = width - filled - (partial ? 1 : 0)
+const DEFAULT_ITEMS: StatusBarItem[] = ['mode', 'model']
+const NARROW_PRIORITY: StatusBarItem[] = ['mode', 'model', 'workspace', 'context', 'branch', 'tokens']
 
-  const barColor = percent >= 90 ? colors.error : percent >= 70 ? colors.warning : colors.primary
-
-  return (
-    <Text color={barColor}>
-      {'█'.repeat(filled)}{partial}{' '.repeat(Math.max(0, empty))}
-    </Text>
-  )
-}
-
-/** Bottom status line showing the configured items (mode, model, tokens, git branch refreshed every 30s, context %), a transient compaction badge and the background activity count; narrow terminals keep only the highest-priority items, and it renders nothing when there is nothing to show. */
-export function StatusBar({ cwd = process.cwd(), tokenCount, model, activeAgent: _activeAgent, provider: _provider, contextPct = 0, interactionMode = 'build', theme = 'dark', items, narrowPriority, compactBadge, activityCount = 0, agentsHint = false, browser = null }: {
+interface StatusBarProps {
   cwd?: string
   tokenCount: number
   model: Model
@@ -64,77 +52,138 @@ export function StatusBar({ cwd = process.cwd(), tokenCount, model, activeAgent:
   narrowPriority?: StatusBarItem[]
   compactBadge?: { type: 'micro' | 'full'; triggeredAt: number } | null
   activityCount?: number
-  /** Shows `← agents`, the command center shortcut (Codex's `← for agents`). */
   agentsHint?: boolean
-  /** The agent's browser, when it has open tabs. */
   browser?: BrowserIndicator | null
-}) {
+  suggestionsOpen?: boolean
+  permissionFocused?: boolean
+  onModeChange?: () => void
+  onModelOpen?: () => void
+  onContextOpen?: () => void
+  onBranchOpen?: () => void
+  onCommandsOpen?: () => void
+  onShortcutsOpen?: () => void
+  onSuggestionsClose?: () => void
+  onChangesCollapse?: () => void
+  onPermissionFocus?: () => void
+  onActivityOpen?: () => void
+  onAgentsOpen?: () => void
+}
+
+function StatusItem({ label, color, onClick }: { key?: Key; label: string; color: string; onClick?: () => void }) {
+  return (
+    <ActionBox flexShrink={1} onClick={onClick && ((event: ClickEvent) => { if (!event.cellIsBlank) onClick() })}>
+      <Text color={color} wrap="truncate-end">{label}</Text>
+    </ActionBox>
+  )
+}
+
+/** Shows configured session details and the action relevant to the current composer state. */
+export function StatusBar({
+  cwd = process.cwd(),
+  tokenCount,
+  model,
+  contextPct = 0,
+  interactionMode = 'build',
+  theme = 'dark',
+  items = DEFAULT_ITEMS,
+  narrowPriority = NARROW_PRIORITY,
+  compactBadge,
+  activityCount = 0,
+  agentsHint = false,
+  browser = null,
+  suggestionsOpen = false,
+  permissionFocused = false,
+  onModeChange,
+  onModelOpen,
+  onContextOpen,
+  onBranchOpen,
+  onCommandsOpen,
+  onShortcutsOpen,
+  onSuggestionsClose,
+  onChangesCollapse,
+  onPermissionFocus,
+  onActivityOpen,
+  onAgentsOpen,
+}: StatusBarProps) {
   const colors = getThemeColors(theme)
+  const size = useContext(TerminalSizeContext)
+  const cols = size?.columns ?? process.stdout.columns ?? 80
+  const isVeryNarrow = cols < 60
+  const priority = [...new Set(narrowPriority)].filter(item => items.includes(item))
+  const visible = cols < 80 ? priority.slice(0, isVeryNarrow ? 2 : 3) : [...new Set(items)]
+  const showBranch = visible.includes('branch')
   const [branch, setBranch] = useState('')
 
   useEffect(() => {
+    if (!showBranch) return
     let cancelled = false
     setBranch('')
-    getGitBranch(cwd).then((b) => { if (!cancelled) setBranch(b) })
-    const interval = setInterval(() => {
-      getGitBranch(cwd).then((b) => { if (!cancelled) setBranch(b) })
-    }, 30_000)
+    const refresh = () => {
+      void getGitBranch(cwd).then(next => { if (!cancelled) setBranch(next) })
+    }
+    refresh()
+    const interval = setInterval(refresh, 30_000)
     return () => {
       cancelled = true
       clearInterval(interval)
     }
-  }, [cwd])
+  }, [cwd, showBranch])
 
-  const cols = process.stdout.columns ?? 80
-  const isVeryNarrow = cols < 60
-  const isNarrow = cols < 80
-  const displayModel = isVeryNarrow ? String(model).slice(0, 15) : String(model)
-  const configured = items ?? ['mode', 'workspace', 'model', 'tokens', 'branch', 'context']
-  const prioritized = isNarrow
-    ? (narrowPriority ?? ['mode', 'workspace', 'context', 'model', 'branch', 'tokens']).filter(item => configured.includes(item))
-    : configured
-  const visible = new Set(prioritized.slice(0, isVeryNarrow ? 2 : isNarrow ? 3 : configured.length))
-  if (![...visible].some(item => item === 'workspace' || item === 'mode' || item === 'model' || item === 'tokens' && tokenCount > 0 || item === 'branch' && branch || item === 'context' && contextPct > 0) && activityCount === 0 && !browser) return null
-
+  const modeColors = {
+    build: colors.primary,
+    plan: colors.modePlan,
+    review: colors.info,
+    auto: colors.modeAutoAccept,
+  }
+  const modelLabel = model.startsWith('deepseek-') ? formatModelLabel(model.slice('deepseek-'.length)) : model
+  const details: Record<StatusBarItem, { label: string; color: string; onClick?: () => void } | null> = {
+    mode: { label: MODE_LABELS[interactionMode], color: modeColors[interactionMode], onClick: onModeChange },
+    model: { label: modelLabel, color: colors.textDim, onClick: onModelOpen },
+    workspace: { label: basename(cwd) || cwd, color: colors.textDim },
+    tokens: tokenCount > 0 ? { label: tokenCount.toLocaleString() + ' tokens', color: colors.textDim } : null,
+    branch: branch ? { label: '⎇ ' + branch, color: colors.textDim, onClick: onBranchOpen } : null,
+    context: contextPct > 0 ? {
+      label: 'ctx ' + contextPct + '%',
+      color: contextPct >= 90 ? colors.error : contextPct >= 70 ? colors.warning : colors.textDim,
+      onClick: onContextOpen,
+    } : null,
+  }
+  const action = onPermissionFocus ? { label: 'F6  permission', onClick: onPermissionFocus }
+    : suggestionsOpen ? { label: 'esc  close', onClick: onSuggestionsClose }
+    : onChangesCollapse ? { label: 'esc  collapse', onClick: onChangesCollapse }
+    : onCommandsOpen ? { label: '/ commands', onClick: onCommandsOpen }
+    : agentsHint && onAgentsOpen && activityCount === 0 && !isVeryNarrow ? { label: '←  agents', onClick: onAgentsOpen }
+    : null
   const showBadge = compactBadge != null && (Date.now() - compactBadge.triggeredAt) < 4000
 
+  if (!visible.some(item => details[item]) && !action && !showBadge && activityCount === 0 && !browser) return null
+
   return (
-    <Box flexDirection="column">
-      <Box flexDirection="row" paddingX={2} gap={1}>
-        {visible.has('mode') && <Text color={interactionMode === 'plan' ? colors.modePlan : interactionMode === 'review' ? colors.info : interactionMode === 'auto' ? colors.modeAutoAccept : colors.modeAgent}>{MODE_LABELS[interactionMode]}</Text>}
-        {visible.has('workspace') && <Text color={colors.textDim} wrap="truncate-middle">{basename(cwd) || cwd}</Text>}
-        {visible.has('model') && <Text color={colors.primary}>{STATUS_ICONS.agent + ' ' + displayModel}</Text>}
-        {visible.has('tokens') && tokenCount > 0 && (
-          <>
-            <Text color={colors.textDim}>{STATUS_ICONS.info + ' ' + tokenCount.toLocaleString() + ' tokens'}</Text>
-          </>
-        )}
-        {visible.has('branch') && branch && (
-          <>
-            <Text color={colors.textDim}>{'⎇ ' + branch}</Text>
-          </>
-        )}
-        {visible.has('context') && contextPct > 0 && (
-          <>
-            <Text color={contextPct >= 90 ? colors.error : contextPct >= 70 ? colors.warning : colors.primary}>
-              {'ctx ' + contextPct + '%'}
-            </Text>
-            {!isNarrow && <ProgressBar percent={contextPct} width={10} theme={theme} />}
-          </>
-        )}
-        {showBadge && (
-          <Text color={colors.warning}>
-            {'⚡ ' + (compactBadge!.type === 'micro' ? 'micro' : 'compact')}
-          </Text>
-        )}
+    <Box flexDirection="row" paddingX={cols >= 36 ? 3 : 1} marginBottom={1} gap={1} justifyContent="space-between">
+      <Box flexDirection="row" flexShrink={1} minWidth={0} gap={items.length > 2 ? 1 : 3}>
+        {visible.map(item => {
+          const detail = details[item]
+          return detail && <StatusItem key={item} {...detail} onClick={permissionFocused ? undefined : detail.onClick} />
+        })}
+        {showBadge && <StatusItem color={colors.warning} label={compactBadge!.type === 'micro' ? 'micro' : 'compact'} />}
         {browser && (
-          <Text color={colors.textDim}>{isVeryNarrow ? `web ${browser.tabs}` : `web ${browser.host}${browser.tabs > 1 ? ` · ${browser.tabs} tabs` : ''}${browser.visible ? ' · visible' : ''}`}</Text>
+          <StatusItem color={colors.textDim} label={isVeryNarrow ? `web ${browser.tabs}` : `web ${browser.host}${browser.tabs > 1 ? ` · ${browser.tabs} tabs` : ''}${browser.visible ? ' · visible' : ''}`} />
         )}
         {activityCount > 0 && (
-          <Text color={colors.textDim}>{isVeryNarrow ? `↓${activityCount}` : `↓ ${activityCount} ${activityCount === 1 ? 'activity' : 'activities'}`}</Text>
+          <StatusItem
+            color={colors.textDim}
+            label={isVeryNarrow ? `↓${activityCount}` : `↓ ${activityCount} ${activityCount === 1 ? 'activity' : 'activities'}`}
+            onClick={permissionFocused ? undefined : onActivityOpen ?? onAgentsOpen}
+          />
         )}
-        {agentsHint && !isNarrow && <Text color={colors.textDim}>{'← agents'}</Text>}
       </Box>
+      {action && (
+        <Box flexShrink={0} gap={2}>
+          <StatusItem {...action} color={colors.textDim} />
+          {cols >= 72 && onShortcutsOpen && onCommandsOpen && action.onClick === onCommandsOpen &&
+            <StatusItem label="? shortcuts" color={colors.textDim} onClick={onShortcutsOpen} />}
+        </Box>
+      )}
     </Box>
   )
 }

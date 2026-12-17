@@ -59,7 +59,8 @@ let maxSessions = 50
 
 /** Sets how many sessions are kept globally before the oldest are pruned (minimum 1). */
 export function setSessionRetention(value: number): void {
-  maxSessions = Math.max(1, Math.trunc(value))
+  // Invalid hand-edited values must never collapse retention to a single chat.
+  maxSessions = Number.isSafeInteger(value) && value > 0 ? value : Infinity
 }
 
 export interface SessionData {
@@ -196,14 +197,10 @@ export async function saveSessionCheckpoint(data: SessionData): Promise<void> {
   await writeSession(data, true)
 }
 
-/** Writes a session to its per-project directory with a fresh updatedAt and prunes old sessions. Failures are swallowed. */
+/** Publish the completed turn atomically. Report write failures to the UI. */
 export async function saveSession(data: SessionData): Promise<void> {
-  try {
-    await writeSession(data)
-    await pruneOldSessions()
-  } catch {
-    // Never crash on session save failure
-  }
+  await writeSession(data)
+  await pruneOldSessions([data.id])
 }
 
 /** Finds a session by id, searching only the given project's sessions when `cwd` is passed, otherwise all projects. */

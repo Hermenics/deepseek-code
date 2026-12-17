@@ -23,3 +23,17 @@ export function getSuggestedReplyGhost(value: string, suggestion: string | undef
   const text = suggestion.trim()
   return { text, fullCommand: text, insertPosition: 0 }
 }
+
+/** Avoid a background request for a completed task, statement, or literal file content. */
+export function endsInQuestion(answer: string): boolean {
+  return /[?？؟][*_"'”’)]*$/.test(answer.trimEnd())
+}
+
+/** Reject echoes and unexpected model output before offering it as editable input. */
+export function prepareReplySuggestion(reply: string, prompt: string, answer: string): string | undefined {
+  const value = reply.trim()
+  if (!value || value.length > 200 || /^[!\/]/.test(value) || /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(value)) return
+  const normalized = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase()
+  const key = normalized(value)
+  if (!/^empty[.!]?$/.test(key) && key !== normalized(prompt) && key !== normalized(answer)) return value
+}

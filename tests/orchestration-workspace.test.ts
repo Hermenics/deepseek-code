@@ -123,7 +123,9 @@ describe('task workspace isolation', () => {
   }, 15_000)
 
   it('refuses cleanup when ignored work remains after integration', async () => {
+    // User Git preferences must not hide files from the cleanup check.
     const root = await gitRepo()
+    await execa('git', ['config', 'status.showUntrackedFiles', 'no'], { cwd: root })
     const session = new OrchestratorSession({ projectRoot: root, logFile: null })
     const lease = await session.workspaces.acquire('writer', 'writer-worktree')
     await writeFile(join(lease.workspace.path, '.gitignore'), '*.private\n')
@@ -391,4 +393,34 @@ it.skipIf(process.platform === 'win32')('keeps managed worktree creation on the 
     else process.env.GIT_WORK_TREE = previousTree
     await session.shutdown()
   }
+})
+
+it('never treats a worker commit as an empty patch or silently removes a detached commit', async () => {
+  const root = await gitRepo()
+  const session = new OrchestratorSession({ projectRoot: root, logFile: null })
+  const lease = await session.workspaces.acquire('committer', 'writer-worktree')
+  const cwd = lease.workspace.path
+  await writeFile(join(cwd, 'file.txt'), 'new work\n')
+  await execa('git', ['commit', '-qam', 'local change'], { cwd })
+  const result = await session.workspaces.integrate('committer')
+  expect(result.integrated).toBe(false)
+  expect(result.conflict).toContain('HEAD')
+  expect(await session.workspaces.cleanup('committer')).toBe(false)
+  expect(await readFile(join(cwd, 'file.txt'), 'utf8')).toBe('new work\n')
+})
+
+it('preserves a commit or an index-only version created after integration', async () => {
+  const root = await gitRepo()
+  const session = new OrchestratorSession({ projectRoot: root, logFile: null })
+  const lease = await session.workspaces.acquire('staged', 'writer-worktree')
+  const cwd = lease.workspace.path
+  expect((await session.workspaces.integrate('staged')).integrated).toBe(true)
+  await writeFile(join(cwd, 'file.txt'), 'only in index\n')
+  await execa('git', ['add', 'file.txt'], { cwd })
+  await writeFile(join(cwd, 'file.txt'), 'base\n')
+  expect(await session.workspaces.cleanup('staged')).toBe(false)
+  await execa('git', ['commit', '-qm', 'local change'], { cwd })
+  await execa('git', ['restore', 'file.txt'], { cwd })
+  expect(await session.workspaces.cleanup('staged')).toBe(false)
+  expect(await readFile(join(cwd, 'file.txt'), 'utf8')).toBe('only in index\n')
 })

@@ -84,7 +84,7 @@ export default function SessionExport() {
             in the active workspace. Each entry includes its ID, title, update time, user-message count and working directory.
           </p>
           <p>
-            Press <code className="inline">Left</code> on an empty prompt to open the command center when you
+            Press <code className="inline">Left</code> on an empty prompt to focus Chats or open the command center when you
             want to browse or switch sessions across projects without restarting the CLI. The
             <code className="inline">--resume</code> picker remains scoped to the launch project.
           </p>

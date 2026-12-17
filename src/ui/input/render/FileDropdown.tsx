@@ -1,4 +1,5 @@
 import Box from '../../../ink/components/Box.js'
+import { ActionBox } from '../../design-system/ActionBox.js'
 import Text from '../../../ink/components/Text.js'
 import path from 'path'
 import { useThemeColors } from '../../design-system/ThemeProvider.js'
@@ -7,55 +8,35 @@ interface FileDropdownProps {
   files: string[]
   selectedIdx: number
   columns: number
-  query: string
+  rows: number
   searching: boolean
+  onSelect: (filePath: string) => void
 }
 
 /** Renders the @-mention file completion list, or its search/empty state. */
-export function FileDropdown({ files, selectedIdx, columns, query: _query, searching }: FileDropdownProps) {
+export function FileDropdown({ files, selectedIdx, columns, rows, searching, onSelect }: FileDropdownProps) {
   const colors = useThemeColors()
-  const MAX_VISIBLE = 6
+  const maxVisible = Math.max(1, Math.min(6, rows - 10))
+  const width = Math.min(columns, 56)
+  const start = Math.min(Math.max(0, selectedIdx - Math.floor(maxVisible / 2)), Math.max(0, files.length - maxVisible))
 
-  const total = files.length
-  const half = Math.floor(MAX_VISIBLE / 2)
-  let start = Math.max(0, selectedIdx - half)
-  const end = Math.min(total, start + MAX_VISIBLE)
-  if (end - start < MAX_VISIBLE) start = Math.max(0, end - MAX_VISIBLE)
-  const visible = files.slice(start, end)
-
-  if (total === 0) {
-    return (
-      <Box flexDirection="column">
-        <Box flexDirection="row">
-          <Text color={colors.rule}>{'│ '}</Text>
-          <Text color={colors.textDim}>{searching ? 'Searching files…' : 'No files found'}</Text>
-        </Box>
-      </Box>
-    )
+  if (files.length === 0) {
+    return <Text color={colors.textDim} wrap="truncate-end">{searching ? 'Searching files…' : 'No files found'}</Text>
   }
 
-  const NAME_WIDTH = 28
-  const dirMaxLen = Math.max(10, columns - NAME_WIDTH - 6)
-
   return (
-    <Box flexDirection="column">
-      {visible.map((filePath, vi) => {
-        const i = start + vi
-        const isSelected = i === selectedIdx
+    <Box flexDirection="column" width={width}>
+      {files.slice(start, start + maxVisible).map((filePath, index) => {
+        const selected = start + index === selectedIdx
         const fileName = path.basename(filePath)
         const dirName = path.dirname(filePath) === '.' ? '' : path.dirname(filePath)
-        const truncDir = dirName.length > dirMaxLen ? '…' + dirName.slice(-(dirMaxLen - 1)) : dirName
 
         return (
-          <Box key={filePath} flexDirection="row">
-            <Text color={colors.rule}>{'│ '}</Text>
-            <Text color={isSelected ? colors.primary : undefined} bold={isSelected}>
-              {fileName.padEnd(NAME_WIDTH)}
-            </Text>
-            <Text color={isSelected ? colors.h2 : colors.textSubtle}>
-              {truncDir}
-            </Text>
-          </Box>
+          <ActionBox key={filePath} flexDirection="row" backgroundColor={selected ? colors.selectionBg : undefined} onClick={() => onSelect(filePath)}>
+            <Box width={3} flexShrink={0}><Text color={colors.primary}>{selected ? '›' : ' '}</Text></Box>
+            <Box flexShrink={1}><Text color={selected ? colors.info : colors.text} bold={selected} wrap="truncate-end">{fileName}</Text></Box>
+            {dirName && <Box marginLeft={1} flexShrink={1}><Text color={colors.textDim} wrap="truncate-start">{dirName}</Text></Box>}
+          </ActionBox>
         )
       })}
     </Box>

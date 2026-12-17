@@ -38,11 +38,11 @@ keybindings    custom shortcuts (also accepted under interface.keybindings)
 hooks          PreToolUse, PostToolUse and SessionStart
 ```
 
-Arrays of permission and risk rules inherit. `permissions.suppress` can suppress an inherited allow rule by exact text; deny rules and high-risk rules cannot be suppressed. A Project or Local setting cannot silently choose Auto as the default mode or enable project/plugin MCP servers.
+Use User settings for provider routing, global session retention, `permissions.allow` and `permissions.autoApproveLowRisk`. Project and Local files can change the connection test timeout, add denials or suppress an inherited allow rule by its exact text. They cannot suppress denials, choose Auto by default or enable project or plugin MCP servers.
 
-`permissions.autoApproveLowRisk` is honored only at User scope. Project and Local values are ignored and reported as a settings warning.
+Project and Local settings can add risk rules with new IDs, enable checks and lower thresholds. High-risk rules take precedence even when a longer medium pattern matches. Open `/permissions` and press Tab to review the effective rules and session approvals.
 
-The `budget` preset sets defaults for spending, reasoning and delegation. An explicit setting overrides its preset. Use `agents.maxTokens` and `agents.maxCostUsd` for an individual task. Use `agents.maxAggregateTokens` and `agents.maxAggregateCostUsd` to set targets for the shared group. Usage measured after dispatch can exceed those targets before the group blocks further work. Missing provider usage also blocks further work against the affected limit. Cost limits require a model with catalogued pricing on the official DeepSeek API. For local or custom endpoints, use a token limit or leave the cost limit unset.
+The `budget` preset sets defaults for spending, reasoning and delegation. An explicit setting overrides its preset. Use `agents.maxTokens` and `agents.maxCostUsd` for an individual task. Use a numeric token limit in `agents.maxAggregateTokens` and a cost target in `agents.maxAggregateCostUsd` to set targets for the shared group. Usage measured after dispatch can exceed those targets before the group blocks further work. Missing provider usage also blocks further work against the affected limit. Cost limits require a model with catalogued pricing on the official DeepSeek API. For local or custom endpoints, use a token limit or leave the cost limit unset.
 
 ## Provider profiles and feature flags
 
@@ -57,6 +57,10 @@ Experimental feature flags are separate from settings and stored in `~/.deepseek
 The registry loads built-ins, `~/.deepseek/agents`, `.deepseek/agents`, `.deepseek/agents.local`, and configured extra directories. Later scopes override earlier scopes. Legacy JSON agents default to primary use, avoiding unexpected delegation.
 
 An agent can set `usage` (`primary`, `subagent`, or `both`), `role`, `enabled`, `model`, `color`, `tools`, `permissions`, `extends`, and `systemPrompt`. The editable subagent base prompt is composed before the specialization. The executor's required structured-result protocol is protected and shown separately in the TUI.
+
+## Git worktree prompts
+
+In a Git project, `git.worktree` defaults to `ask` for Build and Auto requests. The prompt appears before the model receives a request, even if you only ask it to read a file. Press `y` for a checkout from the last commit, `n` for the current folder once, `c` for the current folder while this chat is open or `Esc` to cancel and restore the draft. The chat choice resets on `/clear`, changing the workspace, leaving a worktree or reopening a chat. It does not grant tool permissions. Use `/worktree create` to isolate later work.
 
 ## Runtime application
 

@@ -14,7 +14,10 @@ export async function fetchDeepSeekBalance(
 ): Promise<AccountBalance | undefined> {
   if (!apiKey) return undefined
   try {
-    const response = await fetchImpl(`${baseURL.replace(/\/+$/, '')}/user/balance`, {
+    const url = new URL(baseURL)
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/user/balance`
+    const response = await fetchImpl(url.href, {
+      redirect: 'error',
       headers: { Authorization: `Bearer ${apiKey}` },
       signal: AbortSignal.timeout(5_000),
     })

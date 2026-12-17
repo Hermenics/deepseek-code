@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
-import { runWorktreeGit } from '../utils/worktreeGit.js'
+import { isManagedWorktreePath, runWorktreeGit, worktreeStatus } from '../utils/worktreeGit.js'
 import { TaskEventSink } from './events.js'
 import { acquireFileLease } from './fileLease.js'
 import type { PermissionProfile, TaskWorkspaceV1 } from './types.js'
@@ -139,7 +139,11 @@ export class TaskWorkspaceManager {
 
   /** Capture the worktree diff and apply it to the parent checkout, refusing patches that touch protected paths, overlap local changes in the parent or fail `git apply --check`. Stores the patch hash so cleanup can confirm nothing changed since. */
   private async integrateWorktree(taskId: string, workspace: ManagedWorkspace): Promise<IntegrationResult> {
-
+    if (!await this.hasOriginalHead(workspace)) {
+      const conflict = 'Worker HEAD changed. The worktree was preserved for manual review at ' + workspace.path
+      this.events.emit('integration', { integrated: false, conflict, files: [] }, taskId)
+      return { integrated: false, conflict, files: [] }
+    }
     const { patch, files } = await this.capturePatch(workspace)
     if (!patch) {
       workspace.integrated = true
@@ -191,16 +195,25 @@ export class TaskWorkspaceManager {
       cwd: this.projectRoot, name: worktreeName, path: worktreeName,
     } as Record<string, unknown>)
     if (hook.decision === 'block') return false
+    if (!await this.hasOriginalHead(workspace)) return false
     const { patch } = await this.capturePatch(workspace)
     const currentHash = createHash('sha256').update(patch).digest('hex')
     if (currentHash !== workspace.integratedPatchHash) return false
-    const ignored = await runWorktreeGit(['status', '--porcelain=v1', '--ignored', '-z'], workspace.path)
-    if (ignored.stdout.split('\0').some(entry => entry.startsWith('!! '))) return false
+    // A patch against HEAD omits ignored files and intermediate, index-only versions.
+    const status = await worktreeStatus(workspace.path, true)
+    if (status.stdout.split('\0').some(entry => /^\S\S /.test(entry))) return false
     this.assertOwnedPath(workspace.path, workspace.projectRoot)
     const result = await runWorktreeGit(['worktree', 'remove', '--force', workspace.path], workspace.projectRoot, { reject: false })
     if (result.exitCode !== 0) return false
     this.workspaces.delete(taskId)
     return true
+  }
+
+  /** A worker can commit after starting or after integration. Its detached commits are absent from git diff HEAD. */
+  private async hasOriginalHead(workspace: ManagedWorkspace): Promise<boolean> {
+    this.assertOwnedPath(workspace.path, workspace.projectRoot)
+    const head = await runWorktreeGit(['rev-parse', 'HEAD'], workspace.path)
+    return !!workspace.baseHead && head.stdout.trim() === workspace.baseHead
   }
 
   /** Create a detached worktree at HEAD under .deepseek/worktrees. Requires the session root to be the repository root with a clean checkout; runs the WorktreeCreate hook and excludes the directory from Git. */
@@ -266,7 +279,7 @@ export class TaskWorkspaceManager {
 
   /** Parse `git status --porcelain=v1 -z` into changed paths, skipping the extra source-path entry that renames and copies carry. */
   private async changedPaths(cwd: string, signal?: AbortSignal): Promise<Set<string>> {
-    const result = await runWorktreeGit(['status', '--porcelain=v1', '-z'], cwd, { cancelSignal: signal })
+    const result = await worktreeStatus(cwd, false, signal)
     const entries = result.stdout.split('\0').filter(Boolean)
     const paths = new Set<string>()
     for (let index = 0; index < entries.length; index++) {
@@ -318,13 +331,7 @@ export class TaskWorkspaceManager {
 
   /** Throw unless `path` resolves (following symlinks) inside the project's .deepseek/worktrees directory. */
   private assertOwnedPath(path: string, projectRoot = this.projectRoot): void {
-    const existing = (value: string): string => {
-      try { return realpathSync(value) } catch { return resolve(value) }
-    }
-    const root = existing(resolve(projectRoot, '.deepseek', 'worktrees'))
-    const target = existing(path)
-    const child = relative(root, target)
-    if (child.startsWith('..') || isAbsolute(child)) throw new Error(`Refused workspace path outside '${root}'`)
+    if (!isManagedWorktreePath(path, projectRoot)) throw new Error('Refused workspace path outside the managed worktree directory')
   }
 
   /** Reject restored workspaces from another project root, worktrees outside .deepseek/worktrees and shared workspaces not located at the project root. */

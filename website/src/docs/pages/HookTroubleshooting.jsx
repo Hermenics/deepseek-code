@@ -15,7 +15,7 @@ const TOC = [
 
 const SYMPTOMS = [
   ["Tool is blocked with Hook timed out", "The matching PreToolUse command exceeded its timeout.", "Disable it, run it directly with a saved payload, then raise the timeout only if the work is expected."],
-  ["Tool is blocked with Hook failed: …", "The command exited non-zero; stderr is used as the reason.", "Run the exact command from the same working directory and fix its dependency or exit path."],
+  ["Tool is blocked with Hook failed: …", "The command exited non-zero; stderr is used as the reason.", "Run the exact command from the active workspace and fix its dependency or exit path."],
   ["Hook prints JSON but nothing changes", "The event may be observational, the output field may not be consumed by that boundary, or the response may use the wrong contract.", "Confirm the event, use top-level PreToolUse fields for rewrites, and use hookSpecificOutput for lifecycle decisions."],
   ["Hook never runs", "Wrong scope, disabled matcher/command, unmatched tool name, or the mode gate rejected first.", "Verify User scope, toggle both levels on, use an exact /tools name, and switch to a mode that permits the tool."],
   ["Post hook is intermittent", "PostToolUse is launched without awaiting and commands may overlap.", "Make the side effect atomic/idempotent or serialize in the hook command."],
@@ -53,7 +53,7 @@ export default function HookTroubleshooting() {
             <li>Copy the exact refusal or <code className="inline">[hooks]</code> diagnostic before changing anything.</li>
             <li>Open <code className="inline">/settings</code> → <b>Hooks</b> → <b>Hook library</b> at User scope.</li>
             <li>Disable only the selected command with <code className="inline">Space</code> if it blocks all work.</li>
-            <li>Run its exact command directly from the CLI working directory with a representative stdin payload.</li>
+            <li>Run its exact command directly from the active workspace shown by /cwd with a representative stdin payload.</li>
             <li>Validate that stdout is empty or exactly one response object and that the process exits zero.</li>
             <li>Re-enable it, leave the Hook library so effective settings reload, then retry one matching tool.</li>
           </ol>

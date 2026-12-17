@@ -12,7 +12,7 @@ const TOC = [
 ];
 
 const EDIT_KEYS = [
-  ["Left / Right", "Move one grapheme cluster. Left on an empty prompt opens the session command center."],
+  ["Left / Right", "Move one grapheme cluster. Left on an empty prompt focuses Chats or opens the session command center."],
   ["Up / Down", "Move between displayed lines; at the top or bottom boundary, navigate prompt history."],
   ["Home / End", "Move to the beginning or end of the current visual line."],
   ["Ctrl+A / Ctrl+E", "Move to the beginning or end of the current visual line."],
@@ -155,7 +155,7 @@ export default function InputEditor() {
             Use ghost-text acceptance when you want insertion without immediate command dispatch.
           </Note>
           <p>
-            From an empty prompt, <code className="inline">Left</code> opens the session command center;
+            From an empty prompt, <code className="inline">Left</code> focuses Chats or opens the session command center.
             <code className="inline">Down</code> opens live activity when available. See{" "}
             <a href="/docs/session-lifecycle#command-center">Session lifecycle</a> for switching,
             renaming and deleting saved sessions.

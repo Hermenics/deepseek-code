@@ -28,14 +28,18 @@ import { InputChrome } from './render/InputChrome.js'
 import Box from '../../ink/components/Box.js'
 import Text from '../../ink/components/Text.js'
 import { getAtMention, searchFiles } from './fileMatcher.js'
-import { isFullscreenActive } from '../../utils/fullscreen.js'
 import { readClipboardImageSync, readClipboardSync } from '../../utils/platform.js'
 import type { PromptImage } from '../../types/input.js'
 import { prepareImagePrompt } from './imageAttachments.js'
 import { insertDroppedPath, normalizeDroppedPath } from './fileDrop.js'
 import type { KeybindingsSettings } from '../../settings/types.js'
 import { resolveKeybindingAction, resolveKeybindings } from './keybindings.js'
-import { useTheme, useThemeColors } from '../design-system/ThemeProvider.js'
+import { useThemeColors } from '../design-system/ThemeProvider.js'
+
+// Only exact, non-mutating destinations open directly. Partial, custom and destructive
+// commands still complete into an editable draft, as do Tab and mouse selection.
+const DIRECT_COMMANDS = new Set(['/model', '/config', '/settings', '/help', '/sessions', '/resume', '/diff', '/ignore', '/effort', '/context', '/agents', '/cost', '/stats', '/files', '/tools',
+  '/permissions', '/system', '/doctor', '/cwd', '/cd', '/ctx', '/tasks', '/catalog', '/workflows'])
 
 interface Draft {
   cursor: Cursor
@@ -104,6 +108,7 @@ export function InputBox({
   toolCallCount: _toolCallCount,
   onAbort,
   onExit,
+  onLatestDiff,
   onQueue,
   memory,
   queue = [],
@@ -112,9 +117,6 @@ export function InputBox({
   onFollowTranscript,
   phase: _phase = 'idle',
   contextPct = 0,
-  agentLabel = 'deepseek',
-  agentColor,
-  interactionMode = 'build',
   onModeChange,
   sessionId,
   vimEnabled = false,
@@ -129,12 +131,18 @@ export function InputBox({
   suggestedReply,
   onSuggestedReplyDismiss,
   onDraftChange,
+  suppressSuggestions = false,
+  commandMenuOpenRequest = 0,
+  shortcutRequest = 0,
+  commandMenuCloseRequest = 0,
+  onSuggestionsOpenChange,
 }: {
   onSubmit: (text: string, images?: PromptImage[]) => void
   isLoading: boolean
   toolCallCount: number
   onAbort?: () => void
   onExit?: () => void
+  onLatestDiff?: () => boolean
   onQueue?: (text: string, images?: PromptImage[]) => boolean | void
   memory?: ComposerMemory
   queue?: PromptInput[]
@@ -162,12 +170,21 @@ export function InputBox({
   suggestedReply?: string
   onSuggestedReplyDismiss?: () => void
   onDraftChange?: (active: boolean) => void
+  suppressSuggestions?: boolean
+  /** Increment to open the slash menu from an empty draft. */
+  commandMenuOpenRequest?: number
+  shortcutRequest?: number
+  /** Increment to close the currently visible completion list. */
+  commandMenuCloseRequest?: number
+  onSuggestionsOpenChange?: (open: boolean) => void
 }) {
-  const theme = useTheme()
   const colors = useThemeColors()
   const size = useContext(TerminalSizeContext)
   const cols = size?.columns ?? process.stdout.columns ?? 80
-  const inputCols = cols - 4 // rounded border + paddingX of InputChrome
+  const rows = size?.rows ?? process.stdout.rows ?? 24
+  const inset = cols >= 36 ? 3 : 1
+  const contentCols = cols - inset * 2
+  const inputCols = contentCols - 3 // prompt marker plus two spaces
   // Same wrap as InputLine draws (+1: Cursor.fromText reserves a cell), so ↑/↓ reach history only from the first/last drawn line.
   const cursorCols = inputWrapWidth(inputCols) + 1
   const [cursor, setCursor] = useState(() => memory?.current?.cursor ?? Cursor.fromText('', cursorCols))
@@ -175,6 +192,7 @@ export function InputBox({
   const [pastedImages, setPastedImages] = useState<PromptImage[]>(memory?.current?.images ?? [])
   const [saved, setSaved] = useState<Draft | undefined>(memory?.saved)
   const [queueSelection, setQueueSelection] = useState<PromptInput>()
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [queueFull, setQueueFull] = useState(false)
   useLayoutEffect(() => {
     if (memory) {
@@ -191,6 +209,7 @@ export function InputBox({
   }, [queue, queueSelection])
   const [imageNotice, setImageNotice] = useState<string | null>(null)
   const [selectedIdx, setSelectedIdx] = useState(0)
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false)
   const [argumentSelectedIdx, setArgumentSelectedIdx] = useState(0)
   const [argumentSuggestionSelected, setArgumentSuggestionSelected] = useState(false)
   const [argumentCompletion, setArgumentCompletion] = useState<ArgumentMatches | null>(null)
@@ -241,6 +260,7 @@ export function InputBox({
 
   const updateCursor = (next: Cursor) => {
     if (!cursor.equals(next)) {
+      setSuggestionsDismissed(false)
       fileSearchRequestRef.current++
       setFileMatches([])
       setFileSelectedIdx(0)
@@ -361,14 +381,91 @@ export function InputBox({
   }
 
   const matches = getMatches(cursor.text)
-  const showDropdown = matches.length > 0
-  const showArgumentDropdown = !showDropdown && argumentCompletionWorkspace === workingDirectory && (argumentCompletion?.values.length ?? 0) > 0
+  const allowSuggestions = isActive && !suppressSuggestions && !suggestionsDismissed
+  const showDropdown = allowSuggestions && matches.length > 0
+  const showArgumentDropdown = allowSuggestions && !showDropdown && argumentCompletionWorkspace === workingDirectory && (argumentCompletion?.values.length ?? 0) > 0
   const activeMention = getAtMention(cursor.text, cursor.offset)
-  const showFileDropdown = activeMention !== null && !showDropdown
-  const ghost = getSuggestedReplyGhost(cursor.text, suggestedReply) ?? computeGhostText(cursor.text, cursor.offset)
+  const showFileDropdown = allowSuggestions && activeMention !== null && !showDropdown
+  const replyGhost = getSuggestedReplyGhost(cursor.text, suggestedReply)
+  const ghost = replyGhost ?? computeGhostText(cursor.text, cursor.offset)
   const resolvedKeybindings = resolveKeybindings(keybindings)
+  const showShortcuts = isActive && !isLoading && !suppressSuggestions && shortcutsOpen && !cursor.text
+  const suggestionsOpen = !queueSelection && (showShortcuts || showDropdown || showArgumentDropdown || showFileDropdown)
+  const lastShortcutRequest = useRef(shortcutRequest)
+  const commandMenuOpenRef = useRef(commandMenuOpenRequest)
+  const commandMenuCloseRef = useRef(commandMenuCloseRequest)
+
+  useEffect(() => {
+    if (lastShortcutRequest.current === shortcutRequest) return
+    lastShortcutRequest.current = shortcutRequest
+    if (isActive && !isLoading && !queueSelection && !cursor.text && !suppressSuggestions) setShortcutsOpen(true)
+  }, [shortcutRequest, isActive, isLoading, queueSelection, cursor.text, suppressSuggestions])
+
+  const closeSuggestions = () => {
+    setShortcutsOpen(false)
+    if (cursor.text === '/') updateCursor(Cursor.fromText('', cursorCols))
+    setSuggestionsDismissed(true)
+  }
+
+  useEffect(() => {
+    if (commandMenuOpenRequest === commandMenuOpenRef.current) return
+    commandMenuOpenRef.current = commandMenuOpenRequest
+    if (!isActive || suppressSuggestions || queueSelection) return
+    if (cursor.text === '') {
+      updateCursor(Cursor.fromText('/', cursorCols, 1))
+      setSelectedIdx(0)
+      historyRef.current.reset()
+    } else if (matches.length > 0) {
+      setSuggestionsDismissed(false)
+    }
+  })
+
+  useEffect(() => {
+    if (commandMenuCloseRequest === commandMenuCloseRef.current) return
+    commandMenuCloseRef.current = commandMenuCloseRequest
+    if (suggestionsOpen) closeSuggestions()
+  })
+
+  useLayoutEffect(() => {
+    onSuggestionsOpenChange?.(suggestionsOpen)
+    return () => {
+      if (suggestionsOpen) onSuggestionsOpenChange?.(false)
+    }
+  }, [onSuggestionsOpenChange, suggestionsOpen])
+
+  const acceptReply = () => {
+    if (suggestedReply) updateCursor(Cursor.fromText(suggestedReply, cursorCols, suggestedReply.length))
+  }
+
+  const acceptFile = (chosen: string) => {
+    if (!activeMention) return
+    const before = cursor.text.slice(0, activeMention.atStart)
+    const after = cursor.text.slice(activeMention.atEnd)
+    const inserted = `@${chosen} `
+    updateCursor(Cursor.fromText(before + inserted + after, cursorCols, before.length + inserted.length))
+  }
+
+  const acceptArgument = (chosen: string) => {
+    if (!argumentCompletion) return
+    const before = cursor.text.slice(0, argumentCompletion.replaceStart)
+    const after = cursor.text.slice(argumentCompletion.replaceEnd)
+    const suffix = after.length > 0 && /^\s/.test(after) ? '' : ' '
+    const inserted = `${chosen}${suffix}`
+    updateCursor(Cursor.fromText(before + inserted + after, cursorCols, before.length + inserted.length))
+    historyRef.current.reset()
+  }
+
+  const acceptCommand = (chosen: string) => {
+    const text = `${chosen} `
+    updateCursor(Cursor.fromText(text, cursorCols, text.length))
+    setSelectedIdx(0)
+    historyRef.current.reset()
+  }
 
   const submitPrompt = (text: string, images: PromptImage[] = []) => {
+    // A modal can unmount the composer before the layout effect sees its new empty state.
+    if (memory) memory.current = undefined
+    onDraftChange?.(false)
     if (images.length > 0) onSubmit(text, images)
     else onSubmit(text)
   }
@@ -418,6 +515,10 @@ export function InputBox({
       }
       return
     }
+    if (shortcutsOpen) {
+      setShortcutsOpen(false)
+      if (key.escape || key.return || (key.ctrl && input === 'c') || (!key.isPasted && input === '?')) return
+    }
     // Bracketed paste from terminal (Ctrl+Shift+V or middle-click)
     if (key.isPasted) {
       const droppedPath = normalizeDroppedPath(input)
@@ -432,6 +533,18 @@ export function InputBox({
     const keyEvent = inkKeyToKeyEvent(key, input)
     const action = resolveKeybindingAction(keyEvent, resolvedKeybindings)
 
+    if (!action && input === '?' && !key.ctrl && !key.meta && !cursor.text && !isLoading && !suppressSuggestions && !vimEnabled) {
+      setShortcutsOpen(true)
+      return
+    }
+    if (action === 'exit' && input === 'd' && key.ctrl && onLatestDiff) {
+      if (!suppressSuggestions && !onLatestDiff()) setImageNotice('No file edits in this chat. Use /diff for Git changes.')
+      return
+    }
+    if (action === 'exit' && !suppressSuggestions && !isLoading && !cursor.text && !saved && !queue.length && !pastedImages.length) {
+      onExit?.()
+      return
+    }
     if (action === 'manageQueue') {
       if (queue.length) setQueueSelection(queue[0])
       else setImageNotice('Queue is empty.')
@@ -464,6 +577,11 @@ export function InputBox({
     if (!(key.ctrl && input === 'c')) ctrlCDouble.reset()
     if (!key.escape) escDouble.reset()
 
+    if (key.escape && suggestionsOpen) {
+      closeSuggestions()
+      return
+    }
+
     if (action === 'abort' && isLoading) {
       onAbort?.()
       return
@@ -474,7 +592,7 @@ export function InputBox({
       return
     }
 
-    // Deixa teclas de scroll serem tratadas pelo <Box focused>
+    // Let the focused scroll box handle page navigation.
     if (key.pageUp || key.pageDown) {
       return
     }
@@ -521,23 +639,14 @@ export function InputBox({
     }
 
     // Tab only fills the input with the suggestion; Enter sends it, so it can be edited first.
-    if (suggestedReply && cursor.text.length === 0 && action === 'acceptCompletion') {
-      updateCursor(Cursor.fromText(suggestedReply, cursorCols, suggestedReply.length))
+    if (replyGhost && action === 'acceptCompletion') {
+      acceptReply()
       return
     }
 
     if (showFileDropdown && fileMatches.length > 0 && (action === 'acceptCompletion' || (key.return && !key.ctrl && !key.shift))) {
       const chosen = fileMatches[fileSelectedIdx]
-      if (chosen) {
-        const mention = getAtMention(cursor.text, cursor.offset)
-        if (mention) {
-          const before = cursor.text.slice(0, mention.atStart)
-          const after = cursor.text.slice(mention.atEnd)
-          const newText = before + '@' + chosen + ' ' + after
-          const newOffset = mention.atStart + chosen.length + 2 // +2 for @ and space
-          updateCursor(Cursor.fromText(newText, cursorCols, newOffset))
-        }
-      }
+      if (chosen) acceptFile(chosen)
       return
     }
 
@@ -553,15 +662,7 @@ export function InputBox({
     if (showArgumentDropdown && argumentCompletion && (action === 'acceptCompletion' ||
       (key.return && !key.ctrl && !key.shift && (hasArgumentPrefix || argumentSuggestionSelected)))) {
       const chosen = argumentCompletion.values[argumentSelectedIdx]
-      if (chosen) {
-        const before = cursor.text.slice(0, argumentCompletion.replaceStart)
-        const after = cursor.text.slice(argumentCompletion.replaceEnd)
-        const suffix = after.length > 0 && /^\s/.test(after) ? '' : ' '
-        const inserted = `${chosen}${suffix}`
-        const text = `${before}${inserted}${after}`
-        updateCursor(Cursor.fromText(text, cursorCols, before.length + inserted.length))
-        historyRef.current.reset()
-      }
+      if (chosen) acceptArgument(chosen)
       return
     }
 
@@ -570,13 +671,13 @@ export function InputBox({
       return
     }
 
-    if (showDropdown && (action === 'acceptCompletion' || (key.return && !key.ctrl && !key.shift))) {
-      const chosen = matches[selectedIdx]!
-      const text = `${chosen} `
-      updateCursor(Cursor.fromText(text, cursorCols, text.length))
-      setSelectedIdx(0)
-      historyRef.current.reset()
-      return
+    if (showDropdown && (action === 'acceptCompletion' || action === 'submit')) {
+      const chosen = matches[selectedIdx]
+      const open = action === 'submit' && !isLoading && chosen === cursor.text && DIRECT_COMMANDS.has(chosen)
+      if (!open) {
+        if (chosen) acceptCommand(chosen)
+        return
+      }
     }
 
     if (isLoading && action === 'submit') {
@@ -676,32 +777,35 @@ export function InputBox({
   }, { isActive })
 
   const hasExclamation = cursor.text.trimStart().startsWith('!')
-  const placeholder = placeholderOverride ?? (isLoading
-    ? 'Queue a message...'
-    : contextPct >= 90
-      ? 'Context almost full. Try /compact'
-      : 'What do you want me to do? ↵')
+  const placeholder = placeholderOverride ?? (contextPct >= 90 ? 'Context almost full. Try /compact' : 'Ask DeepSeek')
 
-  const dropdown = showArgumentDropdown && argumentCompletion
+  const dropdown = showShortcuts
+    ? <ShortcutHelp latestDiff={Boolean(onLatestDiff)} bindings={resolvedKeybindings} rows={rows} columns={contentCols} chats={Boolean(onAgentsOpen)} />
+    : showArgumentDropdown && argumentCompletion
     ? <CommandDropdown
         matches={argumentCompletion.values}
         selectedIdx={argumentSelectedIdx}
-        columns={cols}
+        columns={contentCols}
+        rows={rows}
+        onSelect={acceptArgument}
       />
     : showDropdown
     ? <CommandDropdown
         matches={matches}
         selectedIdx={selectedIdx}
-        columns={cols}
+        columns={contentCols}
+        rows={rows}
         descriptions={{ ...getCustomCommandDescriptions(), ...getWorkflowCommandDescriptions(), ...COMMAND_DESCRIPTIONS }}
+        onSelect={acceptCommand}
       />
     : showFileDropdown
       ? <FileDropdown
           files={fileMatches}
           selectedIdx={fileSelectedIdx}
-          columns={cols}
-          query={activeMention?.query ?? ''}
+          columns={contentCols}
+          rows={rows}
           searching={!fileSearchComplete}
+          onSelect={acceptFile}
         />
       : null
 
@@ -717,40 +821,59 @@ export function InputBox({
         {queueFull ? ' Queue full · Draft kept' : ' Queued ' + queue.length + '/' + MAX_QUEUE_SIZE} · {resolvedKeybindings.manageQueue[0]} edit
       </Text>}
       {saved && <Text color={colors.textDim}> Draft saved · {resolvedKeybindings.swapDraft[0]} swap</Text>}
-      <Box flexDirection="column" position="relative">
-        <InputChrome
-          columns={cols}
-          agentLabel={agentLabel}
-          agentColor={agentColor}
-          contextPct={contextPct}
-          hasExclamation={hasExclamation}
-          theme={theme}
-        >
-          <InputLine
-            cursor={cursor}
-            maxVisibleLines={Math.max(1, Math.min(10, (size?.rows ?? 24) - 9))}
-            columns={inputCols}
-            placeholder={placeholder}
-            ghostText={ghost?.text}
-            prefix={''}
-            prefixColor={hasExclamation ? colors.bashBorder : colors.h2}
-          />
-          {ctrlCDouble.armed && (
-            <Text color={colors.warning}>{'  Press Ctrl+C again to exit'}</Text>
-          )}
-          {escDouble.armed && (
-            <Text color={colors.warning}>{'  Press Esc again to clear input'}</Text>
-          )}
-          {imageNotice && (
-            <Text color={colors.warning}>{`  ${imageNotice}`}</Text>
-          )}
-        </InputChrome>
-
-        {/* Fullscreen overlays the transcript; inline mode has no rows above the input to spare (an empty chat would cover the header), so the list goes in flow below it. */}
-        {!queueSelection && dropdown && (isFullscreenActive()
-          ? <Box position="absolute" bottom="100%" width="100%" opaque>{dropdown}</Box>
-          : dropdown)}
-      </Box>
+      <InputChrome
+        inset={inset}
+        hasExclamation={hasExclamation}
+        suggestions={suggestionsOpen ? dropdown : null}
+      >
+        <InputLine
+          cursor={cursor}
+          maxVisibleLines={Math.max(1, Math.min(10, rows - (suggestionsOpen ? 18 : 9)))}
+          columns={inputCols}
+          placeholder={placeholder}
+          ghostText={ghost?.text}
+          suggestionKey={replyGhost ? resolvedKeybindings.acceptCompletion[0] : undefined}
+          showCursor={isActive}
+          onAcceptSuggestion={isActive && !queueSelection && replyGhost ? acceptReply : undefined}
+        />
+      </InputChrome>
+      {isActive && (ctrlCDouble.armed || escDouble.armed || imageNotice) && (
+        <Box paddingX={inset} flexDirection="column">
+          {ctrlCDouble.armed && <Text color={colors.warning} wrap="truncate-end">Press Ctrl+C again to exit</Text>}
+          {escDouble.armed && <Text color={colors.warning} wrap="truncate-end">Press Esc again to clear input</Text>}
+          {imageNotice && <Text color={colors.warning} wrap="truncate-end">{imageNotice}</Text>}
+        </Box>
+      )}
     </Box>
   )
+}
+
+
+/** A short, local reference. Use the same bindings as the editor, including remaps. */
+function ShortcutHelp({ bindings, rows, columns, chats, latestDiff }: {
+  latestDiff: boolean
+  bindings: ReturnType<typeof resolveKeybindings>; rows: number; columns: number; chats: boolean
+}) {
+  const colors = useThemeColors()
+  const shortcuts = [
+    ['/', 'Commands'], ['@', 'Add a file'],
+    [bindings.cycleMode[0], 'Change mode'], [bindings.insertNewline[0], 'New line'],
+    [bindings.swapDraft[0], 'Swap draft'], [bindings.manageQueue[0], 'Edit queue'],
+    [bindings.searchTranscript[0], 'Search chat'], [bindings.abort[0], 'Stop'],
+    [chats ? '←' : undefined, 'Chats'], [bindings.exit[0], latestDiff && bindings.exit[0] === 'ctrl+d' ? 'Latest edit' : 'Exit when empty'],
+  ].filter(([key]) => key)
+  const count = columns >= 48 ? 2 : 1
+  const visible = Math.max(1, Math.min(Math.ceil(shortcuts.length / count), rows - 11))
+  return <Box flexDirection="column">
+    <Text color={colors.primary} bold wrap="truncate-end">Shortcuts · Esc close</Text>
+    {Array.from({ length: visible }, (_, i) => (
+      <Box key={i}>
+        {shortcuts.slice(i * count, (i + 1) * count).map(([key, label]) => (
+          <Box key={label} width={Math.floor(columns / count)}>
+            <Text color={colors.textDim} wrap="truncate-end"><Text color={colors.text}>{key}</Text>  {label}</Text>
+          </Box>
+        ))}
+      </Box>
+    ))}
+  </Box>
 }

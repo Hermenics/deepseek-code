@@ -18,7 +18,7 @@ const IDENTITY = [
   ["session_id", "string", "Hook session identity shared by the agent lifetime."],
   ["correlation_id", "string", "Shared by commands in one event phase."],
   ["run_id", "string", "Unique to one command execution."],
-  ["cwd", "string", "Working directory used to build the event."],
+  ["cwd", "string", "Active workspace for this event."],
 ];
 
 const CONTEXT = [
@@ -65,7 +65,7 @@ export default function HookInputOutput() {
         <section id="transport">
           <h2><span className="anchor">#</span>Process contract</h2>
           <p>
-            DeepSeek Code launches each enabled command through the platform shell, writes one compact JSON object
+            DeepSeek Code starts the shell in the active workspace, writes one compact JSON object
             to stdin, closes stdin, captures stdout and stderr, and waits up to the command timeout. On POSIX the
             shell is <code className="inline">$SHELL</code> or <code className="inline">/bin/sh</code>; on Windows it
             is <code className="inline">COMSPEC</code> or <code className="inline">cmd.exe</code>.

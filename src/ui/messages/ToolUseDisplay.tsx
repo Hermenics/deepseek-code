@@ -55,7 +55,7 @@ export function ToolUseDisplay({ tool, theme = 'dark' }: { tool: ToolStatus; the
     if (tool.done) return
     const t = setInterval(() => setElapsed((s) => s + 1), 1000)
     return () => clearInterval(t)
-  }, [tool.name, tool.done])
+  }, [tool.id, tool.name, tool.done])
 
   const failed = 'error' in tool && tool.error
   // Right-aligned status: sonar pulse while running, then ✓/✗

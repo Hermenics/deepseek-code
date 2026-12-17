@@ -2,35 +2,8 @@ import { Tool } from '../types.js'
 import * as fs from 'fs/promises'
 import { createHash } from 'node:crypto'
 import { assertExecutionActive, assertSafePath, atomicWriteFile } from '../shared/pathSafety.js'
-
-type DiffLine = { type: 'added' | 'removed' | 'context'; text: string; lineNo: number }
-
-/** LCS line diff rendered as +/-/context lines for the UI diff view. O(m*n) memory, so it returns [] when either side exceeds 5000 lines. */
-function computeDiff(oldLines: string[], newLines: string[], _filePath?: string): DiffLine[] {
-  // Guard: skip expensive diff for very large files to prevent OOM
-  if (oldLines.length > 5000 || newLines.length > 5000) {
-    return []
-  }
-
-  const m = oldLines.length, n = newLines.length
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0))
-  for (let i = m - 1; i >= 0; i--)
-    for (let j = n - 1; j >= 0; j--)
-      dp[i]![j] = oldLines[i] === newLines[j] ? 1 + dp[i + 1]![j + 1]! : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!)
-
-  const result: DiffLine[] = []
-  let i = 0, j = 0
-  while (i < m || j < n) {
-    if (i < m && j < n && oldLines[i] === newLines[j]) {
-      result.push({ type: 'context', text: ` ${oldLines[i]}`, lineNo: j + 1 }); i++; j++
-    } else if (j < n && (i >= m || dp[i]![j + 1]! >= dp[i + 1]![j]!)) {
-      result.push({ type: 'added', text: `+${newLines[j]}`, lineNo: j + 1 }); j++
-    } else {
-      result.push({ type: 'removed', text: `-${oldLines[i]}`, lineNo: i + 1 }); i++
-    }
-  }
-  return result
-}
+import { fileDiff } from '../shared/fileDiff.js'
+import { decodeTextFile, isValidText } from '../shared/textEdits.js'
 
 /** Points the model at the likely target when old_content has no exact match. */
 export function closestMatchHint(source: string, snippet: string): string {
@@ -75,7 +48,10 @@ export const PatchFile: Tool = {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       return `Error: file not found: ${filePath}`
     }
-    const source = sourceBytes.toString('utf-8')
+    let source: string
+    try { source = decodeTextFile(sourceBytes) }
+    catch (error) { return 'Error: ' + (error as Error).message }
+    if (!isValidText(oldContent) || !isValidText(newContent)) return 'Error: Patches must contain valid UTF-8 text.'
     const expectedFileVersion = context?.expectedFileVersion ?? {
       exists: true,
       hash: createHash('sha256').update(sourceBytes).digest('hex'),
@@ -97,25 +73,6 @@ export const PatchFile: Tool = {
     const updated = source.replace(oldContent, () => newContent)
     await atomicWriteFile(filePath, updated, context, expectedFileVersion)
 
-    const oldLines = source.split('\n')
-    const newLines = updated.split('\n')
-    const diff = computeDiff(oldLines, newLines)
-
-    // Large file guard triggered — return summary instead of full diff
-    if (diff.length === 0 && (oldLines.length > 5000 || newLines.length > 5000)) {
-      return JSON.stringify({
-        path: filePath,
-        summary: `File too large for detailed diff (old: ${oldLines.length} lines, new: ${newLines.length} lines). Written successfully.`,
-        linesAdded: newLines.length,
-        linesRemoved: oldLines.length,
-        lineEndingNormalization,
-      })
-    }
-
-    const added = diff.filter((l) => l.type === 'added').length
-    const removed = diff.filter((l) => l.type === 'removed').length
-    const firstChanged = diff.find((l) => l.type !== 'context')?.lineNo ?? 1
-
-    return JSON.stringify({ __diff: true, path: filePath, added, removed, firstChanged, lines: diff, lineEndingNormalization })
+    return fileDiff(filePath, source, updated, lineEndingNormalization)
   },
 }

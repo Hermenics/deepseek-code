@@ -42,6 +42,12 @@ describe('Code Mode result classification', () => {
     expect(isToolError(JSON.stringify({ error: 'boom' }))).toBe(true)
     expect(summarizeToolPayload('code_mode', JSON.stringify({ error: 'boom' }))).toContain('boom')
   })
+
+  it('explains why a targeted test did not run before the normal approval prompt', () => {
+    const output = JSON.stringify({ schemaVersion: 1, status: 'error',
+      error: { code: 'VERIFICATION_COMMAND_MISMATCH', message: 'Command not run. No project test command was detected.' } })
+    expect(summarizeToolPayload('shell', output)).toBe('Not run · Verification requires the full project test suite.')
+  })
 })
 
 describe('ToolCallTracker', () => {

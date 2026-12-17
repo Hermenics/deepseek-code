@@ -1,7 +1,11 @@
+import { previewLine, safeDisplayText } from '../../utils/terminalPreview.js'
+import { stringWidth } from '../../ink/stringWidth.js'
+import wrapText from '../../ink/wrap-text.js'
 import { useContext, useEffect, useState } from 'react'
 import useInput from '../../ink/hooks/use-input.js'
 import type { Key } from '../../ink/events/input-event.js'
 import Box from '../../ink/components/Box.js'
+import { ActionBox } from '../design-system/ActionBox.js'
 import Text from '../../ink/components/Text.js'
 import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js'
 import type { SessionData } from '../../agent/session.js'
@@ -14,17 +18,15 @@ import {
 type Mode = 'list' | 'search' | 'rename' | 'delete' | 'help'
 type Line = { kind: 'group'; label: string } | { kind: 'row'; row: OverviewRow } | { kind: 'gap' }
 
-const clip = (text: string, width: number) => width <= 0 ? '' : text.length <= width ? text : text.slice(0, Math.max(0, width - 1)) + '…'
-const pad = (text: string, width: number) => clip(text, width).padEnd(width)
-/** Keeps both ends of a long path (`/tmp/claude…/scratchpad`), as Codex does for group headers. */
-const clipMiddle = (text: string, width: number) => {
-  if (text.length <= width) return text
-  const head = Math.ceil((width - 1) / 2)
-  return text.slice(0, head) + '…' + text.slice(text.length - (width - 1 - head))
+const clip = (text: string, width: number) => wrapText(text, width, 'truncate-end')
+const clipMiddle = (text: string, width: number) => wrapText(text, width, 'truncate-middle')
+function pad(text: string, width: number) {
+  const clipped = clip(text, width)
+  return clipped + ' '.repeat(Math.max(0, width - stringWidth(clipped)))
 }
 const HELP: [string, string][] = [
-  ['↑/↓', 'move'], ['enter/→', 'open'], ['esc', 'back'], ['n', 'new session'], ['tab/shift+tab', 'filter by status'],
-  ['g', 'group by project/status/model'], ['f', 'search'], ['r', 'rename'], ['backspace', 'delete'], ['?', 'help'],
+  ['↑/↓', 'move'], ['enter/→', 'open'], ['esc', 'back'], ['n', 'new chat'], ['tab/shift+tab', 'filter by status'],
+  ['g', 'group by project/status/model'], ['/ or f', 'search'], ['r', 'rename'], ['backspace', 'delete'], ['?', 'help'],
 ]
 
 /**
@@ -32,8 +34,9 @@ const HELP: [string, string][] = [
  * on wide terminals. Opened with ← on an empty prompt; switching away from a busy session is refused
  * because DeepSeek has no background daemon to keep it running.
  */
-export function AgentsOverview({ current, listSaved, theme, onOpen, onNew, onRename, onDelete, onClose }: {
+export function AgentsOverview({ current, blocked, listSaved, theme, onOpen, onNew, onRename, onDelete, onClose }: {
   current: { session: SessionData; status: OverviewStatus }
+  blocked?: string
   listSaved: () => Promise<SessionData[]>
   theme: ThemeName
   onOpen: (session: SessionData) => void
@@ -55,7 +58,10 @@ export function AgentsOverview({ current, listSaved, theme, onOpen, onNew, onRen
   const [selectedId, setSelectedId] = useState(current.session.id)
   const [notice, setNotice] = useState<string | null>(null)
 
-  const reload = () => listSaved().then(setSaved, () => setSaved([]))
+  const reload = () => listSaved().then(setSaved, () => {
+    setSaved([])
+    setNotice('Could not load saved chats. Esc to return.')
+  })
   useEffect(() => { void reload() }, [])
 
   const rows = buildRows(saved ?? [], current)
@@ -69,36 +75,52 @@ export function AgentsOverview({ current, listSaved, theme, onOpen, onNew, onRen
     if (!row) return
     if (row.current) return onClose()
     if (busy) return setNotice('Finish or stop the current turn first: this session would be cut off.')
+    if (blocked) return setNotice(blocked)
     onOpen(row.session)
   }
 
+  const newChat = () => {
+    if (busy) return setNotice('Finish or stop the current turn before starting a new chat.')
+    if (blocked) return setNotice(blocked)
+    return onNew()
+  }
+  const cycleGrouping = () => setGrouping(value => (value + 1) % GROUPINGS.length)
+  const cycleFilter = (step = 1) => setFilter(value => (value + step + FILTERS.length) % FILTERS.length)
+  const browsing = mode === 'list' || mode === 'search'
   useInput((input: string, key: Key) => {
+    if (key.isPasted && mode !== 'rename' && mode !== 'search') return
     setNotice(null)
     if (mode === 'help') { if (key.escape || input === '?' || input === 'q') setMode('list'); return }
     if (mode === 'delete') {
-      if (input === 'y' && selected) {
-        void onDelete(selected.session).then(reload, (error: Error) => setNotice(`Could not delete: ${error.message}`))
+      if (input === 'y' && selected && !selected.current) {
+        void onDelete(selected.session).then(reload, (error: Error) => setNotice(`Could not delete: ${previewLine(error.message)}`))
       }
       setMode('list')
       return
     }
     if (mode === 'search' || mode === 'rename') {
       const set = mode === 'search' ? setQuery : setDraft
-      if (key.escape) { if (mode === 'search') setQuery(''); setMode('list'); return }
+      if (key.escape || (key.ctrl && input === 'c')) { if (mode === 'search') setQuery(''); setMode('list'); return }
+      if (key.ctrl && input === 'u') return set('')
       if (key.return) {
-        if (mode === 'rename' && selected && draft.trim()) void onRename(selected.session, draft.trim()).then(reload)
-        if (mode === 'search') open(selected)
+        if (mode === 'rename' && selected && draft.trim()) void onRename(selected.session, draft.trim()).then(reload, () => setNotice('Could not rename the chat. Try again.'))
+        if (mode === 'search') return open(selected)
         setMode('list')
         return
       }
-      if (key.backspace || key.delete) { set(value => value.slice(0, -1)); return }
+      if (key.backspace || key.delete) { set(value => Array.from(value).slice(0, -1).join('')); return }
       // Search still lets ↑/↓ pick among matches; rename keeps the row fixed.
-      if (mode === 'rename' || !(key.upArrow || key.downArrow)) {
-        if (input && !key.ctrl && !key.meta && !key.tab) set(value => value + input)
+      if (mode === 'rename' || !(key.upArrow || key.downArrow || key.wheelUp || key.wheelDown)) {
+        if (input && !key.ctrl && !key.meta && !key.tab) set(value => (value + safeDisplayText(input).replaceAll('\n', ' ')).slice(0, 180))
         return
       }
     }
     const move = (delta: number) => shown.length && setSelectedId(shown[(index + delta + shown.length) % shown.length]!.id)
+    if (key.wheelUp || key.wheelDown) {
+      const next = shown[Math.max(0, Math.min(shown.length - 1, index + (key.wheelUp ? -1 : 1)))]
+      if (next) setSelectedId(next.id)
+      return
+    }
     if (key.upArrow) return move(-1)
     if (key.downArrow) return move(1)
     if (key.pageUp || key.pageDown) {
@@ -108,11 +130,11 @@ export function AgentsOverview({ current, listSaved, theme, onOpen, onNew, onRen
     }
     if (key.return || key.rightArrow) return open(selected)
     if (key.escape || (key.ctrl && input === 'c')) return onClose()
-    if (key.tab) return setFilter(value => (value + (key.shift ? FILTERS.length - 1 : 1)) % FILTERS.length)
-    if (input === 'g') return setGrouping(value => (value + 1) % GROUPINGS.length)
-    if (input === 'f') return setMode('search')
+    if (key.tab) return cycleFilter(key.shift ? -1 : 1)
+    if (input === 'g') return cycleGrouping()
+    if (input === 'f' || input === '/') return setMode('search')
     if (input === '?') return setMode('help')
-    if (input === 'n') return busy ? setNotice('Finish or stop the current turn before starting a new session.') : onNew()
+    if (input === 'n') return newChat()
     if (input === 'r' && selected) { setDraft(selected.title); setQuery(''); return setMode('rename') }
     if ((key.backspace || key.delete) && selected) {
       return selected.current ? setNotice('The current session cannot be deleted.') : setMode('delete')
@@ -120,7 +142,7 @@ export function AgentsOverview({ current, listSaved, theme, onOpen, onNew, onRen
   })
 
   const bodyWidth = Math.max(20, columns - 4)
-  const withDetails = bodyWidth >= 90
+  const withDetails = bodyWidth >= 90 && terminalRows >= 26
   const listWidth = withDetails ? bodyWidth - 41 : bodyWidth
   const withMeta = listWidth >= 56
   const titleWidth = listWidth - 4 - (withMeta ? 20 : 0)
@@ -155,20 +177,20 @@ export function AgentsOverview({ current, listSaved, theme, onOpen, onNew, onRen
     const title = pad(clip(row.title, titleWidth - 1 - badge.length) + badge, titleWidth)
     const meta = withMeta ? pad(STATUS_LABELS[row.status], 11) + relativeAge(row.updatedAt).padStart(9) : ''
     return (
-      <Box key={row.id} flexDirection="row">
-        <Text backgroundColor={isSelected ? colors.selectionBg : undefined} bold={isSelected}>
+      <ActionBox backgroundColor={isSelected ? colors.selectionBg : undefined} key={row.id} flexDirection="row" onClick={browsing ? () => open(row) : undefined}>
+        <Text bold={isSelected}>
           <Text color={colors.primary}>{isSelected ? '› ' : '  '}</Text>
           <Text color={glyphColor[row.status]}>{glyph(row.status)}</Text>
           <Text color={isSelected ? colors.text : row.status === 'inactive' ? colors.textDim : colors.text}>{' ' + title}</Text>
           <Text color={colors.textDim}>{meta}</Text>
         </Text>
-      </Box>
+      </ActionBox>
     )
   }
 
   const details = selected && (
     <Box flexDirection="column" width={38}>
-      <Text bold color={colors.text}>{'Task details'}</Text>
+      <Text bold color={colors.text}>{'Chat details'}</Text>
       <Text bold color={colors.primary}>{clip(selected.title, 38)}</Text>
       <Text><Text color={glyphColor[selected.status]}>{glyph(selected.status)}</Text><Text color={colors.textDim}>{' ' + STATUS_LABELS[selected.status]}</Text></Text>
       <Text> </Text>
@@ -186,41 +208,55 @@ export function AgentsOverview({ current, listSaved, theme, onOpen, onNew, onRen
     </Box>
   )
 
-  const footer = notice ?? (mode === 'delete' ? `Delete "${clip(selected?.title ?? '', 40)}"? y to confirm, any key to cancel`
-    : mode === 'search' || mode === 'rename' ? `esc back  enter ${mode === 'rename' ? 'rename' : 'open'}`
-    : '? help  esc back  ↑/↓ move  enter open  n new')
+  const footer = notice ?? (mode === 'delete' ? `Delete "${clip(selected?.title ?? '', Math.max(4, bodyWidth - 24))}"? y yes · Esc no`
+    : mode === 'search' || mode === 'rename' ? `Esc back  Enter ${mode === 'rename' ? 'rename' : 'open'}`
+    : mode === 'help' ? 'Esc back'
+    : bodyWidth < 48 ? '/ search  Enter open  Esc back' : '↑↓ move  Enter open  / search  ? help  Esc back')
+  const list = mode === 'list'
 
   return (
     <Box flexDirection="column" paddingX={2} paddingTop={1}>
-      <Text>
-        <Text bold color={colors.primary}>{`${STATUS_ICONS.agent} Command center`}</Text>
-        <Text color={colors.textDim}>{`  Group: ${GROUPING_LABELS[GROUPINGS[grouping]!]}  g`}</Text>
-      </Text>
+      <Box justifyContent="space-between">
+        <Text bold color={colors.primary}>{`${STATUS_ICONS.agent} Chats`}</Text>
+        {bodyWidth >= 35 && <ActionBox onClick={list ? cycleGrouping : undefined}>
+          <Text color={colors.textDim}>{`g group · ${GROUPING_LABELS[GROUPINGS[grouping]!]}`}</Text>
+        </ActionBox>}
+        <ActionBox onClick={list ? newChat : undefined}><Text color={colors.info}>n + New</Text></ActionBox>
+      </Box>
       <Box flexDirection="row" justifyContent="space-between">
-        <Text>
-          {FILTERS.map((name, i) => (
-            <Text key={name} bold={i === filter} color={i === filter ? colors.inputCursorText : colors.textDim} backgroundColor={i === filter ? colors.primary : undefined}>
-              {` ${FILTER_LABELS[name]} ${counts[name]} `}
-            </Text>
+        <Box>
+          {FILTERS.map((name, i) => bodyWidth < 64 && i !== filter ? null : (
+            <ActionBox key={name} onClick={list ? () => bodyWidth < 64 ? cycleFilter() : setFilter(i) : undefined}
+              backgroundColor={i === filter ? colors.primary : undefined}>
+              <Text bold={i === filter} color={i === filter ? colors.inputCursorText : colors.textDim}>
+                {` ${FILTER_LABELS[name]} ${counts[name]} `}
+              </Text>
+            </ActionBox>
           ))}
-        </Text>
-        {bodyWidth >= 80 && <Text color={colors.textDim}>{'tab/shift+tab filter'}</Text>}
+        </Box>
+        {(bodyWidth < 64 || bodyWidth >= 80) && <ActionBox onClick={list ? () => cycleFilter() : undefined}>
+          <Text color={colors.textDim}>Tab filter</Text>
+        </ActionBox>}
       </Box>
       <Text color={colors.rule}>{'─'.repeat(bodyWidth)}</Text>
       {(mode === 'search' || mode === 'rename') && (
-        <Text><Text bold color={colors.info}>{mode === 'search' ? 'Search › ' : 'Rename › '}</Text><Text color={colors.text}>{mode === 'search' ? query : draft}</Text><Text backgroundColor={colors.inputCursorBg}> </Text></Text>
+        <Box>
+          <Text bold color={colors.info}>{mode === 'search' ? 'Search › ' : 'Rename › '}</Text>
+          <Text color={colors.text} wrap="truncate-start">{clipMiddle(mode === 'search' ? query : draft, Math.max(1, bodyWidth - 10))}</Text>
+          <Text backgroundColor={colors.inputCursorBg}> </Text>
+        </Box>
       )}
       {mode === 'help' ? (
         <Box flexDirection="column" marginTop={1}>
-          <Text bold color={colors.text}>{'Task shortcuts'}</Text>
+          <Text bold color={colors.text}>{'Chat shortcuts'}</Text>
           {HELP.map(([keys, action]) => <Text key={keys}><Text color={colors.primary}>{keys.padEnd(16)}</Text><Text color={colors.textDim}>{action}</Text></Text>)}
         </Box>
       ) : (
         <Box flexDirection="row" gap={withDetails ? 1 : 0}>
           <Box flexDirection="column" width={listWidth}>
-            {withMeta && <Text color={colors.textDim}>{'    ' + pad('Tasks', titleWidth) + pad('Status', 11) + 'Updated'.padStart(9)}</Text>}
-            {saved === null ? <Text color={colors.textDim}>{'  Loading tasks…'}</Text>
-              : shown.length === 0 ? <Text color={colors.textDim}>{rows.length ? '  No matching tasks' : '  No tasks yet'}</Text>
+            {withMeta && <Text color={colors.textDim}>{'    ' + pad('Chat', titleWidth) + pad('Status', 11) + 'Updated'.padStart(9)}</Text>}
+            {saved === null ? <Text color={colors.textDim}>{'  Loading chats…'}</Text>
+              : shown.length === 0 ? <Text color={colors.textDim}>{rows.length ? '  No matching chats' : '  No saved chats'}</Text>
               : visibleLines.map((line, i) => line.kind === 'row' ? renderRow(line.row)
                 : line.kind === 'group' ? <Text key={`g${start + i}`} color={colors.textDim}>{clip(line.label, listWidth)}</Text>
                 : <Text key={`s${start + i}`}> </Text>)}
@@ -229,7 +265,7 @@ export function AgentsOverview({ current, listSaved, theme, onOpen, onNew, onRen
           {withDetails && details}
         </Box>
       )}
-      <Box marginTop={1}><Text color={notice ? colors.warning : colors.textDim}>{footer}</Text></Box>
+      <Box marginTop={1}><Text color={notice ? colors.warning : colors.textDim} wrap="truncate-end">{footer}</Text></Box>
     </Box>
   )
 }

@@ -155,7 +155,10 @@ describe('permission prompt', () => {
     expect(labels({ toolName: 'git', args: { action: 'push' }, reason: 'risk' }))
       .toContain('Do not ask again for this action this session')
     expect(labels({ toolName: 'shell', args: { command: 'pwd' }, reason: 'permission' }))
-      .toContain('Allow shell in this project this session')
+      .toEqual(['Allow once', 'Deny', 'Stop turn'])
+    expect(labels({ toolName: 'shell', args: { command: 'git diff --stat' }, reason: 'permission',
+      shellScope: 'git diff', shellScopeKind: 'prefix' }))
+      .toEqual(['Allow once', 'Allow all git diff commands', 'Deny', 'Stop turn'])
   })
 
   it('offers only one-call approval for an interrupted replay', () => {

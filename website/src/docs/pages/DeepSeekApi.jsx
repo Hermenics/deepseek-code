@@ -84,9 +84,8 @@ export default function DeepSeekApi() {
             fetches the list and makes it available to model-valued fields.
           </p>
           <p>
-            Model descriptions for known suffixes such as <code className="inline">-flash</code> and
-            <code className="inline">-pro</code> are formatted locally. Unknown descriptions may be cached in
-            the credentials file for later display.
+            The model picker uses provider descriptions, built-in entries and cached results. For an
+            unknown ID, <kbd>r</kbd> shows the destinations and asks before starting an external lookup.
           </p>
         </section>
 

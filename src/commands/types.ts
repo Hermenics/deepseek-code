@@ -17,6 +17,9 @@ export type CommandResult =
   | { type: 'retry' }
   | { type: 'cost' }
   | { type: 'files' }
+  | { type: 'diff' }
+  | { type: 'ignore' }
+  | { type: 'resume' }
   | { type: 'tools' }
   | { type: 'doctor' }
   | { type: 'verify' }

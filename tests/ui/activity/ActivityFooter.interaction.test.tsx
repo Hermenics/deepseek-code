@@ -1,3 +1,6 @@
+import instances from '../../../src/ink/instances.js'
+import { terminalText } from '../../helpers/terminalText.js'
+import { waitFor } from '../../helpers/waitFor.js'
 import { expect, test } from 'bun:test'
 import React from 'react'
 import { PassThrough } from 'node:stream'
@@ -505,6 +508,42 @@ test('agent detail mode: r triggers resume for a failed agent', async () => {
     stdin.write('r')
     await Bun.sleep(100)
     expect(agentActions).toEqual(['resume'])
+  } finally {
+    stdout.isTTY = false
+    instance.unmount()
+    instance.cleanup()
+  }
+})
+
+test('fullscreen activity rows expose the selected transcript and stop button', async () => {
+  const stdin = new FakeTerminal()
+  const stdout = new FakeTerminal()
+  stdout.resume()
+  const output = stdout as unknown as NodeJS.WriteStream
+  const actions: string[] = []
+  const instance = renderSync(
+    <ActivityFooter agents={[fakeAgent({ lastToolInfo: 'Reviewing session expiry' })]} workflows={[]} open
+      viewport={{ columns: stdout.columns, rows: stdout.rows, cwd: '/project' }}
+      onClose={() => {}} onOpenWorkflow={() => {}} onOpenSubagent={id => actions.push('open ' + id)}
+      onTaskAction={async (id, action) => { actions.push(action + ' ' + id); return 'Stopped' }}
+      onWorkflowAction={async () => ''} />,
+    { stdin: stdin as unknown as NodeJS.ReadStream, stdout: output, stderr: output, exitOnCtrlC: false, patchConsole: false },
+  )
+  try {
+    const ink = instances.get(output)!
+    ink.setAltScreenActive(true, true)
+    ink.repaint()
+    const click = async (label: string) => {
+      await waitFor(() => terminalText(output).includes(label), label)
+      const lines = terminalText(output).split('\n')
+      const y = lines.findIndex(line => line.includes(label))
+      expect(ink.dispatchClick(lines[y]!.indexOf(label), y)).toBe(true)
+    }
+    await click('audit security')
+    await click('Open transcript')
+    expect(terminalText(output)).toContain('Reviewing session expiry')
+    await click('Stop')
+    expect(actions).toEqual(['open agent-1', 'cancel agent-1'])
   } finally {
     stdout.isTTY = false
     instance.unmount()

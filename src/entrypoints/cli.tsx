@@ -1,6 +1,15 @@
 // Pipe mode: only when --pipe flag is explicitly passed.
 // --json keeps assistant text out of stdout until the final JSON object.
-if (process.argv.includes('--pipe')) {
+import { parseCliArgs } from './cliArgs.js'
+
+let ARGV: ReturnType<typeof parseCliArgs>
+try {
+  ARGV = parseCliArgs(process.argv.slice(2))
+} catch (error) {
+  process.stderr.write(`${(error as Error).message}\nRun deepseek --help for usage.\n`)
+  process.exit(1)
+}
+if (ARGV.command === 'pipe') {
   const { default: runPipe } = await import('./pipe.js')
   await runPipe()
   process.exit(Number(process.exitCode ?? 0))
@@ -66,7 +75,8 @@ process.title = 'deepseek'
 if (process.stdout.isTTY) process.stdout.write('\x1b]0;DeepSeek\x07')
 
 import { useState, useEffect } from 'react'
-import { existsSync, writeSync } from 'fs'
+import { writeSync } from 'fs'
+import { loadProjectSession, prepareSessionSwitch } from './sessionTarget.js'
 import { resolve } from 'path'
 import { createRoot } from '../ink/root.js'
 import { CURSOR_HOME, ERASE_SCREEN } from '../ink/termio/csi.js'
@@ -81,7 +91,7 @@ import type { ThemeName, ProviderConfig } from '../types/provider.js'
 import { migrateConfigIfNeeded, logout as doLogout } from '../utils/credentials.js'
 import { getGlobalPackageManagers } from '../utils/bun-global-package.js'
 import { loadAgentConfig, type LoadedAgent } from '../agent/config.js'
-import { getLastProjectSession, savedSessionCwd, listSessions, loadSession, newSessionId, type SessionData } from '../agent/session.js'
+import { getLastProjectSession, savedSessionCwd, listSessions, newSessionId, type SessionData } from '../agent/session.js'
 import { loadSettingsSnapshot } from '../settings/repository.js'
 import type { DeepSeekSettings } from '../settings/types.js'
 import { formatExitScreen } from '../utils/exitScreen.js'
@@ -90,60 +100,27 @@ import { auditLog } from '../agent/auditLog.js'
 import { cliStyle as chalk } from '../utils/cli-style.js'
 import pkg from '../../package.json' with { type: 'json' }
 
-/** Maps argv to a startup intent: subcommands (`update`, `logout`, `doctor`, `help`, `version`), `--resume [id]`, `agent <name> [msg]`, or an initial message. Only the first matching form is honoured. */
-function parseArgv(): { agentName: string | null; initialMessage: string | null; resumeId: string | null; resumePicker: boolean; update: boolean; logout: boolean; doctor: boolean; help: boolean; version: boolean } {
-  const args = process.argv.slice(2).filter((a) => a !== '--pipe' && a !== '--json')
-  if (args[0] === 'update') {
-    return { agentName: null, initialMessage: null, resumeId: null, resumePicker: false, update: true, logout: false, doctor: false, help: false, version: false }
-  }
-  if (args[0] === 'logout') {
-    return { agentName: null, initialMessage: null, resumeId: null, resumePicker: false, update: false, logout: true, doctor: false, help: false, version: false }
-  }
-  if (args[0] === 'doctor') {
-    return { agentName: null, initialMessage: null, resumeId: null, resumePicker: false, update: false, logout: false, doctor: true, help: false, version: false }
-  }
-  if (args[0] === 'help' || args[0] === '--help' || args[0] === '-h') {
-    return { agentName: null, initialMessage: null, resumeId: null, resumePicker: false, update: false, logout: false, doctor: false, help: true, version: false }
-  }
-  if (args[0] === 'version' || args[0] === 'v' || args[0] === '--version' || args[0] === '-v') {
-    return { agentName: null, initialMessage: null, resumeId: null, resumePicker: false, update: false, logout: false, doctor: false, help: false, version: true }
-  }
-  const resumeIdx = args.indexOf('--resume')
-  if (resumeIdx !== -1) {
-    return { agentName: null, initialMessage: null, resumeId: args[resumeIdx + 1] ?? null, resumePicker: args[resumeIdx + 1] === undefined, update: false, logout: false, doctor: false, help: false, version: false }
-  }
-  if (args[0] === 'agent') {
-    return { agentName: args[1] ?? null, initialMessage: args[2] ?? null, resumeId: null, resumePicker: false, update: false, logout: false, doctor: false, help: false, version: false }
-  }
-  return { agentName: null, initialMessage: args[0] ?? null, resumeId: null, resumePicker: false, update: false, logout: false, doctor: false, help: false, version: false }
-}
-
-// Parse once at startup — reused by Root component
-const ARGV = parseArgv()
-
-// ── deepseek update ───────────────────────────────────────────────────────────
-const { update, logout } = ARGV
-
-if (ARGV.doctor) {
+if (ARGV.command === 'doctor') {
   const { formatDoctorReport, runDoctor } = await import('../doctor.js')
   const report = await runDoctor()
   process.stdout.write(`${formatDoctorReport(report, true)}\n`)
   process.exit(report.checks.some(check => !check.ok) ? 1 : 0)
 }
 
-if (ARGV.version) {
+if (ARGV.command === 'version') {
   process.stdout.write(`${pkg.version}\n`)
   process.exit(0)
 }
 
 
-if (ARGV.help) {
+if (ARGV.command === 'help') {
   process.stdout.write(`
 ${chalk.bold.cyan('DeepSeek Code')} ${chalk.dim('· AI coding agent')} ${chalk.dim('v' + pkg.version)}
 
 ${chalk.bold('Start')}
   ${chalk.cyan('deepseek')}                         New interactive session
   ${chalk.cyan('deepseek "fix the bug in app.ts"')} Start with a task
+  ${chalk.cyan('deepseek -- "--literal prompt"')}   Treat everything after -- as text
   ${chalk.cyan('deepseek agent NAME [MESSAGE]')}     Use a custom agent
   ${chalk.cyan('deepseek --resume [SESSION_ID]')}    Continue a session
 
@@ -180,7 +157,7 @@ ${chalk.bold('Inside a session')}  ${chalk.dim('Type / to browse commands')}
   process.exit(0)
 }
 
-if (update) {
+if (ARGV.command === 'update') {
   const name = pkg.name
   const current = pkg.version
   process.stdout.write(`${chalk.dim('Checking for updates')} ${chalk.cyan(name)}…\n`)
@@ -215,7 +192,7 @@ if (update) {
 }
 
 // ── deepseek logout ──────────────────────────────────────────────────────────
-if (logout) {
+if (ARGV.command === 'logout') {
   const deleted = await doLogout()
   if (deleted.length > 0) {
     process.stdout.write(`${chalk.green('✓')} Signed out. Removed saved credentials:\n`)
@@ -226,14 +203,18 @@ if (logout) {
   process.exit(0)
 }
 
+if (!process.stdin.isTTY || !process.stdout.isTTY) {
+  process.stderr.write('Interactive mode needs a terminal. Use deepseek --pipe "task" or deepseek --help.\n')
+  process.exit(1)
+}
+
 const SESSION_ID = newSessionId()
 /** Session shown now; the command center can switch it, and the exit screen reports this one. */
 let activeSessionId = SESSION_ID
-/** Agent resolved for the launch directory; only sessions of that project inherit it. */
-let startupAgent: LoadedAgent | null = null
+const sessionWrites = { current: Promise.resolve() }
 
 // ── Update check ────────────────────────────────────────────────────────────
-if (!ARGV.update) {
+{
   const { checkForUpdate, isDismissed } = await import('../utils/update-notifier.js')
   const update = await checkForUpdate()
   if (update && !isDismissed(update.latest)) {
@@ -290,14 +271,16 @@ async function openPods(requestSignal: AbortSignal) {
 /** Top-level TUI component: loads config and settings, resolves resume/agent options, then shows the resume picker, API key setup or the main `App`. */
 function Root() {
   const [ready, setReady] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [setupProblem, setSetupProblem] = useState<{ configurationError?: string; needsRepair?: boolean }>({})
   const [checked, setChecked] = useState(false)
   const [theme, setTheme] = useState<ThemeName>('dark')
   const [providerConfig, setProviderConfig] = useState<ProviderConfig | null>(null)
   const [initialAgent, setInitialAgent] = useState<LoadedAgent | null>(null)
   const [initialMessage, setInitialMessage] = useState<string | null>(null)
   const [initialSession, setInitialSession] = useState<SessionData | null>(null)
+  const [projectRoot, setProjectRoot] = useState(() => process.cwd())
   const [sessionId, setSessionId] = useState(SESSION_ID)
-  const [resumeNotFound, setResumeNotFound] = useState(false)
   const [resumeChoices, setResumeChoices] = useState<SessionData[] | null>(null)
   const [savedLanguage, setSavedLanguage] = useState<string | null>(null)
   const [savedEnchant, setSavedEnchant] = useState<boolean>(false)
@@ -315,9 +298,9 @@ function Root() {
   useEffect(() => {
     const init = async () => {
       try {
-        const { agentName, initialMessage: msg, resumeId, resumePicker } = ARGV
+        const { agentName, initialMessage: msg, resumeId } = ARGV
         await migrateConfigIfNeeded()
-        const [{ providerConfig: saved, theme: savedTheme, language, enchant }, settingsSnapshot] = await Promise.all([
+        const [{ providerConfig: saved, theme: savedTheme, language, enchant, configurationError, needsRepair }, settingsSnapshot] = await Promise.all([
           loadSavedConfig(),
           loadSettingsSnapshot(),
         ])
@@ -327,6 +310,7 @@ function Root() {
         // the repository and never enable this flag.
         setWorkspaceTrusted(getTrustedUserStatusLineConfig(settingsSnapshot.levels.user.data) !== undefined)
 
+        setSetupProblem({ configurationError, needsRepair })
         setTheme(savedTheme)
         setInitialSettings(settings)
         // Resolve once, here, rather than in render: the probe can shell out to
@@ -342,36 +326,32 @@ function Root() {
         if (saved) {
           setProviderConfig(saved)
           setReady(true)
-        } else if (process.env.DEEPSEEK_API_KEY) {
-          setProviderConfig({ provider: 'deepseek', apiKey: process.env.DEEPSEEK_API_KEY })
-          setReady(true)
         }
 
-        if (resumeId) {
-          const session = await loadSession(resumeId, process.cwd())
-          if (session) {
-            openSavedSession(session)
-          } else {
-            setResumeNotFound(true)
-          }
-        } else if (resumePicker) {
-          const sessions = await listSessions(process.cwd())
-          if (sessions.length > 0) setResumeChoices(sessions)
-          else setResumeNotFound(true)
+        if (ARGV.command === 'resume') {
+          const session = resumeId ? await loadProjectSession(resumeId, process.cwd()) : null
+          if (session) openSavedSession(session)
+          else setResumeChoices(await listSessions(process.cwd()))
         } else if (settings.sessions?.autoResume === 'project-last') {
           const session = await getLastProjectSession(process.cwd())
           if (session) openSavedSession(session)
         }
-        const effectiveAgentName = agentName ?? settings.agents?.default ?? null
+        const effectiveAgentName = agentName ?? settings.agents?.default
         if (effectiveAgentName) {
           try {
-            startupAgent = await loadAgentConfig(effectiveAgentName, process.cwd(), { includeUntrusted: true })
-            setInitialAgent(startupAgent)
-          } catch (e) { console.error((e as Error).message) }
+            setInitialAgent(await loadAgentConfig(effectiveAgentName, process.cwd(), { includeUntrusted: true }))
+          } catch (error) {
+            // With no explicit request the app can show a warning about a missing default.
+            if (agentName || msg) {
+              writeSync(2, `${(error as Error).message}\nRun deepseek and type /agents to review available agents.\n`)
+              cleanExit(1)
+              return
+            }
+          }
         }
         if (msg) setInitialMessage(msg)
       } catch (e) {
-        console.error('App initialization failed:', (e as Error).message)
+        setSetupProblem({ needsRepair: true, configurationError: 'Cannot initialize DeepSeek Code. Check ~/.deepseek/config.json and settings.json.' })
         setReady(false)
         setProviderConfig(null)
       } finally {
@@ -380,28 +360,23 @@ function Root() {
     }
 
     void init()
-  }, [])
+  }, [retry])
 
   if (!checked) return null
 
-  if (resumeNotFound) {
-    return (
-      <Box flexDirection="column" paddingLeft={2} paddingTop={1}>
-        <Text color="yellow">{'⚠ Session not found. Starting a new session.'}</Text>
-      </Box>
-    )
-  }
-
   if (resumeChoices) {
-    return <ResumePicker sessions={resumeChoices} theme={theme} onSelect={(session) => { openSavedSession(session); setResumeChoices(null) }} onCancel={() => setResumeChoices(null)} />
+    return <ResumePicker
+      sessions={resumeChoices}
+      theme={theme}
+      missingId={Boolean(ARGV.resumeId)}
+      onSelect={session => { openSavedSession(session); setResumeChoices(null) }}
+      onCancel={() => setResumeChoices(null)}
+      onExit={() => cleanExit(0)}
+    />
   }
 
   if (!ready) {
-    return (
-      <Box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
-        <ApiKeySetup onDone={(t, cfg) => { setTheme(t); setProviderConfig(cfg); setReady(true) }} />
-      </Box>
-    )
+    return <ApiKeySetup {...setupProblem} onRetry={() => { setChecked(false); setRetry(value => value + 1) }} onDone={(t, cfg) => { setTheme(t); setProviderConfig(cfg); setReady(true) }} />
   }
 
   const application = (
@@ -411,21 +386,34 @@ function Root() {
       initialMessage={initialMessage}
       theme={theme}
       providerConfig={providerConfig}
+      onProviderChange={setProviderConfig}
+      initialDirectory={projectRoot}
       onThemeChange={setTheme}
-      onLogout={() => { setReady(false); setProviderConfig(null) }}
+      onLogout={() => { setSetupProblem({}); setInitialMessage(null); setReady(false); setProviderConfig(null) }}
       language={savedLanguage}
       enchant={savedEnchant}
       sessionId={sessionId}
-      onSwitchSession={(session) => {
-        // Reopened sessions keep their id so the command center never lists them twice; one whose folder is
-        // gone reopens elsewhere, so it gets a fresh id instead of inheriting task snapshots from that folder.
-        activeSessionId = session && existsSync(session.cwd) ? session.id : newSessionId()
-        // The CLI prompt belongs to the first session; a remount must not send it again.
+      sessionWrites={sessionWrites}
+      onSwitchSession={async (selected, currentDirectory) => {
+        await sessionWrites.current
+        const { cwd, session, snapshot } = await prepareSessionSwitch(selected, currentDirectory)
+        const settings = snapshot.effective
+        // Re-check the explicit launch agent before committing the switch. Its file or trust may have changed.
+        const launchAgent = ARGV.agentName && resolve(cwd) === resolve(process.cwd())
+          ? await loadAgentConfig(ARGV.agentName, cwd, { includeUntrusted: true })
+          : null
+        const id = session?.id ?? newSessionId()
+        activeSessionId = id
+        setProjectRoot(cwd)
         setInitialMessage(null)
-        // Another project resolves its own default agent in App rather than inheriting the launch directory's.
-        setInitialAgent(!session || resolve(session.cwd) === resolve(process.cwd()) ? startupAgent : null)
+        setInitialAgent(launchAgent)
+        setInitialSettings(settings)
+        setWorkspaceTrusted(getTrustedUserStatusLineConfig(snapshot.levels.user.data) !== undefined)
+        setTheme(settings.interface?.theme ?? 'dark')
+        setSavedLanguage(settings.interface?.language ?? null)
+        setSavedEnchant(settings.promptRefiner?.enabled ?? false)
         setInitialSession(session)
-        setSessionId(activeSessionId)
+        setSessionId(id)
       }}
       initialSession={initialSession}
       headerProvider={providerConfig?.provider ?? 'deepseek'}
@@ -450,21 +438,25 @@ root.render(<Root />)
 
 let exiting = false
 
-/** Idempotent shutdown: unmounts Ink, prints the exit banner synchronously and exits the process — even when the terminal is gone and every write fails with EIO. */
+// Restore the terminal immediately, then drain the final transcript before
+// printing a resume command. A stuck filesystem must not trap the user here.
 function cleanExit(code = 0): void {
   if (exiting) return
   exiting = true
-  try {
-    podsLifetime.abort()
-    root.unmount()
-    // Sync write is intentional: process.exit must not interrupt the banner.
-    // Ink already restored the alternate screen during unmount; sending a
-    // second ?1049l would restore the shell's old cursor position on top.
-    const cwd = savedSessionCwd(activeSessionId)
-    writeSync(1, formatExitScreen(cwd ? activeSessionId : null, false, cwd))
-  } finally {
-    process.exit(code)
-  }
+  podsLifetime.abort()
+  try { root.unmount() } catch { /* The terminal may already be gone. */ }
+  const timeout = setTimeout(() => {
+    try { writeSync(2, 'Timed out saving the chat. The last turn may be missing.\n') } finally { process.exit(code || 1) }
+  }, 3000)
+  void sessionWrites.current.finally(() => {
+    clearTimeout(timeout)
+    try {
+      const cwd = savedSessionCwd(activeSessionId)
+      writeSync(1, formatExitScreen(cwd ? activeSessionId : null, false, cwd))
+    } finally {
+      process.exit(code)
+    }
+  })
 }
 
 // Handle clean exit

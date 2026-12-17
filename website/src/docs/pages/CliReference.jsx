@@ -106,28 +106,17 @@ export default function CliReference() {
         <section id="parsing">
           <h2><span className="anchor">#</span>How arguments are parsed</h2>
           <p>
-            Parsing has a shape worth knowing, because it explains several behaviors that would otherwise
-            look arbitrary.
+            Use a leading subcommand or give the CLI a message. Multiple message arguments are joined with
+            spaces. Unknown options stop startup before a model request. Insert{" "}
+            <code className="inline">--</code> before text that would otherwise look like an option or subcommand.
           </p>
+          <CodeBlock lang="bash">{`deepseek -- "--version is a literal prompt"
+deepseek --pipe --json -- "explain --resume"
+deepseek --resume`}</CodeBlock>
           <p>
-            <b><code className="inline">--pipe</code> is checked first, before anything else loads.</b> It is
-            tested directly against <code className="inline">process.argv</code> at the top of the entry point,
-            and if present the headless path is imported and the process exits without ever touching the TUI
-            machinery. That is why pipe mode starts fast and why it cannot be combined with interactive
-            forms.
-          </p>
-          <p>The headless parser removes its format and schema options before joining the remaining prompt arguments. Choose one of <code className="inline">--json</code> and <code className="inline">--jsonl</code> for machine-readable output.</p>
-          <p>
-            <b>Subcommands are matched on the first argument only.</b>{" "}
-            <code className="inline">deepseek doctor</code> runs diagnostics;{" "}
-            <code className="inline">deepseek "run doctor"</code> is an initial message. The dispatch checks{" "}
-            <code className="inline">args[0]</code> against a fixed list and otherwise treats the first argument
-            as your prompt.
-          </p>
-          <p>
-            <b><code className="inline">--resume</code> is found by index, not position.</b> It is located with{" "}
-            <code className="inline">indexOf</code> and the following argument is taken as the session id — so
-            it can appear anywhere, and an absent following argument is meaningful rather than an error.
+            Start interactive resume with <code className="inline">--resume</code> and at most one ID.
+            Use <code className="inline">--pipe</code> explicitly for headless runs. Select one output format
+            with <code className="inline">--json</code> or <code className="inline">--jsonl</code>.
           </p>
         </section>
 
@@ -164,16 +153,9 @@ $ deepseek "why is the auth test failing?"`}</CodeBlock>
           <CodeBlock lang="bash">{`$ deepseek agent reviewer
 $ deepseek agent reviewer "check src/auth for injection risks"`}</CodeBlock>
           <p>
-            The <code className="inline">agent</code> subcommand takes a name and an optional initial message —{" "}
-            <code className="inline">args[1]</code> and <code className="inline">args[2]</code>. The name resolves
-            through the layered agent registry: built-ins, then{" "}
-            <code className="inline">~/.deepseek/agents</code>, then <code className="inline">.deepseek/agents</code>,
-            then <code className="inline">.deepseek/agents.local</code>.
-          </p>
-          <p>
-            A missing name is not an error at parse time — it resolves to{" "}
-            <code className="inline">null</code> and the failure surfaces where it is meaningful, when the
-            registry cannot find it. See <a href="/docs/agents">Agents</a>.
+            Supply an agent name and an optional message. An absent or unknown name exits with a diagnostic
+            before sending the request. Run <code className="inline">/agents</code> to see the layered registry
+            for this project. See <a href="/docs/agents">Agents</a>.
           </p>
         </section>
 
@@ -182,14 +164,8 @@ $ deepseek agent reviewer "check src/auth for injection risks"`}</CodeBlock>
           <CodeBlock lang="bash">{`$ deepseek --resume a1b2c3d4e5f6   # one 12-character hexadecimal ID
 $ deepseek --resume               # project-scoped interactive picker`}</CodeBlock>
           <p>
-            Omitting the id is a distinct, supported mode rather than a mistake. The parser sets a{" "}
-            <code className="inline">resumePicker</code> flag when the argument after{" "}
-            <code className="inline">--resume</code> is undefined, and you get a list of sessions for the current
-            project to choose from.
-          </p>
-          <p>
-            That design accounts for how the feature is actually used: you rarely remember a session id, and
-            requiring one would mean listing sessions first, copying an id, and re-running the command.
+            Omit the ID to choose a saved chat with Up, Down and Enter.
+            On a small screen press Tab for details.
           </p>
           <p>
             Picker and exact-ID lookup both require the saved session&apos;s absolute workspace to equal the shell&apos;s
@@ -209,14 +185,12 @@ $ deepseek --resume               # project-scoped interactive picker`}</CodeBlo
             blocked; old workers do not continue automatically.
           </p>
           <p>
-            If an ID or picker selection cannot be resolved, the current UI displays “Session not found.
-            Starting a new session.” but does not transition to the normal input view. Restart without the bad
-            ID to begin a usable fresh conversation.
+            A missing ID opens the project picker. When the list is empty, Enter starts a fresh conversation
+            and Esc exits. The fullscreen <code className="inline">/resume</code> command searches all projects.
           </p>
           <Note>
-            A handled SIGINT or SIGTERM prints the current process&apos;s resume command. The in-app
-            <code className="inline">/quit</code> path exits directly and does not print that hint; use the picker
-            or retain the ID when you need to return to it.
+            A normal exit gives pending transcript writes up to three seconds to finish.
+            A saved chat gets a resume command for the active session and directory.
           </Note>
         </section>
 

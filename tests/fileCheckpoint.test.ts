@@ -340,8 +340,13 @@ describe('fileCheckpoint', () => {
     await chmod(path, 0o640)
     // The later chmod is user-owned state and does not invalidate content preconditions.
     const modeBefore = (await stat(path)).mode & 0o777
-    await rollbackLast(testSessionId, context())
-    expect((await stat(path)).mode & 0o777).toBe(modeBefore)
+    const previousMask = process.umask(0o077)
+    try {
+      await rollbackLast(testSessionId, context())
+      expect((await stat(path)).mode & 0o777).toBe(modeBefore)
+    } finally {
+      process.umask(previousMask)
+    }
   })
 })
 

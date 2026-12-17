@@ -13,16 +13,17 @@ const TOC = [
 
 const ITEMS = [
   ["mode", "Build, Plan, Review or Auto", "Always available. The label and color change as you cycle interaction modes."],
-  ["model", "◈ model-name", "Always available. Below 60 columns, the model identifier is shortened to 15 characters."],
-  ["tokens", "ℹ 12,345 tokens", "Appears after the reported cumulative token count becomes greater than zero."],
+  ["model", "V4 Pro", "The label shortens to fit the available space."],
+  ["workspace", "atlas", "The name of the working directory."],
+  ["tokens", "12,345 tokens", "Appears after the reported cumulative token count becomes greater than zero."],
   ["branch", "⎇ branch-name", "Appears when the current directory is inside a Git worktree and the branch lookup succeeds."],
-  ["context", "ctx 42%", "Appears after context usage becomes greater than zero. Wide terminals also show a ten-cell progress bar."],
+  ["context", "ctx 42%", "Appears after context usage becomes greater than zero."],
 ];
 
 const WIDTHS = [
-  ["80 columns or wider", "Every configured statusBar item, in configuration order", "Yes"],
-  ["60–79 columns", "First three eligible narrowPriority items", "No"],
-  ["Below 60 columns", "First two eligible narrowPriority items; model shortened to 15 characters", "No"],
+  ["80 columns or wider", "Every configured statusBar item, in configuration order", "All configured"],
+  ["60–79 columns", "First three eligible narrowPriority items", "3"],
+  ["Below 60 columns", "First two eligible narrowPriority items", "2"],
 ];
 
 export default function StatusBar() {
@@ -43,14 +44,10 @@ export default function StatusBar() {
         <section id="overview">
           <h2><span className="anchor">#</span>Overview</h2>
           <p>
-            The status bar is the compact row below the transcript and activity area. A horizontal divider separates
-            it from the conversation. Its content is deliberately conditional: configuring an item makes it eligible,
-            but values such as tokens, context usage and Git branch stay hidden until there is something meaningful to show.
-          </p>
-          <p>
-            The default order is <code className="inline">mode</code>, <code className="inline">model</code>,{" "}
-            <code className="inline">tokens</code>, <code className="inline">branch</code>, then{" "}
-            <code className="inline">context</code>. The terminal width determines how many of those items remain visible.
+            The default footer shows the interaction mode and model below the composer.
+            While idle, click the mode to open <code className="inline">/permissions</code> or the model to open
+            its picker. Shift+Tab still cycles modes. Press Tab inside Permissions to read the effective rules.
+            The right side shows a relevant shortcut such as commands or permission review.
           </p>
           <Note>
             The status bar summarizes the main agent session. It does not currently expose a configurable provider or
@@ -80,9 +77,8 @@ export default function StatusBar() {
             </table>
           </div>
           <p>
-            Mode colors follow the active interaction mode: Build is green, Plan is yellow, Review is blue and Auto is
-            red. Context uses the theme&apos;s primary color below 70%, warning color from 70% through 89%, and error color
-            at 90% or above. The same thresholds color both the percentage and the wide-terminal progress bar.
+            The active theme supplies the mode colors. Context uses the dim text color below 70%, warning color from 70% through 89%, and error color
+            at 90% or above.
           </p>
           <p>
             The token number is the cumulative count supplied by the running agent, formatted for the current locale.
@@ -99,20 +95,17 @@ export default function StatusBar() {
           </p>
           <div className="doc-table-wrap">
             <table className="doc-table">
-              <thead><tr><th style={{ width: "24%" }}>Terminal width</th><th>Eligible items</th><th style={{ width: "18%" }}>Context bar</th></tr></thead>
+              <thead><tr><th style={{ width: "24%" }}>Terminal width</th><th>Eligible items</th><th style={{ width: "18%" }}>Item limit</th></tr></thead>
               <tbody>
-                {WIDTHS.map(([width, visible, progress]) => (
-                  <tr key={width}><td><b>{width}</b></td><td>{visible}</td><td>{progress}</td></tr>
+                {WIDTHS.map(([width, visible, limit]) => (
+                  <tr key={width}><td><b>{width}</b></td><td>{visible}</td><td>{limit}</td></tr>
                 ))}
               </tbody>
             </table>
           </div>
           <p>
-            The default narrow priority is <code className="inline">mode</code>, <code className="inline">context</code>,{" "}
-            <code className="inline">model</code>, <code className="inline">branch</code>, then{" "}
-            <code className="inline">tokens</code>. An item must be present in both the normal configuration and the
-            narrow-priority list to occupy a narrow slot. A slot can still render no text when its value is unavailable;
-            ordering high-value, always-present items first avoids an unexpectedly sparse footer.
+            The default priority is mode, model, workspace, context, branch and tokens.
+            Only configured items qualify. Items missing from the priority list come last.
           </p>
         </section>
 
@@ -120,7 +113,7 @@ export default function StatusBar() {
           <h2><span className="anchor">#</span>Configure the bar</h2>
           <p>
             Use <code className="inline">/config</code> for interactive settings, or edit an effective settings file.
-            Both arrays accept only <code className="inline">mode</code>, <code className="inline">model</code>,{" "}
+            Both arrays accept <code className="inline">workspace</code>, <code className="inline">mode</code>, <code className="inline">model</code>,{" "}
             <code className="inline">tokens</code>, <code className="inline">branch</code> and{" "}
             <code className="inline">context</code>.
           </p>
@@ -156,8 +149,8 @@ export default function StatusBar() {
           <h2><span className="anchor">#</span>Compaction badge</h2>
           <p>
             After DeepSeek Code compacts context, the status bar briefly appends a warning-colored badge. Micro
-            compaction displays <code className="inline">⚡ micro</code>; full compaction displays{" "}
-            <code className="inline">⚡ compact</code>. The badge is transient and is eligible for four seconds from the
+            compaction displays <code className="inline">micro</code>; full compaction displays{" "}
+            <code className="inline">compact</code>. The badge is transient and is eligible for four seconds from the
             recorded compaction event—it is not a persistent status item and cannot be reordered with the arrays above.
           </p>
         </section>

@@ -9,6 +9,7 @@ import { editPromptMarkdown } from './promptEditor.js'
 import { getThemeColors } from '../theme.js'
 import type { ThemeName } from '../../types/provider.js'
 import type { SettingsLevel } from '../../settings/types.js'
+import { assertProjectConfigPath } from '../../settings/projectPath.js'
 import { SettingsRepository } from '../../settings/repository.js'
 import {
   deleteAgentConfig,
@@ -20,6 +21,7 @@ import {
 } from '../../agent/config.js'
 
 interface Props {
+  cwd?: string
   scope: SettingsLevel
   theme: ThemeName
   onBack(): void
@@ -29,7 +31,7 @@ interface Props {
 type PromptMode = 'create' | 'duplicate' | null
 
 /** Settings screen for the agent registry in a scope: create, edit JSON or specialization prompt in the external editor, duplicate, disable/delete and restore agents, calling onChanged after mutations. */
-export default function AgentLibrary({ scope, theme, onBack, onChanged }: Props) {
+export default function AgentLibrary({ cwd = process.cwd(), scope, theme, onBack, onChanged }: Props) {
   const colors = getThemeColors(theme)
   const [agents, setAgents] = useState<LoadedAgent[]>([])
   const [index, setIndex] = useState(0)
@@ -40,7 +42,7 @@ export default function AgentLibrary({ scope, theme, onBack, onChanged }: Props)
   const [status, setStatus] = useState('n new · e edit JSON · p edit prompt · d disable/delete · c duplicate · r restore')
 
   const reload = async () => {
-    try { setAgents(await loadAgentRegistry()); onChanged() } catch (error) { setStatus(`Error: ${(error as Error).message}`) }
+    try { setAgents(await loadAgentRegistry(cwd)); onChanged() } catch (error) { setStatus(`Error: ${(error as Error).message}`) }
   }
   useEffect(() => { void reload() }, [])
 
@@ -54,10 +56,11 @@ export default function AgentLibrary({ scope, theme, onBack, onChanged }: Props)
     if (!selected) return
     const editor = process.env.VISUAL || process.env.EDITOR
     if (!editor) { setStatus('Set $VISUAL or $EDITOR first'); return }
-    const path = getAgentConfigPath(scope, selected.config.name)
+    const path = getAgentConfigPath(scope, selected.config.name, cwd)
     try {
+      if (scope !== 'user') await assertProjectConfigPath(cwd, path)
       if (selected.origin !== scope) {
-        await saveAgentConfig(scope, { name: selected.config.name, extends: selected.origin === 'builtin' ? `builtin:${selected.config.name}` : selected.config.name })
+        await saveAgentConfig(scope, { name: selected.config.name, extends: selected.origin === 'builtin' ? `builtin:${selected.config.name}` : selected.config.name }, cwd)
       }
       await withInkPaused(() => execa(editor, [path], { stdio: 'inherit' }).then(() => undefined))
       await reload()
@@ -66,6 +69,7 @@ export default function AgentLibrary({ scope, theme, onBack, onChanged }: Props)
   }
 
   useInput((text: string, key: Key) => {
+    if (key.isPasted && !promptMode) return
     if (promptMode) {
       if (key.escape) { setPromptMode(null); setInput(''); return }
       if (key.backspace || key.delete) { setInput(value => value.slice(0, -1)); return }
@@ -82,10 +86,10 @@ export default function AgentLibrary({ scope, theme, onBack, onChanged }: Props)
                 role: 'executor',
                 enabled: true,
                 systemPrompt: 'Handle the assigned task precisely. Read relevant files first and follow existing project conventions.',
-              })
+              }, cwd)
               setStatus(`Created ${value} · press e to edit all fields`)
             } else if (promptMode === 'duplicate' && selected) {
-              await duplicateAgent(selected.config.name, value, scope)
+              await duplicateAgent(selected.config.name, value, scope, cwd)
               setStatus(`Duplicated as ${value}`)
             }
             await reload()
@@ -104,7 +108,7 @@ export default function AgentLibrary({ scope, theme, onBack, onChanged }: Props)
     if (text === 'c' && selected) { setPromptMode('duplicate'); setInput(`${selected.config.name}-copy`); setStatus('Duplicate name'); return }
     if (text === 'p' && selected) {
       void editPromptMarkdown(`${selected.config.name}-prompt`, selected.config.systemPrompt)
-        .then(systemPrompt => saveAgentConfig(scope, { ...selected.config, systemPrompt }))
+        .then(systemPrompt => saveAgentConfig(scope, { ...selected.config, systemPrompt }, cwd))
         .then(reload)
         .then(() => setStatus('Specialization prompt saved'))
         .catch(error => setStatus(`Editor error: ${error.message}`))
@@ -122,13 +126,13 @@ export default function AgentLibrary({ scope, theme, onBack, onChanged }: Props)
     if (text === 'r' && selected) {
       void (async () => {
         if (selected.origin === 'builtin') {
-          const repository = new SettingsRepository()
+          const repository = new SettingsRepository(cwd)
           const snapshot = await repository.getSnapshot()
           const disabled = snapshot.levels[scope].data.agents?.disabledBuiltins ?? []
           const restored = disabled.filter(name => name !== selected.config.name)
           if (restored.length) await repository.set(scope, 'agents.disabledBuiltins', restored)
           else await repository.unset(scope, 'agents.disabledBuiltins')
-        } else await deleteAgentConfig(scope, selected.config.name)
+        } else await deleteAgentConfig(scope, selected.config.name, cwd)
         await reload()
         setStatus('Scoped override removed · inherited definition restored')
       })().catch(error => setStatus(`Error: ${error.message}`))
@@ -137,13 +141,13 @@ export default function AgentLibrary({ scope, theme, onBack, onChanged }: Props)
     if ((text === 'd' || text === ' ') && selected) {
       void (async () => {
         try {
-          if (selected.origin === scope) await deleteAgentConfig(scope, selected.config.name)
+          if (selected.origin === scope) await deleteAgentConfig(scope, selected.config.name, cwd)
           else if (selected.origin === 'builtin') {
-            const repository = new SettingsRepository()
+            const repository = new SettingsRepository(cwd)
             const snapshot = await repository.getSnapshot()
             const disabled = [...new Set([...(snapshot.effective.agents?.disabledBuiltins ?? []), selected.config.name])]
             await repository.set(scope, 'agents.disabledBuiltins', disabled)
-          } else await saveAgentConfig(scope, { ...selected.config, enabled: false })
+          } else await saveAgentConfig(scope, { ...selected.config, enabled: false }, cwd)
           await reload(); setStatus(selected.origin === scope ? 'Agent removed from this scope' : 'Agent disabled in this scope')
         } catch (error) { setStatus(`Error: ${(error as Error).message}`) }
       })()

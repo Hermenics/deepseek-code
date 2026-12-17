@@ -37,9 +37,8 @@ async function resolveReady(agent: Agent) {
 
 /** Create an async iterable from chunks. */
 async function* makeStream(chunks: object[]) {
-  for (const chunk of chunks) {
-    yield chunk
-  }
+  yield* chunks
+  yield { choices: [{ delta: {}, finish_reason: 'stop' }] }
 }
 
 /** Create callbacks with observable internal state. */

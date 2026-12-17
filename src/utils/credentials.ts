@@ -24,9 +24,13 @@ export async function loadFullConfig(
   configPath: string = CONFIG_PATH,
 ): Promise<Record<string, string>> {
   try {
-    return await readJson<Record<string, string>>(configPath)
-  } catch {
-    return {}
+    const data = await readJson<Record<string, string>>(configPath)
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid config')
+    return data
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    // JSON parser diagnostics can include pieces of the key. Leave the source untouched.
+    throw new Error('Could not read config.json. Check its permissions and JSON syntax.')
   }
 }
 
@@ -77,12 +81,7 @@ export async function migrateConfigIfNeeded(
   envPath: string = LEGACY_ENV_PATH,
 ): Promise<void> {
   await withConfigLock(configPath, async () => {
-    let config: Record<string, string>
-    try {
-      config = await readJson<Record<string, string>>(configPath)
-    } catch {
-      config = {}
-    }
+    const config = await loadFullConfig(configPath)
 
     // Migrate from legacy .env file into config.json
     let changed = false

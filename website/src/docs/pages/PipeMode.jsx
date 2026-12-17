@@ -21,7 +21,7 @@ const INPUT_FORMS = [
 ];
 
 const STREAMS = [
-  ["stdin", "Prompt or supporting data", "Read completely to EOF before the agent turn starts."],
+  ["stdin", "Prompt or supporting data", "Piped input is read to EOF. When stdin is a terminal, arguments supply the prompt."],
   ["stdout", "Assistant text, one JSON object or versioned JSON Lines events", "Select the protocol before connecting the output to another program."],
   ["stderr", "Diagnostics and [tool] progress in text and legacy JSON mode", "JSON Lines reports tool_call events on stdout."],
 ];
@@ -35,10 +35,11 @@ const STARTUP = [
 
 const LIMITS = [
   ["One user turn", "There is no prompt for a follow-up answer, approval or clarification."],
+  ["Interrupted response", "A missing finish reason or incomplete tool call ends with a nonzero status. JSON Lines reports whether partial output was emitted."],
   ["Buffered stdin", "This is not a byte-for-byte streaming filter; large stdin is held in memory."],
-  ["Prompt arguments", "Unknown flags and -- remain part of the prompt after recognized pipe options are consumed."],
+  ["Prompt arguments", "Unknown options fail before dispatch. Put -- before literal prompt words that start with a dash."],
   ["No agent selector", "The pipe parser does not implement the interactive agent <name> form."],
-  ["No resume form", "--resume is prompt text in pipe mode, not session selection."],
+  ["No resume form", "The interactive --resume option is rejected here. Use -- before a literal --resume."],
   ["Usage", "Use --jsonl for token and cost availability. Legacy JSON contains output and tool names."],
 ];
 

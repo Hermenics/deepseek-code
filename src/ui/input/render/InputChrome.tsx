@@ -1,53 +1,38 @@
-import { getThemeColors, STATUS_ICONS } from '../../theme.js'
-import type { ThemeName } from '../../theme.js'
+import type { ReactNode } from 'react'
 import Box from '../../../ink/components/Box.js'
 import Text from '../../../ink/components/Text.js'
-import { applyColor } from '../../../ink/colorize.js'
-import type { Color } from '../../../ink/styles.js'
+import { useThemeColors } from '../../design-system/ThemeProvider.js'
+import { STATUS_ICONS } from '../../theme.js'
 
 interface InputChromeProps {
-  columns: number
-  agentLabel?: string
-  agentColor?: string
-  contextPct?: number
-  hasExclamation?: boolean
-  theme?: ThemeName
-  children: React.ReactNode
+  inset: number
+  hasExclamation: boolean
+  suggestions?: ReactNode
+  children: ReactNode
 }
 
-/** Frames the prompt input in a rounded box with the agent label inset in the top border, then a row with the prompt icon (bash icon when `hasExclamation`), the context-usage percentage coloured by threshold (hidden at 0) and the input itself. */
-export function InputChrome({
-  columns,
-  agentLabel = 'deepseek',
-  agentColor,
-  contextPct = 0,
-  hasExclamation = false,
-  theme = 'dark',
-  children,
-}: InputChromeProps) {
-  const colors = getThemeColors(theme)
-  const resolvedAgentColor = agentColor || colors.h2
-
-  // Prompt indicator
-  const promptIcon = hasExclamation ? STATUS_ICONS.bash : STATUS_ICONS.prompt
-  const promptColor = hasExclamation ? colors.bashBorder : colors.promptBorder
+export function InputChrome({ inset, hasExclamation, suggestions, children }: InputChromeProps) {
+  const colors = useThemeColors()
 
   return (
     <Box
-      borderStyle="round"
-      borderColor={colors.promptBorder}
-      borderText={{ content: applyColor(` ${agentLabel} `, resolvedAgentColor as Color), position: 'top', align: 'end', offset: 1 }}
-      paddingX={1}
-      flexDirection="row"
-      gap={1}
+      flexDirection="column"
+      marginX={inset}
+      marginBottom={1}
+      paddingTop={1}
+      borderStyle="single"
+      borderColor={colors.rule}
+      borderLeft={false}
+      borderRight={false}
+      borderBottom={false}
     >
-      <Text color={promptColor}>{promptIcon}</Text>
-      {contextPct > 0 && (
-        <Text color={contextPct >= 90 ? colors.error : contextPct >= 70 ? colors.warning : colors.primary}>
-          {contextPct + '%'}
+      {suggestions && <Box flexDirection="column" marginBottom={1}>{suggestions}</Box>}
+      <Box flexDirection="row" gap={2}>
+        <Text color={hasExclamation ? colors.bashBorder : colors.primary}>
+          {hasExclamation ? STATUS_ICONS.bash : '›'}
         </Text>
-      )}
-      <Box flexGrow={1}>{children}</Box>
+        <Box flexGrow={1} flexShrink={1}>{children}</Box>
+      </Box>
     </Box>
   )
 }

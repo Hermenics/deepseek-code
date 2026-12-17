@@ -19,6 +19,8 @@ export interface SettingsFileState {
   level: SettingsLevel
   path: string
   data: DeepSeekSettings
+  /** Valid overrides used during merging, when different from the file on disk. */
+  applied?: DeepSeekSettings
   error?: string
 }
 

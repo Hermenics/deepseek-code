@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useState, type RefObject } from 
 import type { Message } from '../App.js'
 import type { ScrollBoxHandle } from '../../ink/components/ScrollBox.js'
 import Box from '../../ink/components/Box.js'
+import { ActionBox } from '../design-system/ActionBox.js'
 import Text from '../../ink/components/Text.js'
 import useInput from '../../ink/hooks/use-input.js'
 import { useThemeColors } from '../design-system/ThemeProvider.js'
@@ -27,11 +28,11 @@ export function FollowTranscript({ target, count, shortcut }: {
   }, [target, sync])
   if (leftAt === undefined) return null
   const added = count - leftAt
-  return <Box paddingX={1} onClick={() => target.current?.scrollToBottom()}>
+  return <ActionBox paddingX={1} onClick={() => target.current?.scrollToBottom()}>
     <Text color={colors.primary} wrap="truncate-end">
       ↓ {shortcut ? shortcut + ' · ' : ''}Latest{added > 0 ? ' · ' + added + ' new' : ''}
     </Text>
-  </Box>
+  </ActionBox>
 }
 
 /** Inspect a matching excerpt without moving the underlying transcript or editing the composer. */

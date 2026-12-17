@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { existsSync } from 'node:fs'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execa } from 'execa'
 import {
   createWorktree, enterWorktree, exitWorktree, generateWorktreeName, getActiveWorktree,
-  isGitRepository, listWorktrees, validatePathUnderWorktrees, type WorktreeState,
+  isGitRepository, isInsideWorktree, listWorktrees, validatePathUnderWorktrees, type WorktreeState,
 } from '../src/agent/worktree.js'
 
 let root = ''
@@ -41,6 +41,9 @@ describe('worktree path primitives', () => {
     expect(validatePathUnderWorktrees(join(root, 'outside'), root)).toBe(false)
     expect(validatePathUnderWorktrees(join(root, '.deepseek', 'worktrees', '..', '..', 'escape'), root)).toBe(false)
     expect(validatePathUnderWorktrees('/tmp/evil', root)).toBe(false)
+    expect(isInsideWorktree(root, join(root, '.deepseek', 'worktrees-shadow', 'chat'))).toBe(false)
+    expect(isInsideWorktree(root, join(root, '.deepseek', 'worktrees', 'chat'))).toBe(true)
+    expect(isInsideWorktree(root, join(root, '.deepseek', 'worktrees'))).toBe(false)
   })
 })
 
@@ -62,6 +65,14 @@ describe('safe interactive worktrees', () => {
     const entered = await enterWorktree(root, created.name, 'session')
     expect(entered.path).toBe(created.path)
     expect((await getActiveWorktree(root))?.name).toBe(created.name)
+  })
+
+  it('keeps another chat from removing the active worktree', async () => {
+    await initializeGit()
+    const first = await createWorktree(root, 'first-chat')
+    await expect(exitWorktree(root, false, 'second-chat')).rejects.toThrow(/another session/)
+    expect((await getActiveWorktree(root))?.path).toBe(first.path)
+    expect(existsSync(first.path)).toBe(true)
   })
 
   it('removes only a clean Git worktree and records the history', async () => {
@@ -100,4 +111,73 @@ it.skipIf(process.platform === 'win32')('creates interactive worktrees without r
   expect(existsSync(marker)).toBe(false)
   await exitWorktree(root, false)
   expect(existsSync(created.path)).toBe(false)
+})
+
+it('preserves ignored files during worktree removal, even with hidden untracked files', async () => {
+  await initializeGit()
+  await execa('git', ['config', 'status.showUntrackedFiles', 'no'], { cwd: root })
+  await writeFile(join(root, '.git', 'info', 'exclude'), 'local-notes.txt\n')
+  const created = await createWorktree(root, 'chat')
+  const notes = join(created.path, 'local-notes.txt')
+  await writeFile(notes, 'personal notes\n')
+  await expect(exitWorktree(root, false, 'chat')).rejects.toThrow('/worktree exit keep')
+  expect(await readFile(notes, 'utf8')).toBe('personal notes\n')
+  expect((await getActiveWorktree(root))?.name).toBe(created.name)
+  await exitWorktree(root, true, 'chat')
+  expect(await readFile(notes, 'utf8')).toBe('personal notes\n')
+})
+
+it.skipIf(process.platform === 'win32')('refuses linked storage before creating a worktree or writing the state file', async () => {
+  await initializeGit()
+  const dir = join(root, '.deepseek')
+  const other = join(root, 'unrelated')
+  await mkdir(dir)
+  await mkdir(other)
+  await symlink(other, join(dir, 'worktrees'))
+  expect(isInsideWorktree(root, join(dir, 'worktrees', 'test'))).toBe(false)
+  await expect(createWorktree(root, 'chat')).rejects.toThrow(/symbolic link/)
+  await rm(join(dir, 'worktrees'))
+  const notes = join(other, 'notes')
+  await writeFile(notes, 'existing text')
+  await symlink(notes, join(dir, 'worktree-state.json'))
+  await expect(createWorktree(root, 'chat')).rejects.toThrow(/symbolic link/)
+  expect(await readFile(notes, 'utf8')).toBe('existing text')
+  expect(await listWorktrees(root)).toEqual([])
+})
+
+it('refuses to silently replace corrupt worktree state', async () => {
+  await initializeGit()
+  await mkdir(join(root, '.deepseek'))
+  const file = join(root, '.deepseek', 'worktree-state.json')
+  for (const text of ['{', '{"active":true}', '{"history":[],"active":{"name":"broken"}}']) {
+    await writeFile(file, text)
+    await expect(createWorktree(root, 'chat')).rejects.toThrow(/worktree-state\.json/)
+    expect(await readFile(file, 'utf8')).toBe(text)
+    expect(await listWorktrees(root)).toEqual([])
+  }
+})
+
+it('does not let a second chat claim and delete another active checkout by entering it', async () => {
+  await initializeGit()
+  const created = await createWorktree(root, 'owner')
+  await expect(enterWorktree(root, created.name, 'another')).rejects.toThrow(/another session/)
+  await expect(exitWorktree(root, false, 'another')).rejects.toThrow(/another session/)
+  expect((await getActiveWorktree(root))?.sessionId).toBe('owner')
+  expect(existsSync(created.path)).toBe(true)
+})
+
+it('keeps separate active worktrees for two chats, even if both start together', async () => {
+  await initializeGit()
+  const [a, b] = await Promise.all([createWorktree(root, 'one'), createWorktree(root, 'two')])
+  expect((await getActiveWorktree(root, 'one'))?.path).toBe(a.path)
+  expect((await getActiveWorktree(root, 'two'))?.path).toBe(b.path)
+  expect(await getActiveWorktree(root, 'three')).toBeNull()
+  await expect(enterWorktree(root, a.name, 'two')).rejects.toThrow(/another session/)
+  await exitWorktree(root, true, 'one')
+  expect((await getActiveWorktree(root, 'two'))?.path).toBe(b.path)
+  expect(await getActiveWorktree(root, 'one')).toBeNull()
+  await exitWorktree(root, false, 'two')
+  expect(await getActiveWorktree(root)).toBeNull()
+  expect(existsSync(a.path)).toBe(true)
+  expect(existsSync(b.path)).toBe(false)
 })

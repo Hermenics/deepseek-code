@@ -69,6 +69,7 @@ export async function runHookCommand(cmd: HookCommand, input: HookInput, signal?
 
   return new Promise<string>((resolve, reject) => {
     const proc = spawn(defaultShell(), shellCommandArgs(cmd.command), {
+      cwd: input.cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
       env: scrubbedEnv(),
@@ -122,6 +123,9 @@ export async function runHookCommand(cmd: HookCommand, input: HookInput, signal?
     // Register stdin error listener BEFORE writing or ending input.
     proc.stdin?.on('error', (err) => {
       if (cancelled || signal?.aborted) return
+      // A command may close stdin without consuming the event. Wait for its
+      // exit code and decision, keeping cancellation and the timeout active.
+      if ((err as NodeJS.ErrnoException).code === 'EPIPE') return
       finalize('block', `stdin error: ${err.message}`)
       resolve(JSON.stringify({ decision: 'block', reason: `stdin error: ${err.message}` }))
     })
@@ -198,6 +202,7 @@ export async function runPreToolHooks(
   toolInput: Record<string, unknown>,
   sessionId: string,
   signal?: AbortSignal,
+  cwd?: string,
 ): Promise<{ decision: 'approve' | 'block' | 'pass'; reason?: string; modifiedInput?: Record<string, unknown> }> {
   if (!config?.PreToolUse?.length) return { decision: 'pass' }
 
@@ -216,6 +221,7 @@ export async function runPreToolHooks(
       if (hook.enabled === false) continue
       const input = buildInput({
         event: 'PreToolUse',
+        cwd,
         session_id: sessionId,
         tool_name: toolName,
         tool_input: currentInput,
@@ -268,6 +274,7 @@ export async function runPostToolHooks(
   toolResult: string,
   sessionId: string,
   signal?: AbortSignal,
+  cwd?: string,
 ): Promise<void> {
   if (!config?.PostToolUse?.length) return
 
@@ -280,6 +287,7 @@ export async function runPostToolHooks(
       if (hook.enabled === false) continue
       const input = buildInput({
         event: 'PostToolUse',
+        cwd,
         session_id: sessionId,
         tool_name: toolName,
         tool_input: toolInput,

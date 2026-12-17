@@ -3,6 +3,10 @@ import { BUDGET_LEVELS, budgetProfile, DEFAULT_BUDGET_LEVEL, isBudgetLevel } fro
 import { mkdir, readFile, rename, rm, writeFile } from 'fs/promises'
 import { dirname, join, resolve } from 'path'
 import { homedir } from 'os'
+import { DEFAULT_RISK_RULES } from '../permissions/risk.js'
+import { MODES } from '../ui/interactionMode.js'
+import { assertProjectConfigPath } from './projectPath.js'
+import { redactSecrets } from '../orchestration/events.js'
 import { acquireFileLease } from '../orchestration/fileLease.js'
 import type {
   DeepSeekSettings,
@@ -48,8 +52,8 @@ export const DEFAULT_SETTINGS: DeepSeekSettings = {
     showThoughts: true,
     showToolCalls: true,
     showDiffs: true,
-    statusBar: ['mode', 'workspace', 'model', 'tokens', 'branch', 'context'],
-    narrowPriority: ['mode', 'workspace', 'context', 'model', 'branch', 'tokens'],
+    statusBar: ['mode', 'model'],
+    narrowPriority: ['mode', 'model', 'workspace', 'context', 'branch', 'tokens'],
   },
 }
 
@@ -73,16 +77,17 @@ function clone<T>(value: T): T {
 function getAtPath(source: unknown, path: string): unknown {
   if (!path) return source
   return path.split('.').reduce<unknown>((value, key) => {
-    return isObject(value) ? value[key] : undefined
+    return (isObject(value) || Array.isArray(value)) && Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined
   }, source)
 }
 
 /** Writes a value at a dot-separated path, replacing any non-object intermediate with a fresh object. */
 function setAtPath(target: Record<string, unknown>, path: string, value: unknown): void {
   const parts = path.split('.')
+  if (parts.some(key => !key || key === '__proto__' || key === 'constructor' || key === 'prototype')) throw new Error('Invalid settings path')
   let cursor = target
   for (const part of parts.slice(0, -1)) {
-    if (!isObject(cursor[part])) cursor[part] = {}
+    if (!Object.hasOwn(cursor, part) || !isObject(cursor[part])) cursor[part] = {}
     cursor = cursor[part] as Record<string, unknown>
   }
   cursor[parts.at(-1)!] = value
@@ -91,10 +96,11 @@ function setAtPath(target: Record<string, unknown>, path: string, value: unknown
 /** Deletes the key at a dot-separated path and prunes parent objects left empty by the deletion. */
 function unsetAtPath(target: Record<string, unknown>, path: string): void {
   const parts = path.split('.')
+  if (parts.some(key => !key || key === '__proto__' || key === 'constructor' || key === 'prototype')) throw new Error('Invalid settings path')
   const parents: Array<{ object: Record<string, unknown>; key: string }> = []
   let cursor = target
   for (const part of parts.slice(0, -1)) {
-    if (!isObject(cursor[part])) return
+    if (!Object.hasOwn(cursor, part) || !isObject(cursor[part])) return
     parents.push({ object: cursor, key: part })
     cursor = cursor[part] as Record<string, unknown>
   }
@@ -137,7 +143,8 @@ export function mergeSettings(...levels: DeepSeekSettings[]): DeepSeekSettings {
     if (isObject(next)) {
       const result: Record<string, unknown> = isObject(base) ? clone(base) : {}
       for (const [key, value] of Object.entries(next)) {
-        result[key] = merge(result[key], value, path ? `${path}.${key}` : key)
+        if (key === '__proto__') continue
+        result[key] = merge(Object.hasOwn(result, key) ? result[key] : undefined, value, path ? `${path}.${key}` : key)
       }
       return result
     }
@@ -265,6 +272,7 @@ export function getCredentialsPath(): string {
 async function readLevel(level: SettingsLevel, cwd?: string) {
   const path = getSettingsPath(level, cwd)
   try {
+    if (level !== 'user') await assertProjectConfigPath(cwd ?? process.cwd(), path)
     const data = JSON.parse(await readFile(path, 'utf8')) as unknown
     if (!isObject(data)) throw new Error('The root value must be a JSON object')
     return { level, path, data: data as DeepSeekSettings }
@@ -288,9 +296,18 @@ function collectOrigins(
         result[path] = level
       }
     }
-    walk(levels[level].data, prefix)
+    walk(levels[level].applied ?? levels[level].data, prefix)
   }
   return result
+}
+
+function validRiskRule(rule: unknown): boolean {
+  if (!isObject(rule) || typeof rule.id !== 'string' || !rule.id.trim()) return false
+  return (rule.level === 'high' || rule.level === 'medium' ||
+    (rule.level === undefined && DEFAULT_RISK_RULES.some(item => item.id === rule.id))) &&
+    (rule.enabled === undefined || typeof rule.enabled === 'boolean') &&
+    ['tool', 'pattern', 'description'].every(field => rule[field] === undefined || typeof rule[field] === 'string') &&
+    (rule.condition === undefined || ['large_overwrite', 'outside_project', 'config_file', 'multi_edit_burst'].some(item => item === rule.condition))
 }
 
 /** Validates one level's raw settings and returns errors plus scope warnings (e.g. options that are ignored outside User scope). */
@@ -306,6 +323,27 @@ export function validateSettings(settings: DeepSeekSettings, level?: SettingsLev
       add(`${path}.${action}`, 'Must be a non-empty key string, a non-empty array of key strings, or null')
     }
   }
+  if (settings.interaction !== undefined && !isObject(settings.interaction)) add('interaction', 'Must be an object')
+  const mode = settings.interaction?.defaultMode
+  if (mode !== undefined && !MODES.some(item => item === mode)) add('interaction.defaultMode', 'Choose plan, review, build or auto')
+  if (settings.interface !== undefined && !isObject(settings.interface)) add('interface', 'Must be an object')
+  const theme = settings.interface?.theme
+  if (theme !== undefined && !['dark', 'light', 'dark-ansi', 'light-ansi', 'dark-daltonized', 'light-daltonized'].some(item => item === theme)) {
+    add('interface.theme', 'Choose a supported terminal theme')
+  }
+  for (const key of ['statusBar', 'narrowPriority'] as const) {
+    const items = settings.interface?.[key]
+    if (items !== undefined && (!Array.isArray(items) || !items.every(item => DEFAULT_SETTINGS.interface!.narrowPriority!.includes(item)))) {
+      add(`interface.${key}`, 'Use a list of mode, model, workspace, context, tokens or branch')
+    }
+  }
+  const risk = settings.risk
+  if (risk !== undefined && !isObject(risk)) add('risk', 'Must be an object')
+  if (risk?.enabled !== undefined && typeof risk.enabled !== 'boolean') add('risk.enabled', 'Must be true or false')
+  if (risk?.thresholds !== undefined && !isObject(risk.thresholds)) add('risk.thresholds', 'Must be an object')
+  if (risk?.rules !== undefined && (!Array.isArray(risk.rules) || !risk.rules.every(validRiskRule))) {
+    add('risk.rules', 'Use an array of risk rules with an id and a high or medium level')
+  }
   const budget = settings.budget as unknown
   if (budget !== undefined && !isBudgetLevel(budget)) add('budget', `Must be one of ${BUDGET_LEVELS.join(', ')}`)
   const threshold = settings.compaction?.threshold
@@ -320,6 +358,7 @@ export function validateSettings(settings: DeepSeekSettings, level?: SettingsLev
   if (turns !== undefined && (!Number.isSafeInteger(turns) || turns < 1)) add('goal.maxContinuations', 'Must be a positive safe integer')
   const retention = settings.sessions?.retention
   if (retention !== undefined && (!Number.isInteger(retention) || retention < 1)) add('sessions.retention', 'Must be a positive integer')
+  if (level !== 'user' && retention !== undefined) add('sessions.retention', 'Global retention is only configurable at User scope', 'warning')
   const workflows = settings.workflows as unknown
   if (workflows !== undefined && !isObject(workflows)) add('workflows', 'Must be an object')
   else if (isObject(workflows) && workflows.enabled !== undefined && typeof workflows.enabled !== 'boolean') add('workflows.enabled', 'Must be a boolean')
@@ -415,12 +454,12 @@ export function validateSettings(settings: DeepSeekSettings, level?: SettingsLev
   if (isObject(settings.interface) && settings.interface.keybindings !== undefined) {
     validateKeybindings(settings.interface.keybindings, 'interface.keybindings')
   }
-  if (level === 'project') {
+  if (level === 'project' || level === 'local') {
     for (const field of ['name', 'endpoint', 'region', 'profile', 'projectId', 'location'] as const) {
-      if (settings.provider?.[field] !== undefined) add(`provider.${field}`, `Project provider.${field} is ignored; configure it at User or Local scope`, 'warning')
+      if (settings.provider?.[field] !== undefined) add(`provider.${field}`, `Set provider.${field} at User scope. Workspace files cannot select a provider or destination.`, 'warning')
     }
     if (Array.isArray(settings.permissions?.allow) && settings.permissions.allow.length > 0) {
-      add('permissions.allow', 'Project allow rules are ignored; configure trusted allow rules at User or Local scope', 'warning')
+      add('permissions.allow', 'Workspace allow rules are ignored. Configure trusted allow rules at User scope.', 'warning')
     }
   }
   if (level !== undefined && level !== 'user' && settings.provider?.activeProfileId !== undefined) {
@@ -434,7 +473,13 @@ export function validateSettings(settings: DeepSeekSettings, level?: SettingsLev
   if (level !== 'user' && isObject(interfaceSettings) && interfaceSettings.subagentStatusLine !== undefined) {
     add('interface.subagentStatusLine', 'Executable status-line commands are ignored outside User scope', 'warning')
   }
-  if (settings.git?.branchPattern !== undefined && !settings.git.branchPattern.includes('{shortId}')) add('git.branchPattern', 'Include {shortId} to keep branch names unique', 'warning')
+  const git = settings.git
+  if (git !== undefined && !isObject(git)) add('git', 'Must be an object')
+  if (git?.worktree !== undefined && !['off', 'ask', 'auto'].some(value => value === git.worktree)) add('git.worktree', 'Choose off, ask or auto')
+  if (git?.branchPattern !== undefined) {
+    if (typeof git.branchPattern !== 'string' || !git.branchPattern.trim()) add('git.branchPattern', 'Use a non-empty string')
+    else if (!git.branchPattern.includes('{shortId}')) add('git.branchPattern', 'Include {shortId} to keep branch names unique', 'warning')
+  }
   return issues
 }
 
@@ -447,43 +492,82 @@ export async function loadSettingsSnapshot(cwd?: string): Promise<SettingsSnapsh
   const loaded = await Promise.all(LEVELS.map(level => readLevel(level, cwd)))
   const levels = Object.fromEntries(loaded.map(item => [item.level, item])) as SettingsSnapshot['levels']
   const legacy = await loadLegacyPreferences()
-  const safeScopedLevel = (data: DeepSeekSettings, level: SettingsLevel): DeepSeekSettings => {
-    const safe = clone(data)
-    safe.hooks = undefined
-    safe.lsp = undefined
-    safe.mcp = undefined
+  const issues: ValidationIssue[] = []
+  const riskIds = new Set(DEFAULT_RISK_RULES.map(rule => rule.id))
+  const thresholds = { ...DEFAULT_SETTINGS.risk!.thresholds! }
+  const safeScopedLevel = (level: SettingsLevel): DeepSeekSettings => {
+    const file = levels[level]
+    const safe = clone(file.data)
+    if (file.error) issues.push({ path: '', level, severity: 'error', message: file.error })
+    const validation = validateSettings(file.data, level)
+    issues.push(...validation)
+    // Keep the original fields available to the editor. Invalid display or
+    // policy data must not crash the terminal used to repair those fields.
+    for (const issue of validation) {
+      if (issue.severity !== 'error' || !/^(?:interface|interaction|risk|git)(?:\.|$)/.test(issue.path)) continue
+      if (issue.path === 'risk.rules' && Array.isArray(safe.risk?.rules)) {
+        safe.risk.rules = safe.risk.rules.filter(validRiskRule)
+      } else if (!issue.path.startsWith('interface.keybindings.')) {
+        unsetAtPath(safe, issue.path)
+      }
+    }
+    const warn = (path: string) => issues.push({ level, path, severity: 'warning', message: 'Only User settings can relax or override risk checks.' })
+    if (safe.risk) {
+      if (level !== 'user' && safe.risk.enabled === false) {
+        delete safe.risk.enabled
+        warn('risk.enabled')
+      }
+      for (const key of ['largeFileLines', 'burstCount'] as const) {
+        const value = safe.risk.thresholds?.[key]
+        if (value === undefined) continue
+        if (level !== 'user' && value > thresholds[key]!) {
+          delete safe.risk.thresholds![key]
+          warn('risk.thresholds.' + key)
+        } else thresholds[key] = value
+      }
+      if (safe.risk.rules) {
+        const accepted = safe.risk.rules.filter(rule => level === 'user' || !riskIds.has(rule.id))
+        if (accepted.length !== safe.risk.rules.length) warn('risk.rules')
+        for (const rule of accepted) riskIds.add(rule.id)
+        if (accepted.length) safe.risk.rules = accepted
+        else delete safe.risk.rules
+      }
+    }
+    file.applied = safe
+    if (level === 'user') return safe
+    delete safe.hooks
+    delete safe.lsp
+    delete safe.mcp
     // A checked-out project must never be able to introduce an executable
     // status-line command. Keep the setting available in its scope snapshot
     // for diagnostics, but only merge the user-scoped value into effective
     // runtime settings.
-    if (level !== 'user' && safe.interface?.subagentStatusLine !== undefined) {
+    if (safe.interface?.subagentStatusLine !== undefined) {
       delete safe.interface.subagentStatusLine
       if (Object.keys(safe.interface).length === 0) delete safe.interface
     }
-    if (level === 'project' && safe.provider) {
+    if (safe.provider !== undefined) {
       // A checked-out project must not choose provider routing used with
       // credentials loaded from the user's private config.
-      const timeoutMs = safe.provider.timeoutMs
+      const timeoutMs = safe.provider?.timeoutMs
       safe.provider = timeoutMs === undefined ? undefined : { timeoutMs }
       if (!safe.provider) delete safe.provider
     }
-    if (level === 'local' && safe.provider?.activeProfileId !== undefined) {
-      delete safe.provider.activeProfileId
-      if (Object.keys(safe.provider).length === 0) delete safe.provider
-    }
+    // Retention prunes chats across every project, including unrelated directories.
+    if (isObject(safe.sessions)) delete safe.sessions.retention
+    else delete safe.sessions
+    if (!isObject(safe.permissions)) delete safe.permissions
     if (safe.permissions) {
       // A checked-out project may deny capabilities, but cannot grant them:
       // both .deepseek/settings.json and settings.local.json live in the repo.
-      if (level === 'project') delete safe.permissions.allow
+      delete safe.permissions.allow
       delete safe.permissions.autoApproveLowRisk
       if (Object.keys(safe.permissions).length === 0) delete safe.permissions
     }
     if (safe.interaction?.defaultMode === 'auto') delete safe.interaction.defaultMode
     return safe
   }
-  const safeProject = safeScopedLevel(levels.project.data, 'project')
-  const safeLocal = safeScopedLevel(levels.local.data, 'local')
-  const mergeLevels = [legacy, levels.user.data, safeProject, safeLocal]
+  const mergeLevels = [legacy, ...LEVELS.map(safeScopedLevel)]
   // The budget level is resolved first so its profile can be laid down
   // between the defaults and the user's files. Underneath, never on top:
   // a limit someone wrote by hand outranks a mood setting, and picking
@@ -494,11 +578,6 @@ export async function loadSettingsSnapshot(cwd?: string): Promise<SettingsSnapsh
   applyPermissionSuppressions(mergeLevels, effective)
   normalizeHooks(effective)
   const origins = collectOrigins(levels)
-  const issues: ValidationIssue[] = []
-  for (const item of loaded) {
-    if (item.error) issues.push({ path: '', level: item.level, severity: 'error', message: item.error })
-    issues.push(...validateSettings(item.data, item.level))
-  }
   const unknownPaths = [...new Set(loaded.flatMap(item => Object.keys(item.data).filter(key => !KNOWN_TOP_LEVEL.has(key))))]
   return { effective, legacy, levels, origins, issues, unknownPaths, loadedAt: new Date().toISOString() }
 }
@@ -524,8 +603,15 @@ async function mutateLevel(level: SettingsLevel, cwd: string | undefined, mutati
     if (current.error) throw new Error(`Cannot update invalid JSON at ${current.path}: ${current.error}`)
     const next = clone(current.data) as Record<string, unknown>
     mutation(next)
-    const issues = validateSettings(next as DeepSeekSettings, level).filter(issue => issue.severity === 'error')
+    // A user must be able to fix one field even when another independent
+    // field in the same hand-edited file is still invalid.
+    const previous = validateSettings(current.data, level).filter(issue => issue.severity === 'error')
+    const errors = validateSettings(next as DeepSeekSettings, level).filter(issue => issue.severity === 'error')
+    const issues = errors.length < previous.length ? errors.filter(issue =>
+      !previous.some(old => old.path === issue.path && old.message === issue.message &&
+        JSON.stringify(getAtPath(current.data, issue.path)) === JSON.stringify(getAtPath(next, issue.path)))) : errors
     if (issues.length) throw new Error(issues.map(issue => `${issue.path}: ${issue.message}`).join('; '))
+    if (level !== 'user') await assertProjectConfigPath(cwd ?? process.cwd(), current.path)
     await atomicWrite(current.path, next as DeepSeekSettings)
     return await loadSettingsSnapshot(cwd)
   } finally {
@@ -540,6 +626,7 @@ export async function setSetting(level: SettingsLevel, path: string, value: unkn
 }
 
 const SECRET_NAME = /api.?key|token|secret|credential|password/i
+const TOKEN_LIMITS = new Set(['agents.maxAggregateTokens', 'agents.maxTokens', 'model.maxOutputTokens'])
 
 /** Recursively checks whether any object key in the value looks like a secret name. */
 function containsSecretKey(value: unknown): boolean {
@@ -550,6 +637,10 @@ function containsSecretKey(value: unknown): boolean {
 
 /** Throws when a path or value looks like a secret, since secrets belong in the private config file, not in settings. */
 function assertNoSecrets(path: string, value: unknown): void {
+  if (TOKEN_LIMITS.has(path)) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`${path} must be a positive safe integer`)
+    return
+  }
   if (SECRET_NAME.test(path) || containsSecretKey(value)) throw new Error('Secrets must be stored in ~/.deepseek/config.json')
 }
 
@@ -578,15 +669,9 @@ export function resolveSetting(snapshot: SettingsSnapshot, path: string): Settin
   const overrides: SettingResolution['overrides'] = [
     ...(legacyValue === undefined ? [] : [{ level: 'legacy' as const, value: legacyValue }]),
     ...LEVELS.flatMap(level => {
-    const value = getAtPath(snapshot.levels[level].data, path)
-    if (level !== 'user' && path === 'interaction.defaultMode' && value === 'auto') return []
-    if ((level === 'project' && /^provider\.(name|endpoint|region|profile|projectId|location)$/.test(path)) ||
-      (level !== 'user' && path === 'provider.activeProfileId')) return []
-    if (level === 'project' && path === 'permissions.allow') return []
-    if (level !== 'user' && path === 'permissions.autoApproveLowRisk') return []
-    if (level !== 'user' && (path.startsWith('hooks.') || path === 'lsp' || path.startsWith('lsp.') || path === 'mcp' || path.startsWith('mcp.'))) return []
-    if (level !== 'user' && (path === 'interface.subagentStatusLine' || path.startsWith('interface.subagentStatusLine.'))) return []
-    return value === undefined ? [] : [{ level, value }]
+      const file = snapshot.levels[level]
+      const value = getAtPath(file.applied ?? file.data, path)
+      return value === undefined ? [] : [{ level, value }]
     }),
   ]
   const value = getAtPath(snapshot.effective, path)
@@ -594,19 +679,19 @@ export function resolveSetting(snapshot: SettingsSnapshot, path: string): Settin
   return { path, value, origin, overrides }
 }
 
-/** Recursively drops keys that look like secrets so exports are safe to share. */
+/** Remove credential fields and mask recognizable secrets inside free-form values. */
 function stripSecrets(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripSecrets)
-  if (!isObject(value)) return value
+  if (!isObject(value)) return typeof value === 'string' ? redactSecrets(value) : value
   const clean: Record<string, unknown> = {}
   for (const [key, child] of Object.entries(value)) {
-    if (/key|token|secret|credential|password/i.test(key)) continue
+    if (key === '__proto__' || /(?:^key$|api.?key|private.?key|access.?key|token$|secret|credential|password|passwd|cookie|authorization)/i.test(key)) continue
     clean[key] = stripSecrets(child)
   }
   return clean
 }
 
-/** Builds a versioned, secret-free export of the effective settings plus optional memory and sessions data. */
+/** Builds a versioned, redacted export of the effective settings plus optional memory and sessions data. */
 export function createSettingsExport(snapshot: SettingsSnapshot, extra: Pick<SettingsExport, 'memory' | 'sessions'> = {}): SettingsExport {
   return {
     version: 1,

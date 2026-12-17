@@ -32,7 +32,7 @@ const SETTINGS = [
 const LIMITS = [
   ["Inline preview", "First 50 diff lines; the remainder count is shown."],
   ["Terminal width", "Long lines are visually truncated with an ellipsis."],
-  ["Detailed large-file diff", "Skipped when either side exceeds 5,000 lines; the write still reports a size summary."],
+  ["Detailed large-file diff", "When either side exceeds 5,000 lines or 512 KiB, the write returns a size summary."],
   ["End-of-turn text", "Git details are capped at 4,000 characters."],
   ["Word pairing", "Only an immediately adjacent removed/added line pair receives word-level comparison."],
   ["Untracked files", "Absent from a normal git diff, but included by end-of-turn review for tracked session writes."],
@@ -86,16 +86,20 @@ export default function DiffReview() {
         <section id="navigation">
           <h2><span className="anchor">#</span>Opening and navigating diffs</h2>
           <p>
-            The conversation keeps the structured diff record. Press <code className="inline">Ctrl+D</code> to
-            open the latest write or patch diff. Although the renderer has click primitives, application mouse
-            clicks are currently disabled, so the keyboard shortcut is the supported path. The dialog
-            uses the full recorded line list rather than the 50-line inline preview. Press Enter or Escape to
-            close it.
+            Press <code className="inline">Ctrl+D</code> to open the latest recorded edit. You can also
+            click a file in the fullscreen change list. For the entire active Git workspace, run{" "}
+            <code className="inline">/diff</code>. It includes staged and unstaged changes and lists untracked
+            file names. The workspace patch stays out of chat history.
           </p>
           <p>
-            Both inline and dialog views adapt to the terminal width. A long source line is clipped for display;
-            the file itself is not changed. Resize the terminal or use the Git diff when exact long-line content
-            matters.
+            At 106 columns and 16 rows or larger in fullscreen mode, the review opens beside your
+            conversation. Press <b>f</b> or click the size control to expand or split it. Smaller
+            windows use the full width. A recorded edit opens at the first changed line with nearby context.
+          </p>
+          <p>
+            Scroll with the wheel, Up and Down, or Page Up and Page Down. Use Left and Right for long lines,
+            Tab and Shift+Tab to jump between files, and Home or End to reach the edges.
+            Close with Esc, Enter or q. Returning to the composer preserves the draft.
           </p>
         </section>
 

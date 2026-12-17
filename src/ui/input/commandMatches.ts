@@ -1,5 +1,5 @@
 import Fuse from 'fuse.js'
-import { COMMAND_DESCRIPTIONS, COMMAND_SUGGESTIONS } from '../../commands.js'
+import { commandName, COMMAND_DESCRIPTIONS, COMMAND_SUGGESTIONS } from '../../commands.js'
 import { getWorkflowCommandDescriptions, getWorkflowCommandSuggestions } from '../../workflows/commands.js'
 import { getCustomCommandDescriptions, getCustomCommandSuggestions } from '../../commands/custom.js'
 
@@ -30,17 +30,23 @@ function getFuse(): Fuse<string> {
 
 /** Slash-command completions for the input: every command for a bare '/', prefix matches when any exist, otherwise up to 8 fuzzy matches. Empty once the input contains whitespace, i.e. arguments have started. */
 export function getMatches(value: string): string[] {
+  if (!value.startsWith('/') || /\s/.test(value)) return []
   const suggestions = getCommandSuggestions()
-  if (!value.startsWith('/')) return []
-  if (/\s/.test(value)) return []
-  if (value === '/') return suggestions
-  if (value.length < 2) return []
-
-  const prefixMatches = suggestions.filter((s) => s.startsWith(value))
-  if (prefixMatches.length > 0) return prefixMatches
+  const distinct = (matches: string[]) => {
+    const seen = new Set<string>()
+    const ordered = matches.includes(value) ? [value, ...matches] : matches
+    return ordered.filter(item => {
+      const name = commandName(item)
+      if (seen.has(name)) return false
+      seen.add(name)
+      return true
+    })
+  }
+  const prefixMatches = suggestions.filter(s => s.startsWith(value))
+  if (prefixMatches.length > 0) return distinct(prefixMatches)
 
   const query = value.slice(1)
   const descriptions = { ...getCustomCommandDescriptions(), ...getWorkflowCommandDescriptions(), ...COMMAND_DESCRIPTIONS }
   const semantic = query.length < 3 ? [] : suggestions.filter(cmd => descriptions[cmd]?.toLowerCase().includes(query.toLowerCase()))
-  return [...new Set([...semantic, ...getFuse().search(query).map(r => r.item)])].slice(0, 8)
+  return distinct([...semantic, ...getFuse().search(query).map(r => r.item)]).slice(0, 8)
 }

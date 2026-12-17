@@ -109,10 +109,9 @@ export default function SystemInspection() {
           <p>
             Both commands inspect the same live permission state, but they format it for different jobs.
             <code className="inline">/system</code> is a compact safe summary of active mode and permissions.
-            <code className="inline">/permissions</code> expands policy into user-facing categories and prints
-            the decision order.
+            In <code className="inline">/permissions</code>, press Tab to inspect rules, session approvals and decision order.
           </p>
-          <CodeBlock lang="text">{"> /permissions\nCurrent mode: build\nTools allowed in mode: …\nAgent allowlist: no agent-specific allowlist\nSettings allow rules: none\nSettings deny rules: none\nRisk checks: enabled (…)\nApproved this session: none\n\nDecision order: mode gate -> risk rules in Build mode -> settings allow/deny rules outside Build mode -> agent allowlist -> hooks -> tool execution."}</CodeBlock>
+          <CodeBlock lang="text">{"> /permissions\nCurrent mode: build\nTools allowed in mode: …\nAgent allowlist: no agent-specific allowlist\nSettings allow rules: none\nSettings deny rules: none\nRisk checks: enabled (…)\nApproved this session: none\n\nDecision order: mode gate -> PreToolUse hooks -> risk checks (high risk always asks) -> settings deny/allow rules -> agent allowlist -> tool execution. Every gate applies in every mode."}</CodeBlock>
           <p>
             Prefer <code className="inline">/permissions</code> when diagnosing why a call prompts or is denied.
             It reports default risk-rule counts, custom/overridden rule counts and effective large-overwrite and

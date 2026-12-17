@@ -7,7 +7,7 @@ const GROUPS = [
       ["/plan <task>", "Enter plan mode for a task — read-only exploration that writes only the designated plan file, then shows an approval dialog"],
       ["/review [file]", "Run a code review of the current changes or a specific file"],
       ["/verify · /test", "Run the detected project test command after confirmation"],
-      ["/permissions", "Show the current tool permission settings — mode, allow/deny rules, and risk checks"],
+      ["/permissions", "Choose a mode for this chat. Tab shows effective rules and c opens settings"],
       ["/quit · /q", "Exit the application cleanly"],
       ["/clear", "Clear the chat history"],
       ["/undo [all|list]", "Restore the last file modified by the agent — 'all' restores everything, 'list' shows what can be undone"],
@@ -32,10 +32,13 @@ const GROUPS = [
   {
     title: "Sessions & history",
     items: [
+      ["/resume", "Search and reopen saved chats across projects in fullscreen"],
       ["/sessions [export <id> [json|md]]", "List recent sessions, or export a sanitized transcript of one"],
       ["/stats", "Show session statistics — tokens, cost, duration, tool calls"],
       ["/cost", "Show the estimated session cost"],
       ["/context · /ctx", "Show the context window usage breakdown (estimated)"],
+      ["/diff", "Review staged and unstaged changes and list untracked file names in this Git workspace"],
+      ["/ignore", "Create or extend .deepseekignore after confirmation"],
       ["/files", "List the files modified by the agent this session"],
       ["/checkpoint [save [label]|list|restore <id>]", "Snapshot the session (save), list checkpoints, or restore one by id"],
       ["/branch [title]", "Fork the conversation into a new derived session"],
@@ -86,7 +89,7 @@ const GROUPS = [
       ["/system", "Show the active interaction-mode and permission summary"],
       ["/doctor", "Check runtime, workspace, credentials, settings, and MCP configuration"],
       ["/logout", "Clear all stored credentials and API keys"],
-      ["/help", "Show all commands"],
+      ["/help", "Search available commands in fullscreen. Insert one with Enter or a click"],
     ],
   },
 ];

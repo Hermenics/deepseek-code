@@ -100,9 +100,10 @@ export default function EnvVars() {
             kill-switch.
           </p>
           <Note>
-            Secrets belong in environment variables or the private credentials file, never in project
-            settings. <code className="inline">~/.deepseek/config.json</code> does hold the saved DeepSeek API
-            key and Vertex credential path and is written with owner-only permissions.
+            Keep credentials out of project settings. Setup stores named connections and secrets in the
+            private <code className="inline">~/.deepseek/provider-profiles.json</code>. Older credentials
+            may still exist in <code className="inline">~/.deepseek/config.json</code>. With no saved
+            connection, a shell-only key stays temporary. Saved profiles use their own destination and key.
           </Note>
         </section>
 
@@ -207,8 +208,9 @@ Service Account JSON path: /home/you/.config/gcloud/deepseek.json`}</CodeBlock>
           <p>
             The setup UI labels its temporary fields <code className="inline">LOCAL_BASE_URL</code> and{" "}
             <code className="inline">LOCAL_MODEL</code>, but they are not general startup environment
-            variables. The endpoint is persisted as <code className="inline">provider.endpoint</code>; choose a
-            persistent model with <code className="inline">model.default</code> or the model selector.
+            variables. The endpoint is persisted as <code className="inline">provider.endpoint</code>. Choose a
+            default in the active profile or use <code className="inline">model.default</code> without a profile.
+            The <code className="inline">/model</code> picker changes the current session only.
           </p>
           <p>
             Context limits for unknown models fall back to <code className="inline">128,000</code> — see{" "}

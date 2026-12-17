@@ -1,43 +1,57 @@
 import Box from '../../../ink/components/Box.js'
+import { ActionBox } from '../../design-system/ActionBox.js'
 import Text from '../../../ink/components/Text.js'
+import { stringWidth } from '../../../ink/stringWidth.js'
 import { useThemeColors } from '../../design-system/ThemeProvider.js'
+
+// Keep common completions readable in a narrow terminal. /help retains full descriptions.
+const shortDescriptions: Record<string, string> = {
+  '/model': 'Switch model',
+  '/marketplace': 'Browse integrations',
+  '/catalog': 'Browse integrations',
+  '/memory': 'Manage memory',
+  '/mem': 'Manage memory',
+  '/mobile': 'Show mobile QR code',
+}
+
 interface CommandDropdownProps {
   matches: string[]
   selectedIdx: number
   columns: number
+  rows: number
   descriptions?: Record<string, string>
+  onSelect: (command: string) => void
 }
 
-/** Renders the slash-command completion list: a window of up to 6 rows kept around the selected match, each with its description truncated to the terminal width. */
-export function CommandDropdown({ matches, selectedIdx, columns, descriptions = {} }: CommandDropdownProps) {
+/** Shows up to eight adjacent completions around the selection. */
+export function CommandDropdown({ matches, selectedIdx, columns, rows, descriptions, onSelect }: CommandDropdownProps) {
   const colors = useThemeColors()
-  const MAX_VISIBLE = Math.max(1, Math.min(6, (process.stdout.rows ?? 24) - 7))
-  const total = matches.length
-  const CMD_WIDTH = 22
-  const descMaxLen = Math.max(10, columns - CMD_WIDTH - 4)
-
-  const half = Math.floor(MAX_VISIBLE / 2)
-  let start = Math.max(0, selectedIdx - half)
-  const end = Math.min(total, start + MAX_VISIBLE)
-  if (end - start < MAX_VISIBLE) start = Math.max(0, end - MAX_VISIBLE)
-  const visible = matches.slice(start, end)
+  const maxVisible = Math.max(1, Math.min(8, rows - 10))
+  const start = Math.min(Math.max(0, selectedIdx - Math.floor(maxVisible / 2)), Math.max(0, matches.length - maxVisible))
+  const visible = matches.slice(start, start + maxVisible)
+  const label = (command: string) => descriptions && (shortDescriptions[command] ?? descriptions[command])
+  const nameWidth = Math.min(Math.floor(Math.min(columns, 68) / 2), matches.reduce((max, command) => Math.max(max, stringWidth(command)), 11))
+  const width = Math.min(columns, 68, Math.max(42, ...visible.map(command =>
+    descriptions ? 4 + nameWidth + stringWidth(label(command) ?? '') : 3 + stringWidth(command))))
 
   return (
-    <Box flexDirection="column">
-      {visible.map((cmd, vi) => {
-        const i = start + vi
-        const isSelected = i === selectedIdx
-        const desc = descriptions[cmd] ?? ''
-        if (columns < 64) return <Text key={cmd} bold={isSelected} color={isSelected ? colors.primary : colors.text} wrap="truncate-end">
-          {isSelected ? '› ' : '  '}{cmd}{isSelected && desc ? ' · ' + desc : ''}
-        </Text>
-        const truncDesc = desc.length > descMaxLen ? desc.slice(0, descMaxLen - 1) + '…' : desc
+    <Box flexDirection="column" width={width}>
+      {visible.map((command, index) => {
+        const selected = start + index === selectedIdx
+        const description = label(command)
+
         return (
-          <Box key={vi} flexDirection="row">
-            <Text color={isSelected ? colors.primary : colors.rule}>{isSelected ? '› ' : '│ '}</Text>
-            <Text color={isSelected ? colors.primary : undefined}>{cmd.padEnd(CMD_WIDTH)}</Text>
-            <Text color={isSelected ? colors.primary : colors.textDim}>{truncDesc}</Text>
-          </Box>
+          <ActionBox key={command} flexDirection="row" backgroundColor={selected ? colors.selectionBg : undefined} onClick={() => onSelect(command)}>
+            <Box width={3} flexShrink={0}><Text color={colors.primary}>{selected ? '›' : ' '}</Text></Box>
+            <Box width={description ? nameWidth : width - 3} flexShrink={0}>
+              <Text color={selected ? colors.info : colors.textDim} bold={selected} wrap="truncate-end">{command}</Text>
+            </Box>
+            {description && width - nameWidth > 4 && (
+              <Box marginLeft={1} flexShrink={1}>
+                <Text color={selected ? colors.text : colors.textDim} wrap="truncate-end">{description}</Text>
+              </Box>
+            )}
+          </ActionBox>
         )
       })}
     </Box>

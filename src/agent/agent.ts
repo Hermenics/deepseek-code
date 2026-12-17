@@ -21,6 +21,7 @@ import { loadSettingsSnapshot } from '../settings/index.js'
 import type { DeepSeekSettings } from '../settings/types.js'
 import { budgetProfile, isBudgetLevel } from '../settings/budget.js'
 import type { EffortLevel } from '../commands/types.js'
+import { deepSeekEndpoint, deepSeekKey } from './providers/endpoint.js'
 import { createLLMClient, defaultModel } from './llmClient.js'
 import { listBedrockDeepSeekModels, modelSupportsChatCompletions } from './providers/bedrock.js'
 import { listVertexDeepSeekModels } from './providers/vertex.js'
@@ -39,6 +40,7 @@ import { createBoundaryMarker, getMessagesAfterBoundary, isBoundaryMarker, type 
 import { estimateCost, formatCost, getContextLimit, getKnownContextLimit, formatContextLimit, hasVerifiedDeepSeekPricing, supportsVision, type TokenUsage } from './cost.js'
 import { resolveShellBackgroundRunner } from '../tools/Shell/Shell.js'
 import type { ProviderConfig } from '../types/provider.js'
+import type { ToolPermissionResult } from '../types/permissions.js'
 import { UNDO_STACK_MAX, CONTEXT_COMPACT_THRESHOLD, MICRO_COMPACT_KEEP_LAST } from '../constants.js'
 import { shouldAutoCompact, createCompactState, createAutoCompactConfig, type CompactState, type AutoCompactConfig } from '../services/compact/autoCompact.js'
 import { enhancedMicroCompact } from '../services/compact/microCompact.js'
@@ -57,6 +59,8 @@ import { devServers } from '../browser/devServer.js'
 import { withLaunchApproval } from '../tools/DevServer/DevServer.js'
 import { browserActionKind, originOf } from '../permissions/browser.js'
 import { assessRisk, hasPackageLifecycleScriptExecution } from '../permissions/risk.js'
+import { shellPermissionPrefix } from '../permissions/shellScope.js'
+import { describeApproval } from '../permissions/explain.js'
 import {
   runPostCompactHooks,
   runPostToolHooks,
@@ -82,6 +86,8 @@ import { isSafeMemoryEntry, normalizeMemoryEntry } from './memory.js'
 import { rankMemoryText } from './memorySearch.js'
 import { captureConversation } from './conversationMemory.js'
 import { logForDebugging } from '../utils/debug.js'
+import { previewLine } from '../utils/terminalPreview.js'
+import { catalogModelId, catalogModelIds } from './providers/catalog.js'
 import { WorkflowManager, type StartWorkflowInput, type WorkflowHandle } from '../workflows/manager.js'
 import { WorkflowApprovalStore, hashWorkflowValue } from '../workflows/storage.js'
 import { loadSkillPrompt } from '../skills/native.js'
@@ -92,7 +98,7 @@ import { getTodos } from './todoStore.js'
 import { getGoal, markGoalComplete, updateGoal } from './goal.js'
 import { safeGraphemeEnd } from '../utils/textBoundaries.js'
 import { parseGoalCriteria, parseGoalReview, validateGoalCriteria } from './goalAcceptance.js'
-import { currentVerificationFingerprint, isPassedVerificationForWorkspace } from './verify.js'
+import { currentVerificationFingerprint, detectVerificationCommand, isPassedVerificationForWorkspace } from './verify.js'
 import { newPlanPath } from './planMode.js'
 import { fetchDeepSeekBalance, formatBalance, type AccountBalance } from './balance.js'
 import type { VerificationResult } from './verify.js'
@@ -1252,7 +1258,7 @@ interface PendingAgentNote {
 }
 
 /** 'deny' cancels the whole turn; 'reject' skips one tool action and lets the model continue. */
-export type ToolPermissionResult = 'once' | 'session' | 'directory' | 'always' | 'deny' | 'reject'
+export type { ToolPermissionResult } from '../types/permissions.js'
 export type ToolPermissionReason = 'outside_workspace' | 'risk' | 'permission' | 'agent_config' | 'workflow' | 'interrupted_replay'
 
 export interface ToolPermissionRequest {
@@ -1261,6 +1267,10 @@ export interface ToolPermissionRequest {
   reason: ToolPermissionReason
   externalDirectory?: string
   riskDescription?: string
+  /** Exact command or supported command family offered for session-only approval. */
+  shellScope?: string
+  shellScopeKind?: 'prefix' | 'exact'
+  shellCwd?: string
 }
 
 export type ToolPermissionHandler = (request: ToolPermissionRequest, signal?: AbortSignal) => Promise<ToolPermissionResult>
@@ -1470,6 +1480,7 @@ export class Agent {
   public tokenCount = 0
   public model: Model = 'deepseek-flash'
   private modelContextLimits = new Map<string, number>()
+  readonly providerModelDescriptions = new Map<string, string>()
   public activeAgent: string | null = null
   public provider: ProviderConfig['provider'] = 'deepseek'
   private providerConfig: ProviderConfig = { provider: 'deepseek' }
@@ -1480,6 +1491,7 @@ export class Agent {
   public contextStale = false  // true after compact() until next API response
   private toolPermissionHandler: ToolPermissionHandler | null = null
   private confirmHandler: ((message: string, signal?: AbortSignal) => Promise<boolean>) | null = null
+  // Replace the set on reset so in-flight shell calls can detect that approvals were cleared.
   private sessionApprovedTools: Set<string> = new Set()
   private sessionApprovedDirectories: Set<string> = new Set()
   private turnWriteCount = 0
@@ -2006,7 +2018,10 @@ export class Agent {
     decision: AuthorizationDecisionEvent['decision'], scope: AuthorizationDecisionEvent['scope'] = 'call',
     toolCallId?: string,
   ): void {
-    const subject = redactSecrets(JSON.stringify({ toolName: request.toolName, args: request.args, reason: request.reason, externalDirectory: request.externalDirectory })) as string
+    const subject = redactSecrets(JSON.stringify({
+      toolName: request.toolName, args: request.args, reason: request.reason, externalDirectory: request.externalDirectory,
+      shellScope: request.shellScope, shellScopeKind: request.shellScopeKind, shellCwd: request.shellCwd,
+    })) as string
     const subjectHash = createHash('sha256').update(subject).digest('hex')
     this.sessionEvidence.recordAuthorizationDecision({ actor, decision, scope, reason: request.reason, subjectHash, toolName: request.toolName, ...(toolCallId ? { toolCallId } : {}) })
     this.refreshProjectContextMessage()
@@ -2015,16 +2030,20 @@ export class Agent {
   private async requestToolPermission(request: ToolPermissionRequest, toolCallId?: string, additionalSignal?: AbortSignal): Promise<ToolPermissionResult> {
     const handler = this.toolPermissionHandler
     if (!handler) throw new Error('Tool permission handler is unavailable')
+    const offersShellScope = request.toolName === 'shell' && request.shellScope !== undefined &&
+      (request.reason === 'permission' || request.reason === 'agent_config')
+    const prompt = request.toolName === 'shell' ? { ...request, args: structuredClone(request.args) } : request
     const linked = linkAbortSignals(this.abortController?.signal, additionalSignal)
     let result: ToolPermissionResult
     try {
       linked.signal?.throwIfAborted()
-      const permissionRequest = linked.signal ? handler(request, linked.signal) : handler(request)
+      const permissionRequest = linked.signal ? handler(prompt, linked.signal) : handler(prompt)
       result = await awaitWithAbort(permissionRequest, linked.signal)
       linked.signal?.throwIfAborted()
     } finally {
       linked.dispose()
     }
+    if (result === 'scope' && !offersShellScope) result = 'reject'
     const decision: AuthorizationDecisionEvent['decision'] = result === 'reject' ? 'reject' : result === 'deny' ? 'deny' : 'allow'
     this.recordAuthorizationDecision('user', request, decision, 'call', toolCallId)
     return result
@@ -2069,7 +2088,7 @@ export class Agent {
     if (authorizationFingerprint && authorizationSettingsFingerprint(this.settings) !== authorizationFingerprint) return { decision: 'pass', changed: true }
     const linked = linkAbortSignals(this.abortController?.signal, additionalSignal)
     try {
-      const result = await runPermissionRequestHooks(hooks, toolName, args, this.hookSessionId, {}, linked.signal)
+      const result = await runPermissionRequestHooks(hooks, toolName, args, this.hookSessionId, { cwd: this.workspacePath }, linked.signal)
       linked.signal?.throwIfAborted()
       if (result.decision === 'block' || result.approved) {
         this.recordAuthorizationDecision('permission-hook', { toolName, args, reason }, result.decision === 'block' ? 'block' : 'allow', 'call', toolCallId)
@@ -2231,7 +2250,7 @@ export class Agent {
       if (authorizationSettingsFingerprint(next) === authorizationSettingsFingerprint(this.settings)) return false
 
       this.settings = next
-      this.sessionApprovedTools.clear()
+      this.sessionApprovedTools = new Set()
       this.sessionApprovedDirectories.clear()
       this.additionalDirectories = new AdditionalDirectories(this.workspacePath)
       this.endSessionGrants('settings-changed')
@@ -2468,7 +2487,7 @@ export class Agent {
 
       // Run SessionStart hooks
       if (this.settings.hooks) {
-        await runSessionStartHooks(this.settings.hooks as HooksConfig, this.hookSessionId)
+        await runSessionStartHooks(this.settings.hooks as HooksConfig, this.hookSessionId, 'startup', { cwd: this.workspacePath })
       }
       if (this.mcpApprovalRequired) void this.resolveMcpApproval()
     } catch (e) {
@@ -2581,7 +2600,7 @@ export class Agent {
       `Mode: ${info.mode}`,
       `Allowed tools: ${info.allowedTools === '*' ? 'all (each call confirmed)' : Array.isArray(info.allowedTools) && info.allowedTools.length > 0 ? info.allowedTools.join(', ') : 'no restriction'}`,
       `Mode tools (${info.modeTools.length}): ${info.modeTools.join(', ')}`,
-      `Session approvals: ${info.sessionApproved.length > 0 ? info.sessionApproved.join(', ') : 'none'}`,
+      `Session approvals: ${info.sessionApproved.length > 0 ? info.sessionApproved.map(describeApproval).join(', ') : 'none'}`,
       `Permission rules: ${JSON.stringify(info.permissions ?? {})}`,
       `Risk rules: ${JSON.stringify(info.risk ?? {})}`,
     ].join('\n')
@@ -2774,7 +2793,7 @@ export class Agent {
 
   /** Forgets session-approved tools and directories, including additional directories. */
   clearSessionApprovals(): void {
-    this.sessionApprovedTools.clear()
+    this.sessionApprovedTools = new Set()
     this.sessionApprovedDirectories.clear()
     this.additionalDirectories = new AdditionalDirectories(this.workspacePath)
     this.endSessionGrants('explicit-clear')
@@ -2792,7 +2811,7 @@ export class Agent {
     const authorizationChanged = authorizationSettingsFingerprint(this.settings) !== authorizationSettingsFingerprint(settings)
     this.settings = settings
     if (authorizationChanged) {
-      this.sessionApprovedTools.clear()
+      this.sessionApprovedTools = new Set()
       this.sessionApprovedDirectories.clear()
       this.additionalDirectories = new AdditionalDirectories(this.workspacePath)
       this.endSessionGrants('settings-changed')
@@ -2820,53 +2839,57 @@ export class Agent {
    * also records any context-window size the model metadata reports. Provider failures are propagated to the caller.
    */
   async getAvailableModels(): Promise<string[]> {
+    this.providerModelDescriptions.clear()
     // Bedrock and Vertex: list only DeepSeek models via native SDK/API
     // (the /v1/models OpenAI-compat endpoint does not work for these providers)
     if (this.provider === 'bedrock') {
       const region  = this.providerConfig.awsRegion  ?? 'us-east-1'
       const profile = this.providerConfig.awsProfile ?? 'default'
-      return listBedrockDeepSeekModels(region, profile)
+      return catalogModelIds(await listBedrockDeepSeekModels(region, profile))
     }
 
     if (this.provider === 'vertex') {
       const project     = this.providerConfig.gcpProject     ?? ''
       const location    = this.providerConfig.gcpLocation    ?? 'us-central1'
       const credentials = this.providerConfig.gcpCredentials ?? ''
-      return listVertexDeepSeekModels(project, location, credentials)
+      return catalogModelIds(await listVertexDeepSeekModels(project, location, credentials))
     }
 
     // Native DeepSeek and local: use the standard /v1/models endpoint
     const res = await this.client.models.list({ signal: AbortSignal.timeout(10_000) })
-    const models: string[] = []
+    const models = new Set<string>()
     this.modelContextLimits.clear()
     for await (const m of res) {
-      models.push(m.id)
+      const id = catalogModelId(m?.id)
+      if (!id) continue
+      models.add(id)
       const metadata = m as unknown as Record<string, unknown>
+      if (typeof metadata.description === 'string') this.providerModelDescriptions.set(id, previewLine(metadata.description))
       for (const key of ['context_length', 'context_window', 'contextWindow', 'max_context_tokens', 'max_input_tokens', 'input_token_limit']) {
         const limit = metadata[key]
         const numericLimit = typeof limit === 'number' ? limit : typeof limit === 'string' ? Number(limit) : NaN
         if (Number.isFinite(numericLimit) && numericLimit > 0) {
           const discoveredLimit = Math.floor(numericLimit)
-          this.modelContextLimits.set(m.id, discoveredLimit)
-          if (m.id === this.model) this.contextLimit = discoveredLimit
+          this.modelContextLimits.set(id, discoveredLimit)
+          if (id === this.model) this.contextLimit = discoveredLimit
           break
         }
       }
     }
-    return models
+    return [...models]
   }
 
   /** Checks that a provider config works by listing its models, failing after timeoutMs; the active provider is not changed. */
   async testProviderConfig(cfg: ProviderConfig, timeoutMs = 10_000): Promise<string[]> {
     const provider = cfg.provider
     const operation = async (): Promise<string[]> => {
-      if (provider === 'bedrock') return listBedrockDeepSeekModels(cfg.awsRegion ?? 'us-east-1', cfg.awsProfile ?? 'default')
-      if (provider === 'vertex') return listVertexDeepSeekModels(cfg.gcpProject ?? '', cfg.gcpLocation ?? 'us-central1', cfg.gcpCredentials ?? '')
+      if (provider === 'bedrock') return catalogModelIds(await listBedrockDeepSeekModels(cfg.awsRegion ?? 'us-east-1', cfg.awsProfile ?? 'default'))
+      if (provider === 'vertex') return catalogModelIds(await listVertexDeepSeekModels(cfg.gcpProject ?? '', cfg.gcpLocation ?? 'us-central1', cfg.gcpCredentials ?? ''))
       const client = createLLMClient(cfg)
       const response = await client.models.list({ signal: AbortSignal.timeout(timeoutMs) })
       const models: string[] = []
-      for await (const model of response) models.push(model.id)
-      return models
+      for await (const model of response) models.push(model?.id)
+      return catalogModelIds(models)
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
@@ -2927,7 +2950,7 @@ export class Agent {
   /** Free balance lookup; undefined for non-DeepSeek providers and gateways without /user/balance. */
   private fetchBalance(): Promise<AccountBalance | undefined> {
     if (this.provider !== 'deepseek') return Promise.resolve(undefined)
-    return fetchDeepSeekBalance(this.providerConfig.apiKey ?? process.env.DEEPSEEK_API_KEY, this.providerConfig.baseURL ?? process.env.DEEPSEEK_BASE_URL)
+    return fetchDeepSeekBalance(deepSeekKey(this.providerConfig), deepSeekEndpoint(this.providerConfig))
   }
 
   /** /cost: the local estimate plus the real account balance and how much it moved since the session started. */
@@ -3273,6 +3296,7 @@ export class Agent {
     this.model = model
     this.modelPricingAvailable = hasVerifiedDeepSeekPricing(this.providerConfig, model)
     this.modelContextLimits.clear()
+    this.providerModelDescriptions.clear()
     this.contextLimit = getContextLimit(this.provider, model)
     this.orchestrator.configure({ providerConfig: this.providerConfig, model })
     this.workflows.configure({ providerConfig: this.providerConfig, model })
@@ -3283,7 +3307,6 @@ export class Agent {
     return this.modelContextLimits.get(model) ?? getContextLimit(this.provider, model)
   }
 
-  /** Like getModelContextLimit, but undefined when neither discovery nor the built-in table knows the model. */
   /** Key of this session's main browser context (the status bar and /browser read it). */
   get browserContextKey(): string {
     return contextKey(this.options.browserSessionId ?? this.orchestrator.sessionId)
@@ -3294,6 +3317,7 @@ export class Agent {
     return supportsVision(this.providerConfig, model)
   }
 
+  /** Like getModelContextLimit, but undefined when neither discovery nor the built-in table knows the model. */
   getKnownModelContextLimit(model: string): number | undefined {
     return this.modelContextLimits.get(model) ?? getKnownContextLimit(this.provider, model)
   }
@@ -3702,7 +3726,7 @@ export class Agent {
     verifiedFileCheckpoints?: readonly FileCheckpointEntry[],
   ): Promise<string[]> {
     this.fileReadVersions.clear()
-    this.sessionApprovedTools.clear()
+    this.sessionApprovedTools = new Set()
     this.sessionApprovedDirectories.clear()
     const withoutProjectContext = this.sessionEvidence.restore(messages).filter((message) => !isProjectContextMessage(message))
     const first = withoutProjectContext[0]
@@ -3828,7 +3852,7 @@ export class Agent {
     }
     this.activeAgent = config.name
     this.allowedTools = config.tools ?? config.allowedTools ?? null
-    this.sessionApprovedTools.clear()
+    this.sessionApprovedTools = new Set()
     this.sessionApprovedDirectories.clear()
     this.endSessionGrants('agent-changed')
     this.clearHistory()
@@ -3841,7 +3865,7 @@ export class Agent {
     this.setModel(defaultModel(this.provider) as Model)
     this.activeAgent = null
     this.allowedTools = null
-    this.sessionApprovedTools.clear()
+    this.sessionApprovedTools = new Set()
     this.sessionApprovedDirectories.clear()
     this.endSessionGrants('agent-changed')
     this.clearHistory()
@@ -4303,8 +4327,16 @@ export class Agent {
           throw e
         }
 
+        if (this.abortController?.signal.aborted) { cb.onDone(); return }
         const choice = (response as any).choices?.[0]
-        if (!choice) { cb.onDone(); return }
+        if (!choice?.message || choice.finish_reason === 'content_filter' ||
+            (choice.finish_reason === 'length' && choice.message.tool_calls?.length)) {
+          const error = new Error(choice?.finish_reason === 'content_filter'
+            ? 'The provider stopped the response because of its content filter.'
+            : 'Provider response was incomplete. Retry the request.')
+          await this.runStopFailureHook(error, this.abortController?.signal)
+          throw error
+        }
 
         const msg = choice.message
         const rawText = msg?.content ?? ''
@@ -4491,7 +4523,7 @@ export class Agent {
           const chunkFinish = chunk.choices?.[0]?.finish_reason
           if (chunkFinish) finishReason = chunkFinish
 
-          const delta = chunk.choices[0]?.delta
+          const delta = chunk.choices?.[0]?.delta
           if (!delta) continue
 
           // Cast required: OpenAI SDK has not typed reasoning_content in delta (exclusive field of deepseek-reasoner)
@@ -4524,6 +4556,12 @@ export class Agent {
             }
           }
         }
+        // The SDK can return normally on cancellation or a clean HTTP EOF. Only a terminal
+        // choice confirms a complete response, even when a partial tool call parses as JSON.
+        this.abortController?.signal.throwIfAborted()
+        if (!finishReason) throw new Error('Provider stream was incomplete. Retry the request.')
+        if (finishReason === 'content_filter') throw new Error('The provider stopped the response because of its content filter.')
+        if (toolCalls.size && finishReason === 'length') throw new Error('Provider stream ended mid-tool call. Retry with a smaller task.')
       } catch (e: unknown) {
         if (!responseUsageReported) this.recordResponseUsage(undefined)
         if (this.abortController?.signal.aborted) {
@@ -5613,7 +5651,7 @@ export class Agent {
       const linked = linkAbortSignals(this.abortController?.signal, batchSignal)
       let hookResult: Awaited<ReturnType<typeof runPreToolHooks>>
       try {
-        hookResult = await runPreToolHooks(toolHooks, tc.function.name, effectiveArgs, this.hookSessionId, linked.signal)
+        hookResult = await runPreToolHooks(toolHooks, tc.function.name, effectiveArgs, this.hookSessionId, linked.signal, this.workspacePath)
         linked.signal?.throwIfAborted()
       } finally { linked.dispose() }
       if (hookResult.decision === 'block') {
@@ -5706,9 +5744,17 @@ export class Agent {
     const captureExecutionVersion = () => gitMutation
       ? captureGitMutationVersion(this.workspacePath, this.abortController?.signal)
       : captureWorkspaceVersion(this.workspacePath, this.abortController?.signal)
-    const executionVersion = !this.options.simulationMode && (tc.function.name === 'shell' && typeof effectiveArgs.command === 'string' || gitMutation)
+    const shellCommand = tc.function.name === 'shell' && typeof effectiveArgs.command === 'string' ? effectiveArgs.command : undefined
+    const shellCwd = shellCommand === undefined ? undefined : this.workspacePath
+    const executionVersion = !this.options.simulationMode && (shellCommand !== undefined || gitMutation)
       ? await captureExecutionVersion() : undefined
-    const sessionKey = `${approvalKey(tc.function.name, effectiveArgs)}${executionVersion ? `:${executionVersion.root}:${executionVersion.digest}:${createHash('sha256').update(JSON.stringify(effectiveArgs)).digest('hex')}` : ''}`
+    const argsDigest = executionVersion || shellCwd !== undefined
+      ? createHash('sha256').update(JSON.stringify(effectiveArgs)).digest('hex')
+      : undefined
+    const exactCallScope = shellCwd !== undefined
+      ? JSON.stringify([shellCwd, executionVersion?.digest, argsDigest])
+      : executionVersion ? `${executionVersion.root}:${executionVersion.digest}:${argsDigest}` : undefined
+    const sessionKey = `${approvalKey(tc.function.name, effectiveArgs)}${exactCallScope === undefined ? '' : `:${exactCallScope}`}`
     const riskContext = {
       isSubAgent: false,
       recentWriteCount: this.turnWriteCount,
@@ -5887,6 +5933,22 @@ export class Agent {
       return { tc, result: blockMsg }
     }
 
+    // Reject requests that cannot produce a receipt before asking for a command that cannot run.
+    // The shell still revalidates the command and workspace at execution time.
+    if (shellCommand !== undefined && effectiveArgs.verification === true && !this.options.simulationMode &&
+        resolvePermission(this.settings.permissions, tc.function.name, effectiveArgs) !== 'deny') {
+      const detected = await detectVerificationCommand(this.workspacePath)
+      if (!detected || detected.display !== shellCommand) {
+        const reason = detected ? 'Only the exact detected project test command can produce a verification receipt.'
+          : 'No project test command was detected in this folder.'
+        const result = formatToolError('validation', 'VERIFICATION_COMMAND_MISMATCH',
+          `Command not run. ${reason} For a focused test, omit verification. Normal shell permissions apply.`)
+        cb.onToolCall(tc.function.name, effectiveArgs)
+        cb.onToolResult(tc.function.name, result, effectiveArgs)
+        return { tc, result }
+      }
+    }
+
     // ── 1.5. Risk-level assessment. High risk is mandatory in every mode. ────
     if (riskResult?.requiresConfirmation && !riskApprovedThisCall) {
       const oneCallRiskApproval = FILE_WRITE_TOOLS.includes(tc.function.name) ||
@@ -5948,6 +6010,7 @@ export class Agent {
               : effectiveArgs,
             reason: 'risk',
             riskDescription: `${riskResult.level} risk: ${riskResult.description}`,
+            ...(shellCwd === undefined ? {} : { shellCwd }),
           }
           const userDecision = await this.requestToolPermission(permissionRequest, tc.id, batchSignal)
           if (userDecision === 'reject') {
@@ -5984,6 +6047,26 @@ export class Agent {
       return { tc, result: blockMsg }
     }
     const autoApproveLowRisk = this.settings.permissions?.autoApproveLowRisk === true && riskResult === null
+    const shellApproval: Pick<ToolPermissionRequest, 'shellCwd' | 'shellScope' | 'shellScopeKind'> = shellCwd === undefined ? {} : { shellCwd }
+    let shellScopeKey: string | undefined
+    if (shellCommand?.trim() && shellCwd !== undefined && !riskResult?.requiresConfirmation) {
+      const prefix = effectiveArgs.background === true || effectiveArgs.verification === true
+        ? undefined : shellPermissionPrefix(shellCommand)
+      shellApproval.shellScope = prefix ?? shellCommand
+      shellApproval.shellScopeKind = prefix === undefined ? 'exact' : 'prefix'
+      shellScopeKey = prefix === undefined
+        ? `shell-scope:exact:${exactCallScope}`
+        : `shell-scope:prefix:${JSON.stringify([prefix, shellCwd, executionVersion?.digest])}`
+    }
+    const shellScopeGrants = this.sessionApprovedTools
+    let shellScopeSelected = false
+    let shellScopeReused = false
+    const hasShellScopeApproval = () => {
+      if (shellScopeSelected) return true
+      if (shellScopeKey === undefined || !this.sessionApprovedTools.has(shellScopeKey)) return false
+      shellScopeReused = true
+      return true
+    }
     if (ruleDecision === 'ask' && !autoApproveLowRisk && !approvedThisCall && !approvedExternalDirectory && !this.sessionApprovedTools.has(sessionKey)) {
       const hookDecision = await this.permissionHookDecision(tc.function.name, effectiveArgs, 'permission', tc.id, batchSignal, toolHooks, authorizedSettingsFingerprint)
       if (hookDecision.changed) return authorizationChangedResult()
@@ -5995,7 +6078,7 @@ export class Agent {
       }
       if (hookDecision.approved) {
         approvedThisCall = true
-      } else {
+      } else if (!hasShellScopeApproval()) {
         const handler = this.toolPermissionHandler
         if (!handler) {
           const blockMsg = formatToolError('permission', 'PERMISSION_HANDLER_UNAVAILABLE', `Tool '${tc.function.name}' requires confirmation, but no confirmation handler is available. No action was run.`)
@@ -6004,7 +6087,7 @@ export class Agent {
           cb.onToolResult(tc.function.name, blockMsg, effectiveArgs)
           return { tc, result: blockMsg }
         }
-        const permissionRequest = { toolName: tc.function.name, args: effectiveArgs, reason: 'permission' } satisfies ToolPermissionRequest
+        const permissionRequest = { toolName: tc.function.name, args: effectiveArgs, reason: 'permission', ...shellApproval } satisfies ToolPermissionRequest
         const userDecision = await this.requestToolPermission(permissionRequest, tc.id, batchSignal)
         if (userDecision === 'reject') {
           const result = userDeniedToolResult(tc.function.name, permissionRequest)
@@ -6016,8 +6099,9 @@ export class Agent {
           auditLog({ type: 'tool_call', tool: tc.function.name, args: { ...effectiveArgs, __denied: true } })
           throw new DenyAbortError()
         }
-        if (userDecision === 'session') this.grantSessionTool(sessionKey)
-        if (userDecision === 'always') {
+        if (userDecision === 'scope') shellScopeSelected = true
+        if (userDecision === 'session' && (tc.function.name !== 'shell' || shellCwd !== undefined)) this.grantSessionTool(sessionKey)
+        if (userDecision === 'always' && tc.function.name !== 'shell') {
           this.grantSessionTool(sessionKey)
           const { saveUserSettings } = await import('../settings/writer.js')
           const currentAllow = this.settings.permissions?.allow ?? []
@@ -6057,7 +6141,7 @@ export class Agent {
       }
       if (hookDecision.approved) {
         approvedThisCall = true
-      } else {
+      } else if (!hasShellScopeApproval()) {
         const handler = this.toolPermissionHandler
         if (!handler) {
           const blockMsg = formatToolError('permission', 'PERMISSION_HANDLER_UNAVAILABLE', `Tool '${tc.function.name}' requires confirmation, but no confirmation handler is available. No action was run.`)
@@ -6066,7 +6150,7 @@ export class Agent {
           cb.onToolResult(tc.function.name, blockMsg, effectiveArgs)
           return { tc, result: blockMsg }
         }
-        const permissionRequest: ToolPermissionRequest = { toolName: tc.function.name, args: effectiveArgs, reason: 'agent_config' }
+        const permissionRequest: ToolPermissionRequest = { toolName: tc.function.name, args: effectiveArgs, reason: 'agent_config', ...shellApproval }
         const decision = await this.requestToolPermission(permissionRequest, tc.id, batchSignal)
         if (decision === 'reject') {
           const result = userDeniedToolResult(tc.function.name, permissionRequest)
@@ -6078,7 +6162,8 @@ export class Agent {
           auditLog({ type: 'tool_call', tool: tc.function.name, args: { ...effectiveArgs, __denied: true } })
           throw new DenyAbortError()
         }
-        if (decision === 'session') {
+        if (decision === 'scope') shellScopeSelected = true
+        if (decision === 'session' && (tc.function.name !== 'shell' || shellCwd !== undefined)) {
           this.grantSessionTool(sessionKey)
         }
       }
@@ -6171,6 +6256,7 @@ export class Agent {
             args: effectiveArgs,
             reason: 'interrupted_replay',
             riskDescription: 'A prior session result for this exact call was lost. It may already have taken effect. Only an explicit one-call approval can authorize a retry; existing grants and automatic approvals do not apply.',
+            ...(shellCwd === undefined ? {} : { shellCwd }),
           }
           const decision = await this.requestInterruptedReplayPermission(permissionRequest, tc.id, batchSignal)
           if (decision === 'deny') throw new DenyAbortError()
@@ -6210,6 +6296,11 @@ export class Agent {
             replay: { toolName: tc.function.name, argsDigest: replayArgsDigest }, parentToolCallId,
           })
         }
+        if ((shellCwd !== undefined && shellCwd !== this.workspacePath) ||
+          ((shellScopeSelected || shellScopeReused) && shellScopeGrants !== this.sessionApprovedTools)) {
+          return formatToolError('permission', 'AUTHORIZATION_CHANGED', 'Shell approval or working directory changed before execution. Request approval again.')
+        }
+        if (shellScopeSelected && shellScopeKey) this.grantSessionTool(shellScopeKey)
         if (!authorizationEventEmitted) this.orchestrator.emit('authorization', { tool: tc.function.name, decision: 'allow' })
         return this.executeTool(tc.function.name, effectiveArgs, riskResult?.requiresConfirmation === true, executionExternalPaths, cb,
           async (filePath, version) => {
@@ -6283,7 +6374,7 @@ export class Agent {
 
     // PostToolUse hooks (fire-and-forget)
     if (toolHooks && authorizationSettingsFingerprint(this.settings) === authorizedSettingsFingerprint) {
-      runPostToolHooks(toolHooks, tc.function.name, effectiveArgs, result, this.hookSessionId, this.abortController?.signal).catch(() => {})
+      runPostToolHooks(toolHooks, tc.function.name, effectiveArgs, result, this.hookSessionId, this.abortController?.signal, this.workspacePath).catch(() => {})
       if (['write_file', 'patch_file', 'edit_file'].includes(tc.function.name) && typeof effectiveArgs.path === 'string') {
         runClaudeHookEvent(toolHooks, 'FileChanged', this.hookSessionId, {
           cwd: this.workspacePath, model: this.model, file_path: effectiveArgs.path, file_change_type: 'change',

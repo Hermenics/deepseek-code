@@ -103,8 +103,9 @@ $ bun add -g @hermenics/deepseek-code`}</CodeBlock>
           <CodeBlock lang="bash">$ <span className="k">cd</span> my-project
 $ <span className="f">deepseek</span></CodeBlock>
           <p>
-            On first launch you pick a <b>provider</b> and configure authentication. Everything after that
-            is saved, so subsequent runs start straight into the session.
+            Choose a theme and a <b>provider</b>. Once a connection is configured, type{" "}
+            <code className="inline">?</code> on an empty standard prompt for shortcuts or{" "}
+            <code className="inline">/help</code> to search commands.
           </p>
           <Note>
             Launching from your home directory technically works, but every file operation then looks
@@ -115,15 +116,18 @@ $ <span className="f">deepseek</span></CodeBlock>
         <section id="provider">
           <h2><span className="anchor">#</span>Configure a provider</h2>
           <p>
-            The setup flow asks for a provider and its credentials. The fastest path is the DeepSeek API:
+            Choose <b>DeepSeek API</b> for a key issued by DeepSeek. For a compatible service with its own
+            key, choose <b>Custom API / gateway</b>. Enter the base URL, verify the destination shown above
+            the key field, then paste the key. Use HTTPS for remote gateways. Local loopback addresses
+            also accept HTTP.
           </p>
-          <CodeBlock lang="text">{`Provider   DeepSeek
-API key    sk-…
-Base URL   (optional — leave empty for api.deepseek.com)`}</CodeBlock>
+          <CodeBlock lang="text">{`Provider   Custom API / gateway
+Base URL   http://127.0.0.1:8001/v1
+API key    ••••••••`}</CodeBlock>
           <p>
-            Leave the base URL empty for the hosted API. A gateway-only key will fail the hosted API check;
-            setup then prompts for the gateway&apos;s OpenAI-compatible base URL, which is required to finish
-            configuring that connection. For Ollama or LM Studio without authentication, choose the <b> Local</b> provider and use <code className="inline">http://localhost:11434/v1</code> instead.
+            Select a model with the arrows and Enter. A gateway that returns 404 or 405 for its model catalog
+            lets you type the model ID. If it rejects the key, check the destination and enter a new key.
+            For a server that accepts requests without a key choose <b>Local model</b>.
           </p>
           <p>
             Bedrock and Vertex are also supported and authenticate differently — an AWS profile and a GCP
@@ -142,8 +146,10 @@ export DEEPSEEK_API_KEY="sk-…"`}</CodeBlock>
         <section id="screen">
           <h2><span className="anchor">#</span>Reading the screen</h2>
           <p>
-            The interface is a prompt, a transcript, and a status bar. Three things on it are worth knowing
-            immediately:
+            In a Git repository the first request may ask where to work. Choose <b>y</b> for a separate
+            worktree, <b>n</b> for the current folder once, or <b>c</b> to keep using this folder
+            while the chat is open. <b>Esc</b> cancels the request and restores your draft.
+            Run <code className="inline">/diff</code> to check the working tree after an edit.
           </p>
           <p>
             <b>Tool calls appear inline.</b> When the agent reads a file or runs a command, you see it

@@ -1,14 +1,15 @@
 /**
  * Pipe mode: reads from stdin, runs the agent headlessly, writes to stdout.
- * Usage: echo "refactor this" | deepseek
- *        cat file.ts | deepseek "explain this code"
+ * Usage: echo "refactor this" | deepseek --pipe
+ *        cat file.ts | deepseek --pipe "explain this code"
  */
 import Ajv from 'ajv'
 import { readFile, stat } from 'node:fs/promises'
 import { Agent } from '../agent/agent.js'
 import { loadSavedConfig } from '../ui/setup/ApiKeySetup.js'
 import { migrateConfigIfNeeded } from '../utils/credentials.js'
-import { redactSecrets } from '../orchestration/events.js'
+import { safeDisplayText } from '../utils/terminalPreview.js'
+import { formatChatError } from '../utils/chatError.js'
 
 export type PipeFormat = 'text' | 'json' | 'jsonl'
 
@@ -27,8 +28,10 @@ export interface PipeOptions {
 
 /** Extracts pipe output options and treats every remaining argument as prompt text. */
 export function parsePipeArgs(argv = process.argv.slice(2)): PipeOptions {
-  const wantsJson = argv.includes('--json')
-  const wantsJsonl = argv.includes('--jsonl')
+  const separator = argv.indexOf('--')
+  const flags = separator < 0 ? argv : argv.slice(0, separator)
+  const wantsJson = flags.includes('--json')
+  const wantsJsonl = flags.includes('--jsonl')
   const options: PipeOptions = {
     format: wantsJsonl ? 'jsonl' : wantsJson ? 'json' : 'text',
     json: wantsJson,
@@ -37,11 +40,11 @@ export function parsePipeArgs(argv = process.argv.slice(2)): PipeOptions {
   }
   if (wantsJson && wantsJsonl) options.parseError = '--json and --jsonl cannot be used together'
 
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index]!
+  for (let index = 0; index < flags.length; index++) {
+    const arg = flags[index]!
     if (arg === '--pipe' || arg === '--json' || arg === '--jsonl') continue
     if (arg === '--output-schema') {
-      const path = argv[index + 1]
+      const path = flags[index + 1]
       if (!path || path === '--pipe' || path === '--json' || path === '--jsonl' || path === '--output-schema') {
         options.parseError ??= '--output-schema requires a file path'
         continue
@@ -51,9 +54,10 @@ export function parsePipeArgs(argv = process.argv.slice(2)): PipeOptions {
       index++
       continue
     }
-    options.promptArgs.push(arg)
+    if (/^--?[^\s]+$/.test(arg)) options.parseError ??= `Unknown option ${arg}. Use -- before a literal prompt.`
+    else options.promptArgs.push(arg)
   }
-
+  if (separator >= 0) options.promptArgs.push(...argv.slice(separator + 1))
   return options
 }
 
@@ -231,10 +235,10 @@ export function validatePipeOutput(output: string, validate: ReturnType<typeof c
   }
 }
 
-function safeErrorMessage(error: unknown): string {
-  const raw = error instanceof Error ? error.message : 'Pipe execution failed'
-  const redacted = redactSecrets(raw)
-  return typeof redacted === 'string' ? redacted : 'Pipe execution failed'
+function safeErrorMessage(error: unknown, agent?: Agent): string {
+  if (!(error instanceof Error)) return 'Pipe execution failed'
+  return agent && (agent.provider === 'local' || agent.provider === 'deepseek')
+    ? formatChatError(error, agent.provider) : safeDisplayText(error.message)
 }
 
 export function formatPipeJsonlEvent(type: string, payload: Record<string, unknown> = {}): string {
@@ -292,7 +296,7 @@ export default async function runPipe() {
   }
 
   const emitError = async (error: unknown, issues?: PipeSchemaIssue[]) => {
-    const message = safeErrorMessage(error)
+    const message = safeErrorMessage(error, agent)
     if (options.format === 'json') {
       await writeAndDrain(process.stdout, JSON.stringify({ ok: false, error: message }) + '\n')
     } else if (options.format === 'jsonl') {
@@ -319,15 +323,15 @@ export default async function runPipe() {
     await migrateConfigIfNeeded()
 
     // Load saved provider config (respects user's configured provider)
-    const { providerConfig, language, enchant } = await loadSavedConfig()
+    const { providerConfig, language, enchant, configurationError } = await loadSavedConfig()
 
-    if (!providerConfig && !process.env.DEEPSEEK_API_KEY) {
-      throw new Error('DEEPSEEK_API_KEY not set and no saved config found')
+    if (!providerConfig) {
+      throw new Error(configurationError ?? 'DEEPSEEK_API_KEY not set and no saved config found. Run deepseek in a terminal to set up a provider.')
     }
 
     // Build user message: argv args (excluding mode flags) as prompt, stdin as context
     const argPrompt = options.promptArgs.join(' ')
-    const stdinContent = await readStdin()
+    const stdinContent = process.stdin.isTTY ? '' : await readStdin()
     let userMessage: string
     if (argPrompt && stdinContent) {
       userMessage = `${argPrompt}\n\n\`\`\`\n${stdinContent}\n\`\`\``
@@ -340,7 +344,7 @@ export default async function runPipe() {
     }
     if (outputSchema) userMessage = appendOutputSchemaInstruction(userMessage, outputSchema.schema)
 
-    agent = new Agent(providerConfig ?? { provider: 'deepseek' })
+    agent = new Agent(providerConfig)
 
     // Wait for async initialization (MCP tools, steering, AGENTS.md, DEEPSEEK.md) before running
     await agent.readyPromise.catch(() => {})

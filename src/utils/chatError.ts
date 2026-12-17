@@ -1,3 +1,4 @@
+import { safeDisplayText } from './terminalPreview.js'
 import type { ProviderName } from '../types/provider.js'
 
 /**
@@ -8,7 +9,7 @@ import type { ProviderName } from '../types/provider.js'
  * This function makes that diagnosis explicit for the user.
  */
 export function formatChatError(error: Error, provider: ProviderName): string {
-  const raw = error.message
+  const raw = safeDisplayText(error.message)
 
   if (provider === 'bedrock') {
     const isAuthError =
@@ -55,6 +56,15 @@ export function formatChatError(error: Error, provider: ProviderName): string {
     )
   }
 
-  // deepseek, local — direct message without additional context
+  const status = (error as Error & { status?: number }).status
+  if (status === 401 || status === 403 || /\b(?:401|403|unauthorized|forbidden)\b/i.test(raw)) {
+    const hint = provider === 'local'
+      ? 'Local models send no API key. For an authenticated gateway, add a DeepSeek API profile with its Base URL.'
+      : 'Check the active profile’s Base URL, API key and model access.'
+    return `${raw}\n${hint} Open /config → Provider profiles · t to test.`
+  }
+  if (/connection (?:refused|error|failed)|timed? out|timeout|ECONNREFUSED|ENOTFOUND|fetch failed/i.test(raw)) {
+    return `${raw}\nRun /doctor to check connectivity. Review the Base URL in /config → Provider profiles.`
+  }
   return raw
 }

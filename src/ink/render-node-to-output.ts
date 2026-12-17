@@ -660,14 +660,16 @@ function renderNodeToOutput(
       const isScrollY = overflowY === 'scroll'
 
       const needsClip = clipHorizontally || clipVertically
+      let x1: number | undefined
+      let x2: number | undefined
       let y1: number | undefined
       let y2: number | undefined
       if (needsClip) {
-        const x1 = clipHorizontally
+        x1 = clipHorizontally
           ? x + yogaNode.getComputedBorder(LayoutEdge.Left)
           : undefined
 
-        const x2 = clipHorizontally
+        x2 = clipHorizontally
           ? x +
             yogaNode.getComputedWidth() -
             yogaNode.getComputedBorder(LayoutEdge.Right)
@@ -870,13 +872,15 @@ function renderNodeToOutput(
           let hint: ScrollHint | null = null
           if (contentCached && contentCached.y !== contentY) {
             // delta = newScrollTop - oldScrollTop (positive = scrolled down).
-            // Capture a DECSTBM hint if the container itself didn't move
-            // and the shift fits within the viewport — otherwise the full
-            // rewrite is needed anyway, and layoutShifted stays the fallback.
+            // Both the buffer shift and DECSTBM move entire terminal rows.
+            // A narrower viewport must repaint its own columns so it cannot
+            // move sidebars or other content beside it.
             const delta = contentCached.y - contentY
             const regionTop = Math.floor(y + contentYoga.getComputedTop())
             const regionBottom = regionTop + innerHeight - 1
             if (
+              x1 === 0 &&
+              x2 === output.width &&
               cached?.y === y &&
               cached.height === height &&
               innerHeight > 0 &&
@@ -1197,7 +1201,9 @@ function renderNodeToOutput(
           // on the assumption that plain-space fill + unchanged children =
           // valid composite, but children CAN reposition (ScrollBox remeasure
           // on re-render → /permissions body blanked on Down arrow, #25436).
-          ownBackgroundColor || node.style.opaque ? undefined : prevScreen,
+          // Removing a fill also invalidates clean children: their cached
+          // text and padding still carry the inherited background.
+          ownBackgroundColor || node.style.opaque || cached?.hadFill ? undefined : prevScreen,
           boxBackgroundColor,
         )
       }
@@ -1223,7 +1229,10 @@ function renderNodeToOutput(
     }
 
     // Cache layout bounds for dirty tracking
-    const rect = { x, y, width, height, top: yogaTop }
+    const rect = {
+      x, y, width, height, top: yogaTop,
+      hadFill: Boolean(node.style.backgroundColor || node.style.opaque),
+    }
     nodeCache.set(node, rect)
     if (node.style.position === 'absolute') {
       absoluteRectsCur.push(rect)

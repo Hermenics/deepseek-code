@@ -195,27 +195,22 @@ read_file(src/*)     * can cross slashes; it is not a filesystem globstar rule`}
         <section id="layers">
           <h2><span className="anchor">#</span>Scopes and suppression</h2>
           <p>
-            Permission arrays merge from user to project to local settings. Duplicate exact strings collapse.
-            A narrower scope can remove an inherited allow with
-            <code className="inline">permissions.suppress</code>; suppression itself is an exact string list,
-            not a glob matcher.
+            Set <code className="inline">permissions.allow</code> and
+            <code className="inline"> permissions.autoApproveLowRisk</code> at User scope.
+            Project and Local settings can add denials and remove a matching inherited allow.
+            Denials remain in force at all narrower scopes.
           </p>
-          <CodeBlock lang="json">{`{
-  "permissions": {
-    "suppress": ["shell(bun run build*)"],
-    "allow": ["shell(bun test*)"]
-  }
-}`}</CodeBlock>
+          <CodeBlock lang="json">{'{ "permissions": { "suppress": ["shell(bun run build*)"] } }'}</CodeBlock>
           <p>
-            Suppression is applied as levels are merged. It removes matching earlier allows, then the same scope's
-            own allows are added. Deny rules accumulate and cannot be suppressed. A local file can narrow inherited
-            convenience but cannot erase a team safety denial.
+            Suppression requires the exact inherited rule text. In this example the asterisk is part of
+            the rule name. The CLI keeps all other allow rules in effect.
           </p>
           <p>
-            Choosing “Always allow” in an interactive permission prompt persists the bare canonical tool name at
-            user scope. That is intentionally broad: approving one <code className="inline">shell</code> call
-            forever adds an all-shell allow, not a command-specific pattern. Prefer hand-authored narrow rules when
-            command scope matters.
+            A shell request appears above the prompt. Press F6 or click the command to review it in full.
+            Choose Allow once for a single invocation. When offered, a command family such as
+            <code className="inline"> bun test</code> applies only to supported arguments in this session
+            and workspace. Other commands may offer exact approval only. Changes to the command, environment
+            or risk can require another decision. Pasted text cannot approve a request.
           </p>
         </section>
 
@@ -231,7 +226,7 @@ read_file(src/*)     * can cross slashes; it is not a filesystem globstar rule`}
             allowlist, approve an external directory, bypass a hook, or suppress mandatory high risk. It answers
             only the declarative permission-rule stage.
           </p>
-          <CodeBlock lang="bash">{`/permissions    # effective mode tools, agent allowlist, rules, risk and session approvals
+          <CodeBlock lang="bash">{`/permissions    # press Tab for rules, risk and session approvals
 /config         # origin and validation diagnostics
 /tools          # canonical tool names enabled in this session`}</CodeBlock>
         </section>
@@ -289,7 +284,7 @@ read_file(src/*)     * can cross slashes; it is not a filesystem globstar rule`}
         <section id="debug">
           <h2><span className="anchor">#</span>Debug a rule</h2>
           <CodeBlock lang="text">{`1. Run /tools and copy the exact tool name.
-2. Run /permissions and confirm the effective allow, deny, mode and agent layers.
+2. Run /permissions, press Tab and confirm the effective allow, deny, mode and agent layers.
 3. Open /config diagnostics and fix malformed or wrong-scope entries.
 4. Identify the match subject: command, path, URL, or grep pattern.
 5. Compare the complete subject to the complete glob, including spaces and prefixes.

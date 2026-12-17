@@ -987,13 +987,10 @@ export function assessRisk(
     if (!DEFAULT_RISK_RULES.some(d => d.id === r.id)) mergedRules.push(r)
   }
 
-  // Sort by specificity (longer pattern first), then by level (high before medium)
+  // A more specific warning must never relax a mandatory confirmation.
   const sorted = mergedRules.filter(rule => rule.enabled !== false && (optionalRiskEnabled || rule.level === 'high')).sort((a, b) => {
-    const lenA = a.pattern?.length ?? 0
-    const lenB = b.pattern?.length ?? 0
-    if (lenA !== lenB) return lenB - lenA  // longer pattern = more specific = first
-    // Same length: high before medium
-    return a.level === 'high' ? -1 : 1
+    if (a.level !== b.level) return a.level === 'high' ? -1 : 1
+    return (b.pattern?.length ?? 0) - (a.pattern?.length ?? 0)
   })
 
   // Typing into a third-party page transmits that text to the site: always a fresh confirmation.

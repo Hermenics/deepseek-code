@@ -45,7 +45,10 @@
 bun add -g @hermenics/deepseek-code
 ```
 
-Then run `deepseek` inside any project. On first run you'll pick a **provider** and configure authentication.
+Run `deepseek` inside your project. Choose a theme and a provider. Use **DeepSeek API** for a hosted DeepSeek key, **Custom API / gateway** for an authenticated compatible endpoint, or **Local model** for a server without a key. For a gateway, enter its base URL first. Check the displayed destination before pasting your key. Select a model, or enter its ID if the gateway does not implement a model catalog.
+
+At the empty prompt, type `?` for shortcuts or `/help` to search commands. Try `Read README.md and tell me how to run the tests. Do not edit files.` When the worktree prompt appears, use `y` for an isolated checkout, `n` for the current folder once or `c` for the current folder throughout this open chat. Press `Esc` to cancel and restore the draft. Use the current folder to inspect uncommitted edits. With an isolated checkout, resume from the project root. Run `/worktree exit keep` to return while preserving the copy.
+
 Run the installed command directly: invoking its script through `bun run` starts Bun first, which can load the project's `bunfig.toml` before the CLI launcher runs.
 
 For automation, use headless pipe mode:
@@ -104,11 +107,13 @@ Browse the [documentation index](docs/README.md) for installation, automation, s
 | **Google Vertex AI** | GCP service account JSON key | `GCP_PROJECT`, `GCP_LOCATION`, `GCP_CREDENTIALS` |
 | **Local (Ollama / LM Studio)** | No auth — point to your local endpoint | `LOCAL_BASE_URL`, `LOCAL_MODEL` |
 
-Legacy credentials remain in `~/.deepseek/config.json`; saved provider profiles, including their credentials, live in `~/.deepseek/provider-profiles.json` with owner-only permissions. Non-secret preferences use `settings.json` with `User < Project < Local` precedence; legacy values remain readable for compatibility. Project and plugin MCP servers are off by default and require the User-scoped **Enable project MCP servers** setting plus workspace approval; restart DeepSeek Code after changing the setting. Plugin changes refresh their integrations live. See [docs/settings.md](docs/settings.md).
+Setup saves profiles and their credentials in owner-only `~/.deepseek/provider-profiles.json`. Shell-only credentials stay temporary. The legacy `~/.deepseek/config.json` remains readable. Authenticated remote endpoints require HTTPS. Loopback gateways such as `http://127.0.0.1:8001/v1` also support HTTP.
+
+Settings normally follow `User < Project < Local` precedence. Provider selection, tool grants, global chat retention and executable hooks belong to User scope. Project and plugin MCP servers require the User **Enable project MCP servers** setting and workspace approval. Restart DeepSeek Code after changing that setting. See [settings](docs/settings.md).
 
 ## Models
 
-Switch models at any time with `/model`:
+Use `/model` to change the model for the current session. The picker uses the provider's catalog and local descriptions. For a missing description, press `r` to review an optional lookup. Confirming sends the selected ID to DuckDuckGo and may send the ID and search results to your provider. The provider may charge for this request outside the chat total.
 
 | Model ID | Description | Context |
 |----------|-------------|---------|
@@ -130,13 +135,16 @@ Each provider also exposes provider-specific models (Bedrock, Vertex, local).
 | `/btw <question>` | Ask a side question while the main turn runs |
 | `/tools` | List registered tools |
 | `/doctor` | Check runtime, workspace, credentials, settings, and MCP configuration |
+| `/diff` | Review staged and unstaged Git changes and list untracked files |
+| `/resume` | Find a saved conversation across projects in fullscreen |
+| `/ignore` | Create or extend the current project's .deepseekignore after confirmation |
 | `/verify` | Run the detected project test command |
 | `/sessions export <id> [json\|md]` | Export a sanitized session transcript |
 | `/catalog`, `/marketplace` | Browse curated MCP, plugin, and skill integrations |
 | `/skill list`, `/plugin list` | Inspect available skills and installed plugins |
-| `/permissions` | Explain mode, allow/deny rules, risk checks, and session approvals |
+| `/permissions` | Choose a mode for this chat. Press Tab for effective rules and approvals or c for settings |
 | `/config`, `/settings` | Open the fullscreen settings center |
-| `/help` | Show all commands |
+| `/help` | Search commands in fullscreen. Enter inserts the selection for review |
 
 ## Built-in tools
 
@@ -180,6 +188,11 @@ The same `configurations` format works in either launch file. `.deepseek/launch.
 
 ## TUI behavior
 
+- Click the mode or model while idle to open its picker. Press Shift+Tab to cycle modes.
+- Type an exact menu command such as `/model` and press Enter once. Tab or a click on a suggestion fills the draft. Press Esc to dismiss suggestions.
+- Press F6 or click a pending shell request to review the full command without losing your draft. Denying a command leaves previous edits in place.
+- On wide screens, use the Chats sidebar. In the full chat list, press `/` to search and `n` to start another chat in the active project.
+- Press Ctrl+D to inspect the latest recorded edit. On wide terminals the review opens beside the conversation. Press `f` to expand or split it. Use the arrows to scroll or pan and Esc to return.
 - Uses the terminal **alternate screen** by default; it can be disabled for the next session in `/settings`
 - Settings adapt from three panes to a sequential category → list → detail flow on narrow terminals
 - Thinking output is streamed as full multiline blocks and persisted after each response

@@ -68,11 +68,12 @@ test('shows status tabs with counts, grouped rows and details, and opens a saved
   try {
     await Bun.sleep(100)
     const screen = await ui.frame()
-    expect(screen).toContain('Command center')
+    expect(screen).toContain('Chats')
+    expect(screen).toContain('search')
     expect(screen).toMatch(/All 2 +Needs you 0 +Working 0 +Ready 1 +Inactive 1/)
     expect(screen).toContain('Live task')
     expect(screen).toContain('current')
-    expect(screen).toContain('Task details')
+    expect(screen).toContain('Chat details')
     await ui.press('\x1b[B')
     await ui.press('\r')
     expect(opened.map(s => s.id)).toEqual(['old'])
@@ -119,5 +120,47 @@ test('← on an empty prompt opens the command center, but not while typing', as
     await ui.press('x')
     await ui.press('\x1b[D')
     expect(agents).toBe(1)
+  } finally { ui.cleanup() }
+})
+
+test('saved drafts block switching and starting a chat, and paste cannot confirm deletion', async () => {
+  const opened: SessionData[] = []
+  let created = false
+  let deleted = false
+  const ui = mount(overview('ready', opened, {
+    blocked: 'Finish your draft first',
+    onNew: () => { created = true },
+    onDelete: async () => { deleted = true },
+  }))
+  try {
+    await Bun.sleep(100)
+    await ui.press('\x1b[B')
+    await ui.press('\r')
+    expect(await ui.frame()).toContain('Finish your draft first')
+    await ui.press('n')
+    expect(created).toBe(false)
+    expect(opened).toHaveLength(0)
+    await ui.press('\x7f')
+    await ui.press('\x1b[200~y\x1b[201~')
+    expect(deleted).toBe(false)
+  } finally { ui.cleanup() }
+})
+
+test('empty chat searches stay editable and Esc returns to unfiltered chats', async () => {
+  const opened: SessionData[] = []
+  const ui = mount(overview('ready', opened))
+  try {
+    await Bun.sleep(120)
+    await ui.press('f')
+    await ui.press('missing')
+    await ui.press('\r')
+    expect(await ui.frame()).toContain('Search › missing')
+    expect(opened).toEqual([])
+    await ui.press('\x1b')
+    expect(await ui.frame()).toContain('Saved task')
+    await ui.press('/')
+    await ui.press('saved')
+    await ui.press('\r')
+    expect(opened.map(row => row.id)).toEqual(['old'])
   } finally { ui.cleanup() }
 })

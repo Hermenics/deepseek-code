@@ -2,6 +2,7 @@ import type { PermissionsConfig } from '../settings/types.js'
 import { getToolsForMode, type InteractionMode } from '../ui/interactionMode.js'
 import { DEFAULT_RISK_RULES } from './risk.js'
 import type { RiskConfig } from './types.js'
+import { previewLine } from '../utils/terminalPreview.js'
 
 export interface PermissionsReportInput {
   mode: InteractionMode
@@ -15,6 +16,21 @@ export interface PermissionsReportInput {
 /** Sorted comma-separated list, or `none` when empty. */
 function formatList(items: string[]): string {
   return items.length > 0 ? [...items].sort().join(', ') : 'none'
+}
+
+/** Approval keys are machine identities. Only their scope and folder are for display. */
+export function describeApproval(key: string): string {
+  if (!key.startsWith('shell-scope:')) return key
+  const prefix = key.startsWith('shell-scope:prefix:')
+  try {
+    const parts: unknown = JSON.parse(key.slice(key.indexOf(':', 'shell-scope:'.length) + 1))
+    if (Array.isArray(parts)) {
+      const command = prefix ? parts[0] : 'exact shell command'
+      const folder = parts[prefix ? 1 : 0]
+      if (typeof command === 'string' && typeof folder === 'string') return previewLine(command + ' in ' + folder)
+    }
+  } catch { /* An older session may use a different scope encoding. */ }
+  return 'scoped shell command'
 }
 
 /** One-line summary of risk checking: default rule counts, custom rules vs overrides of default ids, and thresholds. */
@@ -61,7 +77,7 @@ export function formatPermissionsReport(input: PermissionsReportInput): string {
   lines.push(`**Settings allow rules:** ${formatList(allowRules)}`)
   lines.push(`**Settings deny rules:** ${formatList(denyRules)}`)
   lines.push(`**Risk checks:** ${riskStatus(input.risk)}`)
-  lines.push(`**Approved this session:** ${formatList(input.sessionApproved)}`)
+  lines.push(`**Approved this session:** ${formatList(input.sessionApproved.map(describeApproval))}`)
   lines.push('')
   lines.push('Decision order: mode gate -> PreToolUse hooks -> risk checks (high risk always asks) -> settings deny/allow rules -> agent allowlist -> tool execution. Every gate applies in every mode.')
   lines.push('Session approvals for web_fetch are remembered per origin; web_search is scoped to its fixed `https://html.duckduckgo.com` endpoint.')
