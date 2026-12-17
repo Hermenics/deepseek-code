@@ -323,4 +323,31 @@ export const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  // Versions 6 through 40 are shared with the Pods schema.
+  {
+    version: 41,
+    name: 'event-cursor-and-durable-message-delivery',
+    up: `
+      CREATE TABLE IF NOT EXISTS event_cursor (id INTEGER PRIMARY KEY CHECK(id = 1), seq INTEGER NOT NULL);
+      INSERT OR IGNORE INTO event_cursor SELECT 1, coalesce(max(event_seq), 0) FROM events;
+      CREATE TRIGGER IF NOT EXISTS advance_event_cursor AFTER INSERT ON events
+      WHEN NEW.event_seq IS NOT NULL BEGIN
+        UPDATE event_cursor SET seq = max(seq, NEW.event_seq) WHERE id = 1;
+      END;
+
+      CREATE TABLE IF NOT EXISTS message_delivery (
+        message_id TEXT PRIMARY KEY REFERENCES messages(message_id) ON DELETE CASCADE,
+        session_id TEXT NOT NULL,
+        notified INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS pending_notifications ON message_delivery(session_id, notified);
+      INSERT OR IGNORE INTO message_delivery (message_id, session_id, notified)
+        SELECT m.message_id, e.session_id, max(e.type = 'MessageDelivered')
+        FROM events e JOIN messages m ON m.message_id = json_extract(e.payload, '$.message_id')
+        WHERE e.type IN ('AgentMessage', 'MessageDelivered') AND json_valid(e.payload)
+        GROUP BY m.message_id, e.session_id;
+      INSERT OR IGNORE INTO message_delivery (message_id, session_id)
+        SELECT m.message_id, t.session_id FROM messages m JOIN tasks t ON t.task_id = m.task_id;
+    `,
+  },
 ]

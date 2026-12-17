@@ -259,21 +259,32 @@ async function assertExpectedFileVersion(filePath: string, expected: FileVersion
 }
 
 /** Serialize, stage and atomically publish a context-authorized file write. */
-export async function atomicWriteFile(filePath: string, content: string, context?: ToolExecutionContext, expectedFileVersion = context?.expectedFileVersion): Promise<string> {
+export async function atomicWriteFile(filePath: string, content: string | Uint8Array, context?: ToolExecutionContext, expectedFileVersion = context?.expectedFileVersion): Promise<string> {
   if (!expectedFileVersion) throw new Error('Write requires an expected file version')
   const safePath = await resolveSafePath(filePath, context)
-  if (await isWorkspaceWorkflowFile(path.resolve(context?.workspacePath ?? process.cwd()), safePath)) parseWorkflowSource(content)
+  if (await isWorkspaceWorkflowFile(path.resolve(context?.workspacePath ?? process.cwd()), safePath)) parseWorkflowSource(typeof content === 'string' ? content : new TextDecoder('utf-8', { fatal: true }).decode(content))
   const lease = await acquireFileLease(`file:${safePath}`, { sessionId: context?.sessionId, taskId: context?.taskId }, context?.signal)
   let temporary: string | undefined
   try {
     assertExecutionActive(context)
     await fs.mkdir(path.dirname(safePath), { recursive: true })
-    let mode = 0o600
-    try { mode = (await fs.stat(safePath)).mode } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    const stagePath = path.join(path.dirname(safePath), `.${path.basename(safePath)}.${process.pid}.${randomUUID()}.tmp`)
+    const stage = await fs.open(stagePath, 'wx', 0o600)
+    temporary = stagePath
+    try {
+      await stage.writeFile(content, { encoding: 'utf8', signal: context?.signal })
+      // Creation applies umask. Restore ordinary permission bits on replacements only,
+      // without carrying privilege bits over to the new contents.
+      if (expectedFileVersion.exists && process.platform !== 'win32') {
+        const target = await fs.stat(safePath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+          return null // The version check below reports a concurrent deletion.
+        })
+        if (target) await stage.chmod(target.mode & 0o777)
+      }
+    } finally {
+      await stage.close()
     }
-    temporary = path.join(path.dirname(safePath), `.${path.basename(safePath)}.${process.pid}.${randomUUID()}.tmp`)
-    await fs.writeFile(temporary, content, { encoding: 'utf8', mode, signal: context?.signal })
     assertExecutionActive(context)
     if (await resolveSafePath(safePath, context) !== safePath) throw new Error('Write target changed during authorization')
     assertExecutionActive(context)
@@ -291,7 +302,7 @@ export async function atomicWriteFile(filePath: string, content: string, context
       await fs.rename(temporary, safePath)
       temporary = undefined
     }
-    const contentHash = createHash('sha256').update(Buffer.from(content, 'utf8')).digest('hex')
+    const contentHash = createHash('sha256').update(content).digest('hex')
     await context?.onFileWriteCommitted?.(safePath, { exists: true, hash: contentHash })
     if (context?.taskId && context.effectId && context.markEffectOutcome) {
       const pathHash = createHash('sha256').update(safePath).digest('hex')

@@ -64,14 +64,14 @@ const AGENTS = [
 ];
 
 const PERMS = [
-  ["permissions.allow", "string[]", "Rules like Shell(git status). No pattern means every use."],
+  ["permissions.allow", "string[]", "User only. A rule such as Shell(git status) matches a command. A bare tool name matches all uses."],
   ["permissions.deny", "string[]", "Refusals. Cannot be suppressed at a narrower level."],
   ["permissions.suppress", "string[]", "Exact inherited allow rules to disable here."],
-  ["permissions.autoApproveLowRisk", "boolean", "Approve anything that matched no risk rule."],
-  ["risk.enabled", "boolean", "false keeps high rules and silences medium ones."],
-  ["risk.rules", "RiskRule[]", "Override defaults by id, or append new ids."],
-  ["risk.thresholds.largeFileLines", "number (100)", "Lines that make an overwrite large."],
-  ["risk.thresholds.burstCount", "number (3)", "Writes in succession that count as a burst."],
+  ["permissions.autoApproveLowRisk", "boolean", "User only. Skip a rules prompt for low-risk calls. Denials still apply."],
+  ["risk.enabled", "boolean", "Only User can disable medium checks. High-risk checks stay active."],
+  ["risk.rules", "RiskRule[]", "User can customize rules by ID. Workspaces can add new IDs."],
+  ["risk.thresholds.largeFileLines", "number (100)", "Lines that make an overwrite large. Workspaces can lower the threshold."],
+  ["risk.thresholds.burstCount", "number (3)", "Writes that count as a burst. Workspaces can lower the threshold."],
 ];
 
 const COMPACT = [
@@ -85,7 +85,7 @@ const COMPACT = [
 
 const GIT = [
   ["git.checkpoint", "boolean", "Snapshot a file before a built-in mutating file tool changes it."],
-  ["git.worktree", "'off' | 'ask' | 'auto'", "Whether risky work is isolated into a worktree."],
+  ["git.worktree", "'off' | 'ask' | 'auto'", "How Build and Auto choose a Git checkout."],
   ["git.branchPattern", "string", "Default deepseek/{slug}-{shortId}. Sanitized after substitution."],
   ["git.reviewDiff", "boolean", "Show a consolidated diff at end of turn."],
   ["git.verifyAfterEdit", "boolean", "Offer the detected project test command after changed files."],
@@ -109,7 +109,7 @@ const INTERFACE = [
 const REST = [
   ["memory.enabled", "boolean", "Whether the agent may persist memory."],
   ["memory.scope", "'user' | 'project'", "Where memory is written."],
-  ["sessions.retention", "number", "How many sessions to keep."],
+  ["sessions.retention", "number", "User only. Number of saved sessions to retain across projects."],
   ["sessions.autoResume", "'off' | 'project-last'", "Resume the last session for this project on launch."],
   ["lsp.servers", "LspServerSettings[]", "name, command, args, extensions, languageId."],
   ["lsp.timeoutMs", "number", "Language-server request timeout."],
@@ -279,15 +279,14 @@ export default function Settings() {
           <KeyTable rows={PROVIDER} cols={["Key", "Type", "Meaning"]} />
           <CodeBlock lang="json">{`{ "provider": { "name": "bedrock", "region": "us-east-1", "profile": "work" } }`}</CodeBlock>
           <p>
-            Note what is <b>not</b> here: secrets. The setup flow stores a DeepSeek API key and Vertex
-            credential-file path in private <code className="inline">~/.deepseek/config.json</code>; DeepSeek
-            and AWS credentials may also come from supported environment variables. Never put them in project
-            settings designed to be committed. See{" "}
-            <a href="/docs/env-vars">Environment variables</a>.
+            Choose the destination before entering a key. Setup saves named profiles in
+            <code className="inline"> ~/.deepseek/provider-profiles.json</code>. Changing an endpoint
+            requires entering its key again. An environment-only key stays in memory.
           </p>
           <p>
-            <code className="inline">provider.endpoint</code> takes priority over{" "}
-            <code className="inline">DEEPSEEK_BASE_URL</code> — an explicit setting beats an ambient variable.
+            Provider selection and routing are User settings. Project and Local files can set the
+            connection-test timeout. Named profiles use their own destinations. See{" "}
+            <a href="/docs/env-vars">Environment variables</a> for the fallback when no profile is active.
           </p>
         </section>
 
@@ -363,9 +362,11 @@ export default function Settings() {
           <h2><span className="anchor">#</span>git</h2>
           <KeyTable rows={GIT} cols={["Key", "Type", "Meaning"]} />
           <p>
-            <code className="inline">git.worktree</code> has three values rather than a boolean, and the middle
-            one is the useful one: <code className="inline">ask</code> offers isolation for risky work instead of
-            always or never creating a worktree.
+            With <code className="inline">git.worktree</code> set to <code className="inline">ask</code>,
+            Build and Auto ask where to work before a request reaches the model. Press <b>n</b> to use this
+            folder once, <b>c</b> for the open chat, or <b>y</b> to isolate. Set the policy to{" "}
+            <code className="inline">auto</code> to start in a separate worktree or{" "}
+            <code className="inline">off</code> to stay in the current folder.
           </p>
           <p>
             <code className="inline">git.branchPattern</code> is substituted with{" "}

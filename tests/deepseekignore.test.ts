@@ -363,3 +363,18 @@ describe('Grep', () => {
     expect(javascriptExplicitInclude).not.toContain('PRIVATE_GREP_CANARY')
   })
 })
+
+it('does not append ignore rules through a workspace link', () => {
+  const original = path.join(root, 'unrelated.txt')
+  const ignore = path.join(root, IGNORE_FILE_NAME)
+  fs.writeFileSync(original, 'keep this file intact\n')
+  fs.linkSync(original, ignore)
+  expect(() => writeIgnoreDefaults(root)).toThrow('regular file')
+  expect(fs.readFileSync(original, 'utf8')).toBe('keep this file intact\n')
+  if (process.platform !== 'win32') {
+    fs.unlinkSync(ignore)
+    fs.symlinkSync(original, ignore)
+    expect(() => writeIgnoreDefaults(root)).toThrow('regular file')
+    expect(fs.readFileSync(original, 'utf8')).toBe('keep this file intact\n')
+  }
+})

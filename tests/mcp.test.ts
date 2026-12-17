@@ -243,9 +243,9 @@ describe('Agent MCP reloads', () => {
       chat: { completions: { create: (body: { stream?: boolean }) => {
         if (!body.stream) return Promise.resolve({ choices: [{ message: { content: '{"kind":"none","fact":""}' } }] })
         if (++requests === 1) return (async function* () {
-          yield { choices: [{ delta: { tool_calls: [{ index: 0, id: 'mcp-denied-call', function: { name: tool.name, arguments: '{"value":"x"}' } }] } }] }
+          yield { choices: [{ finish_reason: 'tool_calls', delta: { tool_calls: [{ index: 0, id: 'mcp-denied-call', function: { name: tool.name, arguments: '{"value":"x"}' } }] } }] }
         })()
-        return (async function* () { yield { choices: [{ delta: { content: 'done' } }] } })()
+        return (async function* () { yield { choices: [{ finish_reason: 'stop', delta: { content: 'done' } }] } })()
       } } },
     }
     const results: string[] = []

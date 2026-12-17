@@ -347,6 +347,7 @@ async function readOne(path: string, args: Record<string, unknown>, context: Par
     const start0 = startChar === undefined ? startLine - 1 : content.slice(0, startChar).split('\n').length - 1
     const effectiveStart = Math.min(Math.max(0, start0), total)
     const effectiveEnd = Math.min(startChar === undefined ? endLine : effectiveStart + DEFAULT_MAX_LINES, total)
+    if (effectiveStart >= effectiveEnd) return { output: 'End of file (' + total + ' lines total)', filePath }
     const width = String(effectiveEnd).length
     const header = `[${filePath}  ${total} lines total  showing ${effectiveStart + 1}–${effectiveEnd}]\n`
     const firstPrefix = `${String(effectiveStart + 1).padStart(width, ' ')}  `
@@ -365,6 +366,9 @@ async function readOne(path: string, args: Record<string, unknown>, context: Par
       if (available < rest.length) {
         const shown = rest.slice(0, safeGraphemeEnd(rest, Math.max(0, available)))
         const nextOffset = lineStart + lineOffset + shown.length
+        if (nextOffset <= (startChar ?? (lineIndex === effectiveStart ? lineStart : -1))) {
+          return { output: 'Error: a single Unicode grapheme exceeds the read budget', filePath }
+        }
         const marker = `\n[truncated at start_char=${nextOffset}; continue with start_char=${nextOffset}]`
         const truncated = output + rowPrefix + shown + marker
         return { output: truncated.slice(0, safeGraphemeEnd(truncated, budget)), filePath, version, bytesCaptured }

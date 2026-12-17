@@ -9,6 +9,18 @@ export interface TextPosition { line: number; character: number }
 export interface TextEdit { range: { start: TextPosition; end: TextPosition }; newText: string }
 const stamp = (value: BigIntStats) => [value.dev, value.ino, value.mode, value.size, value.mtimeNs, value.ctimeNs].join(':')
 
+/** Reject malformed byte sequences instead of rewriting them as replacement characters. */
+export function decodeTextFile(bytes: Uint8Array) {
+  if (bytes.includes(0)) throw new Error('Cannot edit a binary file.')
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
+  catch { throw new Error('Cannot edit a file with invalid UTF-8.') }
+}
+
+export function isValidText(text: string) {
+  // In Unicode mode a valid surrogate pair is a single code point outside this range.
+  return !/[\u0000\uD800-\uDFFF]/u.test(text)
+}
+
 /** Read a bounded UTF-8 snapshot without stripping its BOM or following a replaced final symlink. */
 export async function readTextDocument(file: string, context?: ToolExecutionContext) {
   assertExecutionActive(context)
@@ -54,7 +66,7 @@ export function applyTextEdits(source: string, input: unknown) {
   const entries = input.map((value: any, index) => {
     if (!value || typeof value.newText !== 'string' || !value.range || 'annotationId' in value) throw new Error('Invalid or annotated text edit')
     if (Buffer.byteLength(value.newText) > MAX_TEXT_DOCUMENT_BYTES) throw new Error('Text edit replacement exceeds supported file limits')
-    if (value.newText.includes('\0') || Buffer.from(value.newText, 'utf8').toString('utf8') !== value.newText) throw new Error('Text edit replacement is not valid UTF-8 text')
+    if (!isValidText(value.newText)) throw new Error('Text edit replacement is not valid UTF-8 text')
     const start = offset(value.range.start), end = offset(value.range.end)
     if (end < start) throw new Error('Text edit range is reversed')
     const newText = crlf ? value.newText.replace(/\r?\n/g, '\r\n') : value.newText

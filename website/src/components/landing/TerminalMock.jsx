@@ -179,7 +179,7 @@ export default function TerminalMock() {
           {thinkingFinal && !finished && <div className="tm-running"><span className="tm-spinner">{SPINNER[spinnerTick % SPINNER.length]}</span>Preparing the summary... <i>· Ctrl+C to cancel</i></div>}
 
           {finished && <>
-            <div className="tm-work-truncated">Work truncated (ctrl+o to expand)</div>
+            <div className="tm-work-truncated">Work collapsed (ctrl+o to expand)</div>
             <div className="tm-assistant"><span>◆</span> Done. I built a FastAPI CSV analyzer with a small upload page, then ran <code>python3 -m py_compile main.py</code> successfully.</div>
             <div className="tm-wave">&nbsp;&nbsp;∿∿ {elapsed}s · {TOOLS.length} tools {"∿".repeat(48)}</div>
           </>}

@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useContext, useState, useRef } from 'react'
+import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js'
 import useInput from '../../ink/hooks/use-input.js'
 import type { Key } from '../../ink/events/input-event.js'
 import { MarkdownText } from '../messages/MarkdownText.js'
-import ScrollBox from '../../ink/components/ScrollBox.js'
+import ScrollBox, { type ScrollBoxHandle } from '../../ink/components/ScrollBox.js'
 import Box from '../../ink/components/Box.js'
 import Text from '../../ink/components/Text.js'
 import { getThemeColors, type ThemeName } from '../theme.js'
@@ -31,10 +32,16 @@ export function PlanApprovalPrompt({ planContent, planSummary, theme, onDecide }
   const [selected, setSelected] = useState(0)
   const [feedbackText, setFeedbackText] = useState('')
 
-  const scrollHeight = Math.min(20, Math.max(6, (process.stdout.rows ?? 24) - 10))
+  const scroll = useRef<ScrollBoxHandle | null>(null)
+  const size = useContext(TerminalSizeContext)
+  const rows = size?.rows ?? process.stdout.rows ?? 24
+  const compact = rows < 24 || (size?.columns ?? process.stdout.columns ?? 80) < 64
+  const scrollHeight = Math.min(20, Math.max(1, rows - (compact ? 6 : 17)))
 
   useInput((input: string, key: Key) => {
+    if (key.pageDown || key.pageUp) { scroll.current?.scrollBy(key.pageDown ? 3 : -3); return }
     if (phase === 'select') {
+      if (key.isPasted) return
       if (key.ctrl && input === 'c') {
         onDecide({ approved: false, aborted: true })
         return
@@ -67,6 +74,20 @@ export function PlanApprovalPrompt({ planContent, planSummary, theme, onDecide }
     }
   })
 
+  if (compact) return <Box flexDirection="column" paddingX={1}>
+    <Text color={colors.primary} bold wrap="truncate-end">Plan{planSummary ? ' · ' + planSummary : ''}</Text>
+    <ScrollBox ref={scroll} height={scrollHeight} flexDirection="column">
+      <MarkdownText content={planContent} theme={theme} />
+    </ScrollBox>
+    {phase === 'select' ? <>
+      <Text>{selected === 0 ? '›' : ' '} y Accept   {selected === 1 ? '›' : ' '} n Feedback</Text>
+      <Text color={colors.textDim}>PgUp/Dn read · Esc abort</Text>
+    </> : <>
+      <Text wrap="truncate-start">{feedbackText}█</Text>
+      <Text color={colors.textDim}>Enter send · Esc back</Text>
+    </>}
+  </Box>
+
   return (
     <Box flexDirection="column" marginTop={1} marginBottom={1}>
       {planSummary && (
@@ -78,7 +99,7 @@ export function PlanApprovalPrompt({ planContent, planSummary, theme, onDecide }
       <Box border borderStyle="rounded" borderColor={colors.primary} paddingLeft={2} paddingRight={2} flexDirection="column">
         <Text color={colors.primary}>{'◆ Plan'}</Text>
         <Box marginTop={1}>
-          <ScrollBox height={scrollHeight} flexDirection="column" width="100%">
+          <ScrollBox ref={scroll} height={scrollHeight} flexDirection="column" width="100%">
             <MarkdownText content={planContent} theme={theme} />
           </ScrollBox>
         </Box>
@@ -99,7 +120,7 @@ export function PlanApprovalPrompt({ planContent, planSummary, theme, onDecide }
             ))}
           </Box>
           <Box marginLeft={2}>
-            <Text color={colors.textDim}>{'  ↑↓ navigate  ·  Enter confirm  ·  y/n shortcuts  ·  Ctrl+C abort'}</Text>
+            <Text color={colors.textDim}>{'  PgUp/Dn read · ↑↓ choose · Enter · Esc abort'}</Text>
           </Box>
         </>
       )}

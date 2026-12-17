@@ -17,9 +17,9 @@ const COMMANDS = [
   ["/worktree or /worktree create", "Create a worktree with a generated name and a fresh branch, then enter it."],
   ["/worktree list", "List every directory under .deepseek/worktrees/."],
   ["/worktree enter <name>", "Switch into an existing worktree."],
-  ["/worktree exit", "Leave and remove the worktree (refuses if dirty)."],
+  ["/worktree exit", "Remove this chat’s clean checkout. Ignored files and uncommitted changes block removal."],
   ["/worktree exit keep", "Leave but preserve the worktree on disk."],
-  ["/worktree status", "Show the tracked active worktree, if any."],
+  ["/worktree status", "Show the worktree attached to this chat, if any."],
   ["/wt", "Alias for /worktree."],
 ];
 
@@ -30,7 +30,7 @@ const INFO_FIELDS = [
   ["createdAt", "ISO timestamp. For listed worktrees this is the directory birthtime."],
   ["isGitWorktree", "Whether a .git entry exists inside. Always true for worktrees created here."],
   ["branch", "The branch created with -b, when applicable."],
-  ["sessionId", "The session that created it, so the orchestrator can reclaim its own."],
+  ["sessionId", "The chat that controls this interactive checkout."],
 ];
 
 const RAILS = [
@@ -42,7 +42,7 @@ const RAILS = [
   [
     "Dirty-tree refusal",
     "git status --porcelain=v1",
-    "Removal aborts if the worktree has uncommitted changes. The worktree is preserved and the error says so.",
+    "Removal stops when the checkout contains uncommitted changes or ignored files, even when Git normally hides them.",
   ],
   [
     "Unique-name retry",
@@ -57,10 +57,9 @@ const RAILS = [
 ];
 
 const RECOVERY = [
-  ["Worktree has uncommitted changes", "Commit or stash inside it, then /worktree exit. Or use exit keep and deal with it later."],
-  ["Directory exists but git does not know it", "Run git worktree prune from the project root, then remove the directory."],
-  ["Removed the directory by hand", "git worktree prune cleans the dangling administrative entry."],
-  ["State file points at a missing worktree", "Delete .deepseek/worktree-state.json; it is rebuilt from an empty state."],
+  ["Local changes or ignored files", "Use /worktree exit keep. Inspect the checkout with git status --ignored before deciding what to do."],
+  ["Another chat owns the worktree", "Open the owning chat and use /worktree exit keep before entering the checkout from another chat."],
+  ["State file is unreadable", "Back up .deepseek/worktree-state.json. Compare it with git worktree list and repair the affected path or invalid JSON."],
   ["Legacy copied worktree", "Removal is refused by design. Inspect it and delete manually."],
 ];
 
@@ -187,8 +186,10 @@ Worktree "swift-fox" removed.`}</CodeBlock>
         <section id="state">
           <h2><span className="anchor">#</span>Worktree state</h2>
           <p>
-            <code className="inline">.deepseek/worktree-state.json</code> tracks one active worktree and a
-            history of previous ones:
+            Each chat can have its own active worktree. The project file
+            <code className="inline"> .deepseek/worktree-state.json</code> records the most recent checkout
+            in <code className="inline">active</code> and the other active chats in
+            <code className="inline"> otherActive</code>.
           </p>
           <CodeBlock lang="json">{`{
   "active": {
@@ -200,7 +201,8 @@ Worktree "swift-fox" removed.`}</CodeBlock>
     "branch": "deepseek/swift-fox-a91c3f",
     "sessionId": "9f2a1c4b"
   },
-  "history": [ /* previously active worktrees */ ]
+  "otherActive": [],
+  "history": []
 }`}</CodeBlock>
           <div className="doc-table-wrap">
             <table className="doc-table">
@@ -218,10 +220,11 @@ Worktree "swift-fox" removed.`}</CodeBlock>
             </table>
           </div>
           <p>
-            Entering a new worktree pushes the current one onto <code className="inline">history</code> rather
-            than discarding it. The state is <b>bookkeeping, not truth</b> — a missing or corrupt file falls
-            back to an empty state, and <code className="inline">/worktree list</code> reads the actual
-            directory rather than the file. Delete it if it gets out of sync.
+            Run <code className="inline">deepseek --resume SESSION_ID</code> from the project root to
+            reopen a chat in its active checkout. The conversation stays with the project even after you
+            leave the checkout. Switching worktrees in the same chat moves the previous record to history.
+            Two chats can use separate checkouts. Release a checkout with <code className="inline">/worktree exit keep</code>
+            before entering it from another chat. The CLI leaves invalid state files untouched.
           </p>
           <Note>
             This file is runtime state. Add it to <code className="inline">.gitignore</code> along with{" "}
@@ -256,7 +259,7 @@ Worktree "swift-fox" removed.`}</CodeBlock>
             the worktrees directory could otherwise point anywhere on disk, and the removal would follow it.
           </p>
           <CodeBlock lang="text">{`> /worktree exit
-Error: Worktree "swift-fox" has uncommitted changes and was preserved.`}</CodeBlock>
+Error: Worktree "swift-fox" has uncommitted changes or ignored files. Use /worktree exit keep to preserve them.`}</CodeBlock>
           <p>
             The dirty-tree refusal is the rail you will meet most often, and it is not overridable by a flag.
             Commit, stash, or exit with <code className="inline">keep</code> — but the tool will not delete
@@ -304,9 +307,9 @@ Error: Worktree "swift-fox" has uncommitted changes and was preserved.`}</CodeBl
             permission profile is defined against.
           </p>
           <p>
-            Task-worktree cleanup is an orchestration operation, not <code className="inline">/worktree exit</code>.
-            It has its own integration and preservation rules, so do not assume interactive worktree state
-            describes worker workspaces.
+            Worker integration compares the current checkout with its original commit. If a worker creates
+            a commit, integration stops for review. Cleanup preserves ignored files, distinct staged versions,
+            and checkouts whose HEAD changed. Use the path in the reported conflict to inspect the work.
           </p>
         </section>
 
@@ -319,17 +322,19 @@ Created worktree "keen-hawk" on branch deepseek/keen-hawk-2b7e04
 # 2. work normally — every edit lands in the worktree
 > refactor the auth module to use the new token store
 
-# 3a. it worked: commit and merge from the project root
+# 3. return to the project while keeping the checkout
 > /worktree exit keep
-$ git merge deepseek/keen-hawk-2b7e04
 
-# 3b. it did not: discard everything
-$ git -C .deepseek/worktrees/keen-hawk reset --hard
-> /worktree exit
-Worktree "keen-hawk" removed.`}</CodeBlock>
+# 4. inspect all local work in a terminal
+$ git -C .deepseek/worktrees/keen-hawk status --ignored
+$ git -C .deepseek/worktrees/keen-hawk diff`}</CodeBlock>
           <p>
-            Step 3b is the point of the whole feature. There is no partial state to reason about and no undo
-            stack to replay — the experiment simply stops existing.
+            A new checkout starts at the project’s last commit. Local edits stay in the original directory.
+            Press <b>n</b> to use the current folder once or <b>c</b> to keep it for this open chat.
+            The choice resets when you clear or reopen the chat, change folders or exit a worktree.
+            Tool approvals still apply. Use <code className="inline">/worktree create</code> to isolate
+            subsequent changes. Commit any
+            edits you intend to merge from the worktree before merging its branch.
           </p>
         </section>
 

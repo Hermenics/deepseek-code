@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import useInput from '../../ink/hooks/use-input.js'
 import Box from '../../ink/components/Box.js'
+import { ActionBox } from '../design-system/ActionBox.js'
 import Text from '../../ink/components/Text.js'
 import { getFixedAgent, isFixedAgent } from '../../tools/SubAgent/fixedAgents.js'
 import type { WorkflowRun } from '../../workflows/types.js'
@@ -296,6 +297,7 @@ export interface ActivityFooterProps {
   taskDecorations?: ReadonlyMap<string, string>
   theme?: ThemeName
   mainLabel?: string
+  viewport?: { columns: number; rows: number; cwd: string }
 }
 
 /**
@@ -305,7 +307,7 @@ export interface ActivityFooterProps {
  */
 export function ActivityFooter({
   agents, workflows, open, onClose, onOpenWorkflow, onOpenSubagent, onSelectMain, onTaskAction, onWorkflowAction,
-  canControlWorkflow = () => true, taskDecorations, theme = 'dark', mainLabel = 'main',
+  canControlWorkflow = () => true, taskDecorations, theme = 'dark', mainLabel = 'main', viewport,
 }: ActivityFooterProps) {
   const colors = getThemeColors(theme)
   useClock()
@@ -317,7 +319,7 @@ export function ActivityFooter({
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [detail, setDetail] = useState(false)
   const [feedback, setFeedback] = useState('')
-  const columns = Math.max(20, (process.stdout.columns ?? 80) - 4)
+  const columns = Math.max(20, (viewport?.columns ?? process.stdout.columns ?? 80) - 4)
   const report = (operation: Promise<string>) => void operation.then(setFeedback).catch(error => setFeedback((error as Error).message))
   const activityKey = (item: ActivityItem): string => `${item.kind}:${item.id}`
   const selected = selectedKey == null ? -1 : items.findIndex(item => activityKey(item) === selectedKey)
@@ -327,6 +329,19 @@ export function ActivityFooter({
     if (!items.length) onClose()
     else if (selectedKey != null && selected < 0) setSelectedKey(activityKey(items[0]!))
   }, [items.length, onClose, open, selected, selectedKey])
+
+  const inspect = (item: ActivityItem) => {
+    if (item.kind === 'workflow') onOpenWorkflow(item.run.runId)
+    else if (item.kind === 'agent' && onOpenSubagent) onOpenSubagent(item.agent.id)
+    else setDetail(true)
+  }
+  const stop = (item: ActivityItem) => {
+    if (item.kind === 'workflow' && !item.controllable) {
+      setFeedback('Workflow is read-only in another session.')
+      return
+    }
+    report(item.kind === 'workflow' ? onWorkflowAction(item.id, 'stop') : onTaskAction(item.id, 'cancel'))
+  }
 
   useInput((input, key, event) => {
     event.stopImmediatePropagation()
@@ -354,31 +369,9 @@ export function ActivityFooter({
       if (key.return) onSelectMain?.()
       return
     }
-    if (key.return) {
-      if (!detail) {
-        if (item.kind === 'workflow') onOpenWorkflow(item.run.runId)
-        // Enter on an agent opens the subagent chat (Claude Code behavior).
-        // The detail view stays reachable via 'v' below, and via the
-        // setDetail fallback for consumers that don't wire onOpenSubagent.
-        else if (item.kind === 'agent') {
-          if (onOpenSubagent) onOpenSubagent(item.agent.id)
-          else setDetail(true)
-        }
-      }
-      return
-    }
+    if (key.return && !detail) return inspect(item)
     if (input === 'v' && item.kind === 'agent') { setDetail(true); return }
-    if (input === 'x' && (item.active || item.kind === 'workflow')) {
-      if (item.kind === 'workflow' && !item.controllable) {
-        setFeedback('Workflow is read-only in another session.')
-        return
-      }
-      const operation = item.kind === 'workflow'
-        ? onWorkflowAction(item.id, 'stop')
-        : onTaskAction(item.id, 'cancel')
-      report(operation)
-      return
-    }
+    if (input === 'x' && (item.active || item.kind === 'workflow')) return stop(item)
     if (input === 'p' && item.kind === 'workflow' && item.controllable && item.run.status === 'running') {
       report(onWorkflowAction(item.id, 'pause'))
       return
@@ -391,11 +384,47 @@ export function ActivityFooter({
   }, { isActive: open })
 
   if (!items.length) return null
+  if (open && viewport && !detail) {
+    const { rows, cwd } = viewport
+    const page = getActivityWindow(items, Math.max(1, Math.min(10, Math.floor((rows - 14) / 2))), selected)
+    const item = items[selected]
+    return <Box flexDirection="column" paddingX={3} paddingTop={1}>
+      <Box justifyContent="space-between">
+        <Box flexShrink={1}><Text color={colors.textDim} wrap="truncate-start">{cwd}</Text><Text bold>   Agents</Text></Box>
+        <ActionBox onClick={onClose}><Text color={colors.textDim}>Esc back</Text></ActionBox>
+      </Box>
+      <ActionBox marginTop={1} onClick={onSelectMain}>
+        <Text color={item ? colors.textDim : colors.primary}>{item ? '   ' : '›  '}{mainLabel}</Text>
+      </ActionBox>
+      {page.rows.map(row => (
+        <ActionBox key={activityKey(row)} marginTop={1} justifyContent="space-between"
+          backgroundColor={row === item ? colors.selectionBg : undefined}
+          onClick={() => { setFeedback(''); setSelectedKey(activityKey(row)) }}>
+          <Box flexShrink={1}><Text wrap="truncate-end" color={row === item ? colors.text : colors.textDim}>
+            {row === item ? '›  ' : '   '}{row.description || row.label}
+          </Text></Box>
+          <Text color={row.active ? colors.info : row.status === 'done' ? colors.success : colors.textDim}>{'  ' + row.status}</Text>
+        </ActionBox>
+      ))}
+      <Box marginY={1}><Text color={colors.rule}>{'─'.repeat(Math.max(1, columns - 2))}</Text></Box>
+      {item && <>
+        <Text bold color={colors.primary} wrap="truncate-end">{item.label}</Text>
+        <Text wrap="truncate-end">{item.kind === 'agent' ? taskDecorations?.get(item.id) ?? item.agent.lastToolInfo ?? item.agent.result ?? item.agent.error ?? item.description : item.description}</Text>
+        <Box marginTop={1} gap={2}>
+          <ActionBox onClick={() => inspect(item)}><Text color={colors.info}>{item.kind === 'workflow' ? '[ Open workflow ]' : '[ Open transcript ]'}</Text></ActionBox>
+          {item.kind === 'agent' && <ActionBox onClick={() => setDetail(true)}><Text color={colors.textDim}>[ Details ]</Text></ActionBox>}
+          {item.active && (item.kind !== 'workflow' || item.controllable) && <ActionBox onClick={() => stop(item)}><Text color={colors.warning}>[ Stop ]</Text></ActionBox>}
+        </Box>
+      </>}
+      <Box marginTop={1}><Text color={colors.textDim} wrap="truncate-end">{feedback || buildActionHint(item)}</Text></Box>
+    </Box>
+  }
   if (open && detail && selected >= 0) {
     const safeIndex = Math.min(selected, items.length - 1)
     const item = items[safeIndex]!
     return (
       <Box flexDirection="column" paddingLeft={2}>
+        <ActionBox onClick={() => setDetail(false)}><Text color={colors.primary}>‹ Back</Text></ActionBox>
         {detailLines(item, now).map((line, index) => (
           <Text key={`${item.id}-${index}`} color={index === 0 ? colors.primary : colors.textDim}>{truncate(line, columns)}</Text>
         ))}

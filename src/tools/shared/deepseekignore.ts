@@ -7,13 +7,12 @@ import { escapesRoot } from '../../utils/pathContainment.js'
 
 /** Name of the ignore file read from the workspace root. */
 export const IGNORE_FILE_NAME = '.deepseekignore'
-const IGNORE_PROMPT_STATE_FILE = 'ignore-prompts.json'
 
 /**
  * Recommended defaults — the directories that used to be hard-coded across
  * the tools (BLOCKED_DIRS + grep/glob extras). When no .deepseekignore
  * exists these apply in memory, so a project is protected out of the box;
- * the TUI offers to materialize them into the file (see ignoreFileStatus).
+ * the /ignore command can write them into the file (see ignoreFileStatus).
  */
 export const DEFAULT_IGNORE_LINES: string[] = [
   '# Directories DeepSeek Code ignores by default',
@@ -69,7 +68,6 @@ interface CacheEntry {
 // Cache per workspace root. Synchronous fs on purpose: the file is tiny, read
 // once per mtime change, and sync keeps isPathIgnored usable from sync code.
 const cache = new Map<string, CacheEntry>()
-const promptedIgnoreRoots = new Set<string>()
 
 /** Build (or reuse, keyed by root and file mtime) the ignore matcher: the .deepseekignore content if present, otherwise DEFAULT_IGNORE_LINES, plus the SAFETY_LINES that are always applied. */
 function loadMatcher(root: string): CacheEntry {
@@ -174,12 +172,10 @@ export interface IgnoreFileStatus {
  */
 export function ignoreFileStatus(root: string): IgnoreFileStatus {
   const filePath = path.join(root, IGNORE_FILE_NAME)
-  let content: string
-  try {
-    content = fs.readFileSync(filePath, 'utf8')
-  } catch {
-    return { exists: false, missingDefaults: DEFAULT_IGNORE_LINES.filter((l) => !l.startsWith('#')) }
-  }
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false })
+  if (!stat) return { exists: false, missingDefaults: DEFAULT_IGNORE_LINES.filter(line => !line.startsWith('#')) }
+  if (!stat.isFile() || stat.nlink !== 1) throw new Error('The ignore file must be a regular file without links.')
+  const content = fs.readFileSync(filePath, 'utf8')
   const present = new Set(
     content.split('\n').map((line) => line.trim().replace(/\/$/, '')).filter(Boolean),
   )
@@ -187,42 +183,6 @@ export function ignoreFileStatus(root: string): IgnoreFileStatus {
     .filter((line) => !line.startsWith('#'))
     .filter((line) => !present.has(line.replace(/\/$/, '')))
   return { exists: true, missingDefaults: missing }
-}
-
-/** Global `~/.deepseek/ignore-prompts.json` recording which workspaces were already asked about materializing the defaults. */
-function ignorePromptStatePath(): string {
-  return path.join(homedir(), '.deepseek', IGNORE_PROMPT_STATE_FILE)
-}
-
-/** Remembers the answer to the materialization prompt once per workspace. */
-export function shouldOfferIgnoreDefaults(root: string): boolean {
-  const workspace = path.resolve(root)
-  if (promptedIgnoreRoots.has(workspace)) return false
-  try {
-    const state = JSON.parse(fs.readFileSync(ignorePromptStatePath(), 'utf8')) as Record<string, unknown>
-    const prompted = state[workspace] === true
-    if (prompted) promptedIgnoreRoots.add(workspace)
-    return !prompted
-  } catch {
-    return true
-  }
-}
-
-/** Record that this workspace was asked about the defaults, in memory and in the global state file. Write failures are swallowed; this process still won't ask again. */
-export function markIgnoreDefaultsPrompted(root: string): void {
-  const workspace = path.resolve(root)
-  promptedIgnoreRoots.add(workspace)
-  const filePath = ignorePromptStatePath()
-  let state: Record<string, unknown> = {}
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as unknown
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) state = parsed as Record<string, unknown>
-  } catch { /* initialize the state file */ }
-  state[workspace] = true
-  try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true })
-    fs.writeFileSync(filePath, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
-  } catch { /* harmless fallback: this process still will not ask again */ }
 }
 
 // ── Editor association ──────────────────────────────────────────────────────
@@ -400,15 +360,20 @@ export function writeIgnoreDefaults(root: string): string[] {
   if (status.exists && status.missingDefaults.length === 0) return []
   const filePath = path.join(root, IGNORE_FILE_NAME)
   if (!status.exists) {
-    fs.writeFileSync(filePath, DEFAULT_IGNORE_LINES.join('\n') + '\n', 'utf8')
+    fs.writeFileSync(filePath, DEFAULT_IGNORE_LINES.join('\n') + '\n', { flag: 'wx' })
   } else {
-    const current = fs.readFileSync(filePath, 'utf8')
-    const separator = current.endsWith('\n') || current.length === 0 ? '' : '\n'
-    fs.appendFileSync(
-      filePath,
-      `${separator}\n# Added by DeepSeek Code (previously built-in defaults)\n${status.missingDefaults.join('\n')}\n`,
-      'utf8',
-    )
+    const { O_RDWR, O_APPEND, O_NOFOLLOW, O_NONBLOCK } = fs.constants
+    const fd = fs.openSync(filePath, O_RDWR | O_APPEND | (O_NOFOLLOW ?? 0) | (O_NONBLOCK ?? 0))
+    try {
+      const stat = fs.fstatSync(fd)
+      const entry = fs.lstatSync(filePath)
+      if (!stat.isFile() || stat.nlink !== 1 || !entry.isFile() || entry.ino !== stat.ino || entry.dev !== stat.dev) {
+        throw new Error('The ignore file must be a regular file without links.')
+      }
+      const current = fs.readFileSync(fd, 'utf8')
+      const separator = current.endsWith('\n') || !current ? '' : '\n'
+      fs.appendFileSync(fd, `${separator}\n# Added by DeepSeek Code (previously built-in defaults)\n${status.missingDefaults.join('\n')}\n`)
+    } finally { fs.closeSync(fd) }
   }
   clearIgnoreCache()
   return status.missingDefaults

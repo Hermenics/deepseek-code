@@ -15,11 +15,19 @@ const TOC = [
 ];
 
 const SESSION_KEYS = [
+  ["? on an empty standard prompt", "Show your keyboard shortcuts. Esc returns to the prompt."],
+  ["/help", "Search command names and descriptions. Enter or a click inserts the command for review."],
+  ["Ctrl+G", "Open the queue. Use arrows to select, Enter to edit, Delete to remove or Esc to return."],
+  ["Ctrl+T", "Save the current draft or swap it with the saved draft, including attachments and cursor position"],
+  ["Ctrl+R", "Search conversation messages. Use arrows to browse matches. Esc clears the query, then closes search."],
+  ["Ctrl+L", "Return to the latest message while reading earlier output in fullscreen"],
+  ["F6 during shell approval", "Focus the shell request or return to the draft. Esc closes the review without deciding."],
+  ["v during numbered tool approval", "Inspect the request with arrows or Page Up and Page Down. Enter returns to the choices. Esc denies the request."],
   ["Ctrl+C", "Abort the running turn; pressed twice, exits the app"],
   ["Esc", "Abort the running turn; pressed twice with text, clears the input"],
-  ["Ctrl+D", "Open the latest diff fullscreen (DiffDialog)"],
+  ["Ctrl+D", "Inspect the latest recorded edit. Use /diff for Git changes. In wide terminals, f expands or splits the review and Esc returns to chat."],
   ["Ctrl+O", "Toggle full display mode for expanded reasoning and untruncated tool details"],
-  ["Left on an empty prompt", "Open the session command center to switch, start, rename or delete sessions"],
+  ["Left on an empty prompt", "Focus Chats on wide screens or open the full chat list"],
   ["Shift+Tab", "Cycle interaction mode: plan → review → build → auto"],
   ["Ctrl+Z / Ctrl+Shift+Z", "Undo / redo where Ctrl+Z is not reserved for Unix suspension"],
 ];
@@ -212,9 +220,9 @@ export default function Keybindings() {
         <section id="autocomplete">
           <h2><span className="anchor">#</span>Autocomplete</h2>
           <ul className="capabilities">
-            <li><b>Tab / →</b> — accept ghost text (command continuation, argument hint, or history entry) at end of line.</li>
+            <li><b>Tab</b> inserts a suggested reply for editing. Argument placeholders are hints.</li>
             <li><b>↑ / ↓</b> — navigate the command or file dropdown when it is open.</li>
-            <li><b>Tab / Enter</b> — select the highlighted command or file dropdown entry.</li>
+            <li><b>Tab or click</b> inserts a suggestion. Enter opens an exact menu command such as /model directly.</li>
           </ul>
         </section>
 

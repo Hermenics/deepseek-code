@@ -133,7 +133,8 @@ for (const operation of ['write', 'delete'] as const) {
     const realStat = fs.stat.bind(fs)
     let targetStatCalls = 0
     const statSpy = spyOn(fs, 'stat').mockImplementation((async (path: PathLike, ...args: any[]) => {
-      if (String(path) === file && ++targetStatCalls === (operation === 'write' ? 2 : 1)) {
+      // Final identity validation uses bigint stats. POSIX mode preservation adds a separate stat.
+      if (String(path) === file && args[0]?.bigint === true && ++targetStatCalls === 1) {
         if (operation === 'write') await fs.rename(file, preserved)
         await fs.writeFile(file, external, 'utf8')
       }
@@ -150,7 +151,7 @@ for (const operation of ['write', 'delete'] as const) {
         ? atomicWriteFile(file, 'Agent replacement\n', context)
         : atomicDeleteFile(file, context)
       await expect(commit).rejects.toThrow('File changed since it was read')
-      expect(targetStatCalls).toBe(operation === 'write' ? 2 : 1)
+      expect(targetStatCalls).toBe(1)
       expect(await readFile(file, 'utf8')).toBe(external)
       if (operation === 'write') expect(await readFile(preserved, 'utf8')).toBe(original)
       expect((await readdir(root)).sort()).toEqual(operation === 'write' ? ['previous.txt', 'source.txt'] : ['source.txt'])
@@ -216,16 +217,20 @@ for (const operation of ['write', 'delete'] as const) {
   })
 }
 
+function changeTargetDuringStaging(file: string, external: string) {
+  const open = fs.open.bind(fs)
+  return spyOn(fs, 'open').mockImplementation(async (path, flags, mode) => {
+    if (flags === 'wx' && String(path).endsWith('.tmp')) await writeFile(file, external)
+    return open(path, flags, mode)
+  })
+}
+
 it('refuses an existing-file write when the file changes after WriteFile reads it', async () => {
   const root = await mkdtemp(join(tmpdir(), 'deepseek-file-rewrite-race-'))
   const file = join(root, 'existing.txt')
   const original = 'Initial contents\n'
   const external = 'External update\n'
-  const realWriteFile = fs.writeFile.bind(fs)
-  const writeSpy = spyOn(fs, 'writeFile').mockImplementation(async (path: any, data: any, options?: any) => {
-    if (String(path).endsWith('.tmp')) await realWriteFile(file, external, 'utf8')
-    return realWriteFile(path, data, options)
-  })
+  const writeSpy = changeTargetDuringStaging(file, external)
   try {
     await writeFile(file, original)
     await expect(WriteFile.execute({ path: file, content: 'Agent replacement\n' }, {
@@ -249,11 +254,7 @@ for (const { name, tool, args } of [
     const root = await mkdtemp(join(tmpdir(), `deepseek-${name}-race-`))
     const file = join(root, 'source.txt')
     const external = 'external update\n'
-    const realWriteFile = fs.writeFile.bind(fs)
-    const writeSpy = spyOn(fs, 'writeFile').mockImplementation(async (path: any, data: any, options?: any) => {
-      if (String(path).endsWith('.tmp')) await realWriteFile(file, external, 'utf8')
-      return realWriteFile(path, data, options)
-    })
+    const writeSpy = changeTargetDuringStaging(file, external)
     try {
       await writeFile(file, 'original\n')
       await expect(tool.execute(args(file), {

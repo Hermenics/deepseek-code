@@ -1,3 +1,4 @@
+import { previewLine } from '../../utils/terminalPreview.js'
 import { homedir } from 'os'
 import type { SessionData } from '../../agent/session.js'
 import type { SubagentStatus } from '../subagent/types.js'
@@ -40,7 +41,7 @@ export function liveStatus(state: { loading: boolean; waitingOnUser: boolean; su
   return 'ready'
 }
 
-const firstLine = (text = '') => text.trim().split('\n')[0]!.trim()
+const firstLine = (text = '') => previewLine(text.trim().split('\n', 1)[0])
 
 function lastOf(session: SessionData, role: 'user' | 'assistant'): string {
   return session.uiMessages.findLast(message => message.role === role)?.content.trim() ?? ''
@@ -52,14 +53,14 @@ export function buildRows(saved: SessionData[], current: { session: SessionData;
     const prompt = session.uiMessages.find(message => message.role === 'user')?.content.trim() ?? ''
     return {
       id: session.id,
-      title: firstLine(session.title) || firstLine(prompt) || 'Untitled task',
+      title: firstLine(session.title) || firstLine(prompt) || (isCurrent ? 'New chat' : 'Untitled chat'),
       cwd: session.cwd,
-      model: session.model || 'Unknown',
+      model: previewLine(session.model) || 'Unknown',
       updatedAt: Date.parse(session.updatedAt) || 0,
       status,
       current: isCurrent,
-      prompt,
-      lastMessage: lastOf(session, 'assistant'),
+      prompt: previewLine(prompt),
+      lastMessage: previewLine(lastOf(session, 'assistant')),
       session,
     }
   }
@@ -71,7 +72,7 @@ export function buildRows(saved: SessionData[], current: { session: SessionData;
 
 /** `~/code/app` for paths under the home directory. */
 export function displayCwd(cwd: string, home = homedir()): string {
-  return cwd === home ? '~' : cwd.startsWith(home + '/') ? '~' + cwd.slice(home.length) : cwd
+  return previewLine(cwd === home ? '~' : cwd.startsWith(home + '/') ? '~' + cwd.slice(home.length) : cwd)
 }
 
 export function groupLabel(row: OverviewRow, grouping: OverviewGrouping): string {

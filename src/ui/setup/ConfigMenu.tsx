@@ -1,17 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { execa } from 'execa'
 import { mkdir, writeFile } from 'fs/promises'
-import { dirname, join } from 'path'
+import { basename, dirname, join } from 'path'
 import useInput from '../../ink/hooks/use-input.js'
 import type { Key } from '../../ink/events/input-event.js'
 import { invalidateInkFrame, withInkPaused } from '../../ink/root.js'
 import type { ProviderConfig, ThemeName } from '../../types/provider.js'
 import type { DeepSeekSettings, SettingOrigin, SettingsLevel, SettingsSnapshot } from '../../settings/types.js'
 import { DEFAULT_SETTINGS, SettingsRepository, getCredentialsPath, resolveSetting } from '../../settings/repository.js'
-import { loadMemory } from '../../agent/memory.js'
-import { listSessions } from '../../agent/session.js'
+import { assertProjectConfigPath } from '../../settings/projectPath.js'
+import { previewLine } from '../../utils/terminalPreview.js'
 import { getThemeColors } from '../theme.js'
 import { shouldFilterKey } from '../input/keyFilter.js'
+import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js'
 import Box from '../../ink/components/Box.js'
 import Text from '../../ink/components/Text.js'
 import AgentLibrary from './AgentLibrary.js'
@@ -79,13 +80,13 @@ const CATEGORIES: Category[] = [
   {
     id: 'permissions', label: 'Permissions & Risk', short: 'Permissions', description: 'Allow/deny rules, inheritance and risk checks.',
     items: [
-      { path: 'permissions.allow', label: 'Allow rules', description: 'Rules such as Shell(git *) or ReadFile. Rules inherit across scopes.', kind: 'list', aliases: ['whitelist'] },
+      { path: 'permissions.allow', label: 'Allow rules', description: 'Trusted approvals such as Shell(git *) or ReadFile. User scope only.', kind: 'list', aliases: ['whitelist'] },
       { path: 'permissions.deny', label: 'Deny rules', description: 'Mandatory deny rules. Higher scopes cannot suppress them.', kind: 'list', aliases: ['block blacklist'] },
       { path: 'permissions.suppress', label: 'Suppress inherited allow', description: 'Exact inherited allow rules to hide at this scope.', kind: 'list' },
-      { path: 'risk.enabled', label: 'Risk analysis', description: 'Evaluate built-in and custom risk rules before tool execution.', kind: 'boolean' },
+      { path: 'risk.enabled', label: 'Risk analysis', description: 'Keep high-risk checks active. Only User scope can disable medium-risk checks.', kind: 'boolean' },
       { path: 'risk.thresholds.largeFileLines', label: 'Large file threshold', description: 'Line count that marks an overwrite as high risk.', kind: 'number' },
       { path: 'risk.thresholds.burstCount', label: 'Edit burst threshold', description: 'Number of writes that activates burst risk.', kind: 'number' },
-      { path: 'risk.rules', label: 'Custom risk rules', description: 'JSON array of rules with id, level, tool, pattern or condition.', kind: 'json' },
+      { path: 'risk.rules', label: 'Custom risk rules', description: 'Add rules by ID. Only User scope can override built-in rules.', kind: 'json' },
       { path: '$action.preview-permission', label: 'Preview rule match', description: 'Enter a tool name and optional JSON arguments to see allow, deny or ask.', kind: 'action', action: 'preview-permission' },
       { path: '$action.permissions-help', label: 'Explain permissions', description: 'Show the same effective policy explained by /permissions.', kind: 'action', action: 'permissions-help' },
       { path: '$action.clear-approvals', label: 'Clear session approvals', description: 'Forget approvals granted for this running session.', kind: 'action', action: 'clear-approvals' },
@@ -111,12 +112,12 @@ const CATEGORIES: Category[] = [
     items: [
       { path: 'memory.enabled', label: 'Memory', description: 'Enable durable agent and user memory.', kind: 'boolean' },
       { path: 'memory.scope', label: 'Memory scope', description: 'Store memory globally for the user or within this project.', kind: 'enum', options: ['user', 'project'] },
-      { path: 'sessions.retention', label: 'Session retention', description: 'Maximum saved sessions. Default is 50.', kind: 'number' },
+      { path: 'sessions.retention', label: 'Session retention', description: 'Maximum chats across all projects. User scope only. Default is 50.', kind: 'number' },
       { path: 'sessions.autoResume', label: 'Auto-resume', description: 'Off or resume the last session for this project. Explicit CLI flags always win.', kind: 'enum', options: ['off', 'project-last'], restart: true },
       { path: '$action.clear-memory', label: 'Clear active memory', description: 'Clear the effective User or Project memory directory after confirmation.', kind: 'action', action: 'clear-memory' },
       { path: '$action.clear-sessions-project', label: 'Clear project sessions', description: 'Delete saved sessions whose working directory is this project.', kind: 'action', action: 'clear-sessions-project' },
       { path: '$action.clear-sessions-global', label: 'Clear all sessions', description: 'Delete all saved sessions globally. Requires explicit confirmation.', kind: 'action', action: 'clear-sessions-global' },
-      { path: '$action.export', label: 'Export bundle', description: 'Write a JSON bundle without secrets containing effective settings.', kind: 'action', action: 'export' },
+      { path: '$action.export', label: 'Export settings', description: 'Save redacted settings only. Excludes chats and memory.', kind: 'action', action: 'export' },
     ],
   },
   {
@@ -142,7 +143,7 @@ const CATEGORIES: Category[] = [
       { path: 'interface.showThoughts', label: 'Show thoughts', description: 'Show or hide reasoning panels without deleting history data.', kind: 'boolean' },
       { path: 'interface.showToolCalls', label: 'Show tool calls', description: 'Show tool call details in the transcript.', kind: 'boolean' },
       { path: 'interface.showDiffs', label: 'Show diffs', description: 'Show diffs while preserving their history records.', kind: 'boolean' },
-      { path: 'interface.statusBar', label: 'Status bar order', description: 'Comma-separated order: mode, model, tokens, branch, context.', kind: 'list' },
+      { path: 'interface.statusBar', label: 'Status bar order', description: 'Order of mode, model, workspace, tokens, branch and context. Separate with commas.', kind: 'list' },
       { path: 'interface.narrowPriority', label: 'Narrow priorities', description: 'Truncation priority for status items in narrow terminals.', kind: 'list' },
       { path: 'interface.subagentStatusLine', label: 'Subagent status line', description: 'Optional trusted User-scoped command. Project and Local values are ignored. Receives task JSON on stdin and returns JSONL rows with id and content.', kind: 'json' },
     ],
@@ -189,13 +190,13 @@ const CATEGORIES: Category[] = [
     items: [
       { path: '$action.reload', label: 'Reload settings', description: 'Re-read all scopes and apply compatible values without restarting.', kind: 'action', action: 'reload' },
       { path: '$action.open-scope', label: 'Open scope file', description: 'Pause the TUI and open the selected scope JSON in $VISUAL or $EDITOR.', kind: 'action', action: 'open-scope' },
-      { path: '$action.open-credentials', label: 'Open credentials', description: 'Open ~/.deepseek/config.json separately from non-secret settings.', kind: 'action', action: 'open-credentials' },
+      { path: '$action.open-credentials', label: 'Open legacy credentials', description: 'Open ~/.deepseek/config.json. Edit current keys in Provider profiles.', kind: 'action', action: 'open-credentials' },
       { path: '$action.diagnostics', label: 'Diagnostics', description: 'Show scope paths, validation issues and unknown top-level keys.', kind: 'action', action: 'diagnostics' },
       { path: 'lsp.servers', label: 'Language servers', description: 'User-scoped JSON array of trusted LSP commands and file extensions.', kind: 'json' },
       { path: 'lsp.timeoutMs', label: 'LSP timeout', description: 'Maximum language-server request time in milliseconds.', kind: 'number' },
       { path: 'mcp.enabled', label: 'Enable project MCP servers', description: 'User opt-in only. Each workspace and exact .deepseek/mcp.json hash still requires a separate confirmation.', kind: 'boolean', restart: true },
       { path: '$action.reset-scope', label: 'Reset scope', description: 'Remove all known and unknown settings overrides from the selected scope.', kind: 'action', action: 'reset-scope' },
-      { path: '$action.export', label: 'Export effective settings', description: 'Write a secret-free diagnostic export into .deepseek.', kind: 'action', action: 'export' },
+      { path: '$action.export', label: 'Export effective settings', description: 'Save redacted settings in .deepseek. Excludes chats and memory.', kind: 'action', action: 'export' },
     ],
   },
 ]
@@ -225,13 +226,22 @@ export function itemsColumnWidth(terminalWidth: number): number {
   const available = terminalWidth - CATEGORY_COLUMN - 4
   return Math.max(38, Math.min(60, available))
 }
-/** Rows available to the settings list: the terminal height minus the menu chrome, clamped to 6..9. */
+/** Leave room for the stacked detail, header and footer on smaller screens. */
 export function getSettingsNavigationHeight(height: number): number {
-  return Math.max(6, Math.min(9, height - 13))
+  return Math.max(6, height - 15)
 }
 export { CATEGORIES as SETTINGS_CATEGORIES }
 
+const USER_ONLY_FIELDS = new Set([
+  'interface.subagentStatusLine', 'permissions.autoApproveLowRisk', 'permissions.allow', 'sessions.retention',
+  'provider.name', 'provider.endpoint', 'provider.region', 'provider.profile', 'provider.projectId', 'provider.location',
+  'provider.activeProfileId', 'mcp.enabled',
+])
+
 interface ConfigMenuProps {
+  cwd?: string
+  initialCategory?: string
+  onClearMemory?(): Promise<void>
   currentTheme: ThemeName
   currentLanguage: string | null
   enchantEnabled: boolean
@@ -253,9 +263,8 @@ interface ConfigMenuProps {
 function displayValue(value: unknown): string {
   if (value === undefined || value === null || value === '') return '—'
   if (typeof value === 'boolean') return value ? 'ON' : 'OFF'
-  if (Array.isArray(value)) return value.length ? value.map(item => typeof item === 'string' ? item : JSON.stringify(item)).join(', ') : '[]'
-  if (typeof value === 'object') return JSON.stringify(value)
-  return String(value)
+  if (Array.isArray(value)) return value.length ? previewLine(value.map(item => typeof item === 'string' ? item : JSON.stringify(item)).join(', ')) : '[]'
+  return previewLine(typeof value === 'object' ? JSON.stringify(value) : String(value))
 }
 
 /** Reads a dotted path (e.g. `interface.theme`) out of the settings object, returning undefined when any segment is missing. */
@@ -279,13 +288,16 @@ export function getNextSettingOption(current: unknown, options: string[]): strin
 
 /** The `/config` settings screen: browses setting categories per scope (user, project or local) with search, inline editing and actions, and opens the agent, hook and provider-profile libraries; layout adapts to wide, medium and narrow terminals. */
 export default function ConfigMenu(props: ConfigMenuProps) {
-  const [repository] = useState(() => new SettingsRepository())
+  const cwd = props.cwd ?? process.cwd()
+  const repository = useMemo(() => new SettingsRepository(cwd), [cwd])
   const [snapshot, setSnapshot] = useState<SettingsSnapshot | null>(null)
   const [scope, setScope] = useState<SettingsLevel>('user')
-  const [categoryIndex, setCategoryIndex] = useState(0)
+  const initialCategory = Math.max(0, CATEGORIES.findIndex(category => category.id === props.initialCategory))
+  const [categoryIndex, setCategoryIndex] = useState(initialCategory)
   const [itemIndex, setItemIndex] = useState(0)
   const [focus, setFocus] = useState<'categories' | 'items'>('categories')
-  const [narrowPage, setNarrowPage] = useState<'categories' | 'items' | 'detail'>('categories')
+  const [showDetail, setShowDetail] = useState(false)
+  const narrowPage = showDetail ? 'detail' : focus
   const [searching, setSearching] = useState(false)
   const [search, setSearch] = useState('')
   const [editing, setEditing] = useState<SettingDefinition | null>(null)
@@ -297,13 +309,16 @@ export default function ConfigMenu(props: ConfigMenuProps) {
   const [library, setLibrary] = useState<'agents' | 'hooks' | 'profiles' | null>(null)
   const firstPaint = useRef(true)
 
-  const width = process.stdout.columns || 80
-  const height = process.stdout.rows || 24
+  const terminal = useContext(TerminalSizeContext)
+  const width = terminal?.columns ?? (process.stdout.columns || 80)
+  const height = terminal?.rows ?? (process.stdout.rows || 24)
   const layout = getSettingsLayout(width)
-  const categoryColumn = layout === 'wide' ? CATEGORY_COLUMN : layout === 'medium' ? 17 : undefined
-  const itemsColumn = layout === 'wide'
-    ? itemsColumnWidth(width)
-    : layout === 'medium' ? Math.max(44, width - 20) : undefined
+  useEffect(() => { if (layout !== 'narrow') setShowDetail(false) }, [layout])
+  const categoryColumn = layout === 'wide' ? CATEGORY_COLUMN : 17
+  // Keep enough space for both a readable value and a wrapped explanation.
+  const sideDetail = width >= 132
+  const available = width - categoryColumn - 3
+  const itemsColumn = sideDetail ? Math.round((available - 1) / 2) : available
   const colors = getThemeColors(props.currentTheme)
 
   const reload = async (message = 'Settings reloaded') => {
@@ -312,7 +327,8 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       const next = await repository.reload()
       setSnapshot(next)
       await props.onSettingsChanged?.(next.effective, next)
-      setStatus(message)
+      const problem = next.issues.find(issue => issue.severity === 'error')
+      setStatus(problem ? `Check ${problem.level} · ${problem.path || 'JSON file'} · ${problem.message}` : message)
     } catch (error) {
       setStatus(`Error: ${(error as Error).message}`)
     } finally {
@@ -320,7 +336,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
     }
   }
 
-  useEffect(() => { void reload('Ready') }, [])
+  useEffect(() => { void reload('Ready') }, [repository])
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
@@ -330,14 +346,14 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       items: category.items.filter(item => [item.label, item.description, category.label, ...(item.aliases ?? [])].join(' ').toLowerCase().includes(query)),
     })).filter(category => category.items.length > 0)
   }, [search])
-  useEffect(() => { setCategoryIndex(0); setItemIndex(0) }, [search])
+  useEffect(() => { setCategoryIndex(search ? 0 : initialCategory); setItemIndex(0) }, [search, initialCategory])
   useEffect(() => {
     // The settings list changes styles and occasionally its visible window on
     // the same keypress. Force full damage so shorter/reordered terminal rows
     // cannot inherit cells from the previous frame.
     invalidateInkFrame(process.stdout, firstPaint.current)
     firstPaint.current = false
-  }, [categoryIndex, itemIndex, focus, scope, search, layout])
+  }, [categoryIndex, itemIndex, focus, scope, search, width, height])
 
   const category = filtered[Math.min(categoryIndex, Math.max(0, filtered.length - 1))]
   const item = category?.items[Math.min(itemIndex, Math.max(0, category.items.length - 1))]
@@ -368,13 +384,17 @@ export default function ConfigMenu(props: ConfigMenuProps) {
           : await repository.set(scope, definition.path, value)
         setSnapshot(next)
         await props.onSettingsChanged?.(next.effective, next)
-        if (definition.path === 'interface.theme') props.onThemeSelect(value as ThemeName)
+        if (definition.path === 'interface.theme') props.onThemeSelect(next.effective.interface?.theme ?? 'dark')
         if (definition.path === 'interface.language') {
           const language = valueAt(next.effective, definition.path)
           if (typeof language === 'string') props.onLanguageSet(language)
         }
-        if (definition.path === 'promptRefiner.enabled') props.onEnchantToggle(Boolean(value))
-        setStatus(definition.restart ? 'Saved · active next session' : 'Saved · active now')
+        if (definition.path === 'promptRefiner.enabled') props.onEnchantToggle(next.effective.promptRefiner?.enabled === true)
+        const issue = next.issues.find(item => item.level === scope && item.path === definition.path)
+        const origin = resolveSetting(next, definition.path).origin
+        if (issue) setStatus(`Saved · ${issue.message}`)
+        else if (origin !== scope) setStatus(`Saved · ${origin} scope takes priority`)
+        else setStatus(definition.restart ? 'Saved · active next session' : 'Saved · active now')
       }
     } catch (error) {
       setStatus(`Error: ${(error as Error).message}`)
@@ -423,7 +443,13 @@ export default function ConfigMenu(props: ConfigMenuProps) {
         break
       case 'permissions-help': setStatus(props.onPermissionsHelp?.().replace(/\n/g, ' · ').slice(0, Math.max(40, width - 12)) ?? 'Use /permissions for the effective policy'); break
       case 'clear-approvals': props.onClearApprovals?.(); setStatus('Session approvals cleared'); break
-      case 'open-scope': if (snapshot) await openExternal(snapshot.levels[scope].path); break
+      case 'open-scope':
+        if (snapshot) {
+          const path = snapshot.levels[scope].path
+          if (scope !== 'user') await assertProjectConfigPath(cwd, path)
+          await openExternal(path)
+        }
+        break
       case 'open-credentials': await openExternal(getCredentialsPath()); break
       case 'diagnostics': {
         const paths = snapshot ? (['user', 'project', 'local'] as SettingsLevel[]).map(level => `${level}: ${snapshot.levels[level].path}`).join(' · ') : 'paths unavailable'
@@ -433,24 +459,17 @@ export default function ConfigMenu(props: ConfigMenuProps) {
         break
       }
       case 'export': {
-        const [agentMemory, userMemory, sessions] = await Promise.all([
-          loadMemory('agent'),
-          loadMemory('user'),
-          listSessions(),
-        ])
-        const bundle = await repository.export({
-          memory: { agent: agentMemory, user: userMemory },
-          sessions,
-        })
-        const path = join(process.cwd(), '.deepseek', `settings-export-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
-        await mkdir(dirname(path), { recursive: true })
-        await writeFile(path, `${JSON.stringify(bundle, null, 2)}\n`, 'utf8')
-        setStatus(`Exported without secrets · ${path}`)
+        const bundle = await repository.export()
+        const path = join(cwd, '.deepseek', `settings-export-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+        await assertProjectConfigPath(cwd, path)
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+        await writeFile(path, `${JSON.stringify(bundle, null, 2)}\n`, { mode: 0o600, flag: 'wx' })
+        setStatus(`Settings exported · review before sharing · .deepseek/${basename(path)}`)
         break
       }
       case 'reset-scope': setConfirmAction('reset-scope'); setStatus(`Press y to reset all ${scope} overrides, or n to cancel`); break
-      case 'clear-memory': setConfirmAction('clear-memory'); setStatus('Press y to clear the active memory directory, or n to cancel'); break
-      case 'clear-sessions-project': setConfirmAction('clear-sessions-project'); setStatus('Press y to delete sessions for this project, or n to cancel'); break
+      case 'clear-memory': setConfirmAction('clear-memory'); setStatus(`Press y to clear ${snapshot?.effective.memory?.scope === 'project' ? 'project' : 'user'} memory · n cancels`); break
+      case 'clear-sessions-project': setConfirmAction('clear-sessions-project'); setStatus(`Press y to delete chats in ${previewLine(basename(cwd))} · n cancels`); break
       case 'clear-sessions-global': setConfirmAction('clear-sessions-global'); setStatus('Press y to delete ALL saved sessions, or n to cancel'); break
       case 'agents': setLibrary('agents'); break
       case 'hooks': setLibrary('hooks'); break
@@ -461,7 +480,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
 
   const activate = async (definition: SettingDefinition) => {
     if (!snapshot || busy) return
-    if ((definition.path === 'interface.subagentStatusLine' || definition.path === 'permissions.autoApproveLowRisk') && scope !== 'user') {
+    if (USER_ONLY_FIELDS.has(definition.path) && scope !== 'user') {
       setStatus('Ignored outside User scope · switch to User to edit')
       return
     }
@@ -501,6 +520,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
 
   useInput((input: string, key: Key, event) => {
     if (key.wheelUp || key.wheelDown || shouldFilterKey(event.keypress)) return
+    if (key.isPasted && !editing && !searching) return
     if (confirmAction) {
       if (input.toLowerCase() === 'y') {
         const action = confirmAction
@@ -511,11 +531,12 @@ export default function ConfigMenu(props: ConfigMenuProps) {
               const next = await repository.reset(scope)
               setSnapshot(next); await props.onSettingsChanged?.(next.effective, next); setStatus(`${scope} scope reset`)
             } else if (action === 'clear-memory') {
-              const { clearMemory } = await import('../../agent/memory.js')
-              await clearMemory(); setStatus('Active memory cleared')
+              if (!props.onClearMemory) throw new Error('Memory unavailable')
+              await props.onClearMemory()
+              setStatus('Active memory cleared')
             } else {
               const { clearSessions } = await import('../../agent/session.js')
-              const count = await clearSessions(action === 'clear-sessions-global' ? 'global' : 'project')
+              const count = await clearSessions(action === 'clear-sessions-global' ? 'global' : 'project', cwd)
               setStatus(`${count} session${count === 1 ? '' : 's'} deleted`)
             }
           } catch (error) { setStatus(`Error: ${(error as Error).message}`) }
@@ -532,7 +553,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
     }
     if (searching) {
       if (key.escape) { setSearching(false); setSearch(''); setCategoryIndex(0); setItemIndex(0); return }
-      if (key.return) { setSearching(false); setCategoryIndex(0); setItemIndex(0); return }
+      if (key.return) { setSearching(false); setCategoryIndex(0); setItemIndex(0); setShowDetail(false); setFocus(filtered.length ? 'items' : 'categories'); return }
       if (key.backspace || key.delete) { setSearch(value => value.slice(0, -1)); return }
       if (input && !key.ctrl && !key.meta) setSearch(value => value + input)
       return
@@ -543,10 +564,11 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       return
     }
     if (input === '/') { setSearching(true); return }
+    if (key.escape && search) { setSearch(''); return }
     if (key.escape || input === 'q') {
       if (layout === 'narrow' && narrowPage !== 'categories') {
-        if (narrowPage === 'detail') { setNarrowPage('items'); setFocus('items') }
-        else { setNarrowPage('categories'); setFocus('categories') }
+        if (narrowPage === 'detail') { setShowDetail(false); setFocus('items') }
+        else { setShowDetail(false); setFocus('categories') }
       } else props.onClose()
       return
     }
@@ -567,8 +589,8 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       return
     }
     if (key.return) {
-      if (layout === 'narrow' && narrowPage === 'categories') { if (category) { setNarrowPage('items'); setFocus('items') } return }
-      if (layout === 'narrow' && narrowPage === 'items') { if (item) setNarrowPage('detail'); return }
+      if (layout === 'narrow' && narrowPage === 'categories') { if (category) { setShowDetail(false); setFocus('items') } return }
+      if (layout === 'narrow' && narrowPage === 'items') { if (item) setShowDetail(true); return }
       if (focus === 'categories') { if (category?.items.length) setFocus('items'); return }
       if (item) void activate(item)
       return
@@ -578,22 +600,31 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       void repository.unset(scope, item.path).then(async next => {
         setSnapshot(next)
         await props.onSettingsChanged?.(next.effective, next)
-        setStatus((item.path === 'interface.subagentStatusLine' || item.path === 'permissions.autoApproveLowRisk') && scope !== 'user'
+        setStatus(USER_ONLY_FIELDS.has(item.path) && scope !== 'user'
           ? 'Ignored override removed · User scope controls this setting'
           : 'Override removed · inherited value active')
       }).catch(error => setStatus(`Error: ${error.message}`))
     }
   }, { isActive: library === null })
 
-  const navigationHeight = getSettingsNavigationHeight(height)
-  const categoryWindow = getSettingsWindow(filtered, categoryIndex, layout === 'narrow' ? Math.max(4, height - 8) : navigationHeight - 2)
-  const itemWindow = getSettingsWindow(category?.items ?? [], itemIndex, layout === 'narrow' ? Math.max(4, height - 8) : Math.max(1, navigationHeight - 5))
   const resolution = item && snapshot && !item.path.startsWith('$') ? resolveSetting(snapshot, item.path) : null
   const origin: SettingOrigin | undefined = resolution?.origin
   const scopeValue = item && snapshot && !item.path.startsWith('$') ? valueAt(snapshot.levels[scope].data, item.path) : undefined
   const defaultValue = item && !item.path.startsWith('$') ? valueAt(DEFAULT_SETTINGS, item.path) : undefined
   const invalidScope = snapshot?.levels[scope].error
-  const statusLineRestricted = (item?.path === 'interface.subagentStatusLine' || item?.path === 'permissions.autoApproveLowRisk') && scope !== 'user'
+  const userOnly = USER_ONLY_FIELDS.has(item?.path ?? '') && scope !== 'user'
+
+  const bodyHeight = Math.max(1, height - 5 - Number(!!invalidScope) - Number(!!editing))
+  const stackedHeight = layout === 'medium' ? Math.max(6, height - 11) : getSettingsNavigationHeight(height)
+  const navigationHeight = layout === 'narrow' || sideDetail ? bodyHeight :
+    Math.min(bodyHeight, stackedHeight, Math.max(filtered.length + 2, (category?.items.length ?? 0) + 5))
+  // A list that fits without the down arrow should use that last row.
+  const capacity = (count: number, rows: number) => Math.max(1, count <= rows ? rows : rows - 1)
+  const categoryWindow = getSettingsWindow(filtered, categoryIndex, capacity(filtered.length, navigationHeight - 1))
+  const items = category?.items ?? []
+  const itemWindow = getSettingsWindow(items, itemIndex, capacity(items.length, navigationHeight - 4))
+  const showSummaries = sideDetail && itemsColumn >= 68 && navigationHeight >= 4 + items.length * 3
+  const divider = <Text color={colors.textInactive}>{'│\n'.repeat(navigationHeight - 1)}│</Text>
 
   const Header = () => (
     <Box flexDirection="column" flexShrink={0}>
@@ -603,7 +634,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       </Box>
       <Box justifyContent="space-between">
         <Text dimColor>{layout === 'narrow' ? `Settings / ${category?.short ?? 'Search'}${narrowPage === 'detail' && item ? ` / ${item.label}` : ''}` : 'User < Project < Local · per-field save'}</Text>
-        <Text color={search ? colors.primary : colors.textDim}>/{search || ' search'}</Text>
+        <Text wrap="truncate-end" color={searching || search ? colors.primary : colors.textDim}>/{searching ? search + '█' : search || ' search'}</Text>
       </Box>
       {invalidScope ? <Text color={colors.error}>Invalid JSON · saves blocked: {invalidScope}</Text> : null}
       {width < 40 || height < 12 ? <Text color={colors.warning}>Terminal too small · use at least 40×12 for safe editing</Text> : null}
@@ -611,23 +642,23 @@ export default function ConfigMenu(props: ConfigMenuProps) {
   )
 
   const Categories = () => (
-    <Box flexDirection="column" width={categoryColumn} paddingRight={1}>
+    <Box flexDirection="column" width={layout === 'narrow' ? '100%' : categoryColumn} paddingRight={1}>
       <Text dimColor>{categoryWindow.before ? '  ↑ more' : ' '}</Text>
       {categoryWindow.values.map((entry, offset) => {
         const index = categoryWindow.start + offset
         const selected = index === categoryIndex && (layout === 'narrow' ? narrowPage === 'categories' : focus === 'categories')
         const label = layout === 'medium' ? entry.short.padEnd(13) : entry.label
-        return <Text key={entry.id} bold={selected} color={selected ? colors.primary : colors.text} wrap={layout === 'medium' ? 'truncate-end' : 'wrap'}>{selected ? '› ' : '  '}{label}</Text>
+        return <Text key={entry.id} bold={selected} color={index === categoryIndex ? colors.primary : colors.text} wrap={layout === 'medium' ? 'truncate-end' : 'wrap'}>{selected ? '› ' : '  '}{label}</Text>
       })}
-      <Text dimColor>{categoryWindow.after ? '  ↓ more' : ' '}</Text>
+      {categoryWindow.after && <Text dimColor>  ↓ more</Text>}
     </Box>
   )
 
   const Items = () => category ? (
-    <Box flexDirection="column" width={itemsColumn} paddingX={layout === 'wide' ? 1 : 0}>
+    <Box flexDirection="column" width={layout === 'narrow' ? '100%' : itemsColumn} paddingX={layout === 'wide' ? 1 : 0}>
       <Text bold flexShrink={0}>{category.label}</Text>
-      <Text dimColor wrap="truncate-end" flexShrink={0}>{category.description}</Text>
-      <Box marginTop={1} flexDirection="column" flexShrink={0}>
+      <Box height={2} flexShrink={0}><Text dimColor wrap="wrap">{category.description}</Text></Box>
+      <Box flexDirection="column" flexShrink={0}>
         <Text dimColor flexShrink={0}>{itemWindow.before ? `  ↑ ${itemWindow.start} above` : ' '}</Text>
         {itemWindow.values.map((entry, offset) => {
           const index = itemWindow.start + offset
@@ -638,35 +669,38 @@ export default function ConfigMenu(props: ConfigMenuProps) {
             : entry.path === 'interface.subagentStatusLine' && scope !== 'user' ? 'ignored'
             : displayValue(snapshot ? valueAt(snapshot.effective, entry.path) : undefined)
           return (
-            <Box key={entry.path} width="100%" justifyContent="space-between" flexShrink={0}>
-              <Text bold={selected} color={selected ? colors.primary : colors.text} wrap={layout === 'narrow' ? 'wrap' : 'truncate-end'} flexShrink={1}>{selected ? '› ' : '  '}{entry.label}</Text>
-              {/* A long label and its value can meet exactly at the row edge
-                  and read as one word ("Legacy default modeldeepseek-flash").
-                  The gutter lives in the string rather than in a margin
-                  because the layout engine drops margins and padding once a
-                  row is tight, which is the case that needs it most; two
-                  leading characters survive, since truncation eats the end.
-                  Measured in tests/ink/settings-row-gutter.test.tsx. */}
-              <Text color={selected ? colors.primary : colors.textDim} wrap={layout === 'narrow' ? 'wrap' : 'truncate-end'} flexShrink={0}>{`  ${value}`}</Text>
+            <Box key={entry.path} flexDirection="column" flexShrink={0} marginBottom={showSummaries ? 1 : 0}>
+              <Box width={layout === 'wide' ? Math.min(itemsColumn - 2, itemsColumnWidth(width)) : '100%'} justifyContent="space-between" flexShrink={0}>
+                <Text bold={selected} color={selected ? colors.primary : colors.text} wrap="truncate-end" flexShrink={1}>{selected ? '› ' : '  '}{entry.label}</Text>
+                {/* A long label and its value can meet exactly at the row edge
+                    and read as one word ("Legacy default modeldeepseek-flash").
+                    The gutter lives in the string rather than in a margin
+                    because the layout engine drops margins and padding once a
+                    row is tight, which is the case that needs it most; two
+                    leading characters survive, since truncation eats the end.
+                    Measured in tests/ink/settings-row-gutter.test.tsx. */}
+                <Box maxWidth="50%" flexShrink={0}><Text color={selected ? colors.primary : colors.textDim} wrap="truncate-end">{`  ${value}`}</Text></Box>
+              </Box>
+              {showSummaries && <Text color={colors.textDim} wrap="truncate-end">{`  ${entry.description.split(/(?<=\.) /, 1)[0]}`}</Text>}
             </Box>
           )
         })}
-        <Text dimColor flexShrink={0}>{itemWindow.after ? `  ↓ ${category.items.length - itemWindow.start - itemWindow.values.length} below` : ' '}</Text>
+        {itemWindow.after && <Text dimColor flexShrink={0}>{`  ↓ ${category.items.length - itemWindow.start - itemWindow.values.length} below`}</Text>}
       </Box>
     </Box>
-  ) : <Text dimColor>No setting matches this search.</Text>
+  ) : <Text dimColor>No matches. Esc clears the search.</Text>
 
   const Detail = () => item ? (
     <Box flexDirection="column" flexGrow={1} width="100%">
       <Text bold color={colors.primary}>{item.label}</Text>
       <Box marginTop={layout === 'medium' ? 0 : 1}><Text wrap={layout === 'medium' ? 'truncate-end' : 'wrap'}>{item.description}</Text></Box>
       <Box marginTop={layout === 'medium' ? 0 : 1} flexDirection="column">
-        {statusLineRestricted ? <Text color={colors.warning}>Ignored outside User scope · only a User value can be active</Text> : resolution ? <Text dimColor>{layout === 'narrow'
+        {userOnly ? <Text color={colors.warning}>Ignored outside User scope · only a User value can be active</Text> : resolution ? <Text dimColor>{layout === 'narrow'
           ? `Effective: ${displayValue(effectiveValue)} · ${scope}${scopeValue === undefined ? ' inherited' : ' override'}`
           : `Effective: ${displayValue(effectiveValue)} · Origin: ${origin} · editing: ${scope}${scopeValue === undefined ? ' (inherited)' : ' (override)'}`}</Text> : <Text dimColor>{`Effective: ${displayValue(effectiveValue)}`}</Text>}
         {layout !== 'medium' && defaultValue !== undefined ? <Text dimColor>Default: {displayValue(defaultValue)}</Text> : null}
         {layout !== 'medium' && resolution && resolution.overrides.length > 1 ? <Text dimColor>Chain: {resolution.overrides.map(entry => entry.level).join(' → ')}</Text> : null}
-        {statusLineRestricted ? null : item.restart ? <Text color={colors.warning}>△ Applies next session</Text> : item.kind !== 'action' ? <Text color={colors.success}>✓ Applies immediately</Text> : null}
+        {userOnly ? null : item.restart ? <Text color={colors.warning}>△ Applies next session</Text> : item.kind !== 'action' ? <Text color={colors.success}>✓ Applies immediately</Text> : null}
       </Box>
       {item.path === 'budget' ? (() => {
         const profile = budgetProfile(isBudgetLevel(effectiveValue) ? effectiveValue : undefined)
@@ -688,7 +722,7 @@ export default function ConfigMenu(props: ConfigMenuProps) {
       <Box marginTop={layout === 'medium' ? 0 : 1}><Text dimColor>{item.kind === 'boolean' ? 'Enter toggles' : MODEL_SETTING_PATHS.has(item.path) ? (apiModels.length ? `Enter cycles: ${item.path === 'model.default' ? '' : 'inherit · '}${apiModels.join(' · ')}` : 'Enter loads and cycles provider models') : item.path === 'agents.basePrompt' ? 'Enter opens Markdown editor · r restores inherited value' : item.path === 'budget' ? `Enter cycles: ${BUDGET_LEVELS.map(level => budgetProfile(level).label).join(' · ')}`
         : item.kind === 'enum' ? `Enter cycles: ${item.options?.join(' · ')}` : item.kind === 'action' ? 'Enter runs action' : 'Enter edits · r restores inherited value'}</Text></Box>
     </Box>
-  ) : <Text dimColor>No setting matches this search.</Text>
+  ) : <Text dimColor>No matches. Esc clears the search.</Text>
 
   const Footer = () => (
     <Box flexDirection="column" flexShrink={0}>
@@ -700,18 +734,20 @@ export default function ConfigMenu(props: ConfigMenuProps) {
         </Box>
       ) : (
         <>
-          <Text color={status.startsWith('Error') || status.includes('failed') ? colors.error : colors.textDim} wrap="truncate-end">{status}</Text>
-          <Text dimColor wrap="truncate-end">↑↓ navigate · Enter select/edit · / search · Tab scope · r inherit · Esc back/close</Text>
+          <Text color={status.startsWith('Error') || status.includes('failed') ? colors.error : colors.textDim} wrap="truncate-end">{previewLine(status)}</Text>
+          <Text dimColor wrap="truncate-end">{searching ? 'Enter matches · Esc clear search' : confirmAction ? 'y confirm · n or Esc cancel' : width < 56 ? '↑↓ move · Enter edit · Esc back'
+            : width < 86 ? '↑↓ move · Enter edit · / search · Tab scope · Esc back'
+            : '↑↓ navigate · Enter select/edit · / search · Tab scope · r inherit · Esc back/close'}</Text>
         </>
       )}
     </Box>
   )
 
   if (library === 'agents') {
-    return <AgentLibrary scope={scope} theme={props.currentTheme} onBack={() => { setLibrary(null); void reload('Agent registry reloaded') }} onChanged={() => undefined} />
+    return <AgentLibrary cwd={cwd} scope={scope} theme={props.currentTheme} onBack={() => { setLibrary(null); void reload('Agent registry reloaded') }} onChanged={() => undefined} />
   }
   if (library === 'hooks') {
-    return <HookLibrary scope={scope} theme={props.currentTheme} onBack={() => { setLibrary(null); void reload('Hooks reloaded') }} />
+    return <HookLibrary cwd={cwd} scope={scope} theme={props.currentTheme} onBack={() => { setLibrary(null); void reload('Hooks reloaded') }} />
   }
   if (library === 'profiles') {
     return <ProviderProfiles
@@ -733,10 +769,15 @@ export default function ConfigMenu(props: ConfigMenuProps) {
     <Box flexDirection="column" width={width} height={height} paddingX={1}>
       <Header />
       <Box marginTop={1} flexGrow={1} minHeight={0}>
-        {layout !== 'narrow' ? (
+        {sideDetail ? (
+          <>
+            <Categories />{divider}<Items />{divider}
+            <Box flexGrow={1} flexBasis={0} paddingLeft={2} overflow="hidden"><Detail /></Box>
+          </>
+        ) : layout !== 'narrow' ? (
           <Box flexDirection="column" width="100%">
-            <Box height={navigationHeight} flexShrink={0}><Categories /><Text color={colors.textInactive}>{'│\n'.repeat(navigationHeight - 1)}│</Text><Items /></Box>
-            <Box marginTop={navigationHeight === 9 && height >= 22 ? 3 : 1} flexGrow={1} minHeight={0} width="100%"><Detail /></Box>
+            <Box height={navigationHeight} flexShrink={0}><Categories />{divider}<Items /></Box>
+            <Box marginTop={1} flexGrow={1} minHeight={0} width="100%" overflow="hidden"><Detail /></Box>
           </Box>
         ) : narrowPage === 'categories' ? <Categories /> : narrowPage === 'items' ? <Items /> : <Detail />}
       </Box>

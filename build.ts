@@ -9,10 +9,12 @@ const result = await Bun.build({
   naming: 'cli.mjs',
   target: 'bun',
   minify: true,
+  // Resolve bundled CommonJS paths at the installation, without baking the build checkout into npm.
+  banner: 'const __dscDir = import.meta.dir, __dscFile = import.meta.path;',
   // Without this Bun inlines NODE_ENV as "development": the shipped bundle ran
   // the dev-only block in cli.tsx (dev.log, swallowed exceptions) and React's
   // development build.
-  define: { 'process.env.NODE_ENV': '"production"' },
+  define: { 'process.env.NODE_ENV': '"production"', __dirname: '__dscDir', __filename: '__dscFile' },
   external: [],
   alias: {
     'react-devtools-core': resolve('./src/stubs/react-devtools-core.ts'),

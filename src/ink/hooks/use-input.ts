@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect } from 'react'
-import { useEventCallback } from 'usehooks-ts'
+import { useLayoutEffect, useRef } from 'react'
 import type { InputEvent, Key } from '../events/input-event.js'
 import useStdin from './use-stdin.js'
 
@@ -63,30 +62,27 @@ const useInput = (inputHandler: Handler, options: Options = {}) => {
   // listener array is stable. If isActive were in the effect's deps, the
   // listener would re-append on false→true, moving it behind listeners
   // that registered while it was inactive — breaking
-  // stopImmediatePropagation() ordering. useEventCallback keeps the
-  // reference stable while reading latest isActive/inputHandler from
-  // closure (it syncs via useLayoutEffect, so it's compiler-safe).
-  const handleData = useEventCallback((event: InputEvent) => {
-    if (options.isActive === false) {
-      return
-    }
-    const { input, key } = event
+  // stopImmediatePropagation() ordering. In a terminal there is no window:
+  // browser-oriented event callbacks update in a passive effect, leaving a
+  // frame where a closed modal can swallow the first key in the composer.
+  const current = useRef<Handler | null>(null)
+  useLayoutEffect(() => {
+    current.current = options.isActive === false ? null : inputHandler
+    return () => { current.current = null }
+  }, [inputHandler, options.isActive])
 
-    // If app is not supposed to exit on Ctrl+C, then let input listener handle it
-    // Note: discreteUpdates is called at the App level when emitting events,
-    // so all listeners are already within a high-priority update context.
-    if (!(input === 'c' && key.ctrl) || !internal_exitOnCtrlC) {
-      inputHandler(input, key, event)
+  // A new panel must receive the first key as soon as its first frame is visible.
+  useLayoutEffect(() => {
+    const handleData = (event: InputEvent) => {
+      const { input, key } = event
+      if (!(input === 'c' && key.ctrl && internal_exitOnCtrlC)) current.current?.(input, key, event)
     }
-  })
-
-  useEffect(() => {
     internal_eventEmitter?.on('input', handleData)
 
     return () => {
       internal_eventEmitter?.removeListener('input', handleData)
     }
-  }, [internal_eventEmitter, handleData])
+  }, [internal_eventEmitter, internal_exitOnCtrlC])
 }
 
 export default useInput

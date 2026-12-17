@@ -140,8 +140,9 @@ Preserve unrelated working-tree edits, then show and verify the resulting diff.`
           <h2><span className="anchor">#</span>Diff results and large files</h2>
           <p>
             Full writes and block patches return structured line changes used by the transcript and diff
-            viewer. For files above 5,000 lines on either side, detailed in-memory diff construction is
-            skipped to avoid excessive memory use; the write succeeds and returns only a size summary.
+            viewer. If either side exceeds 5,000 lines or 512 KiB, the write succeeds and returns a
+            size summary. The text tools reject invalid UTF-8, NUL bytes and malformed Unicode
+            replacements to prevent accidental changes to unrelated bytes.
             Targeted line edits report affected line numbers and a numbered view of the edited lines, with two lines
             of context, at their positions after the edit.
           </p>

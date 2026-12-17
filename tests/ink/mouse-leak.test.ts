@@ -38,3 +38,10 @@ describe('mouse reports never leak raw coordinates into the input', () => {
     expect(leakedText(feed(['[MAX]']))).toEqual(['[MAX]'])
   })
 })
+
+test('treats batched multiline input as text and a separate Enter as a key', () => {
+  const events = feed(['first\r\n/goal clear\rnext', '\r'])
+  expect(events).toHaveLength(2)
+  expect(events[0]).toMatchObject({ kind: 'key', isPasted: true, sequence: 'first\n/goal clear\nnext' })
+  expect(events[1]).toMatchObject({ kind: 'key', name: 'return' })
+})

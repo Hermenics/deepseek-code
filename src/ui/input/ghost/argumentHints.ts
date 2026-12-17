@@ -2,7 +2,7 @@ import type { InlineGhostText } from './types.js'
 
 const ARGUMENT_HINTS: Record<string, string> = {
   '/agent': '<name>',
-  '/model': '<model-name>',
+  '/model': '[model name]',
   '/plan': '<task description>',
   '/review': '<file or description>',
   '/btw': '<question>',

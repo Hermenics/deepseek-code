@@ -15,7 +15,7 @@ const TOC = [
 ];
 const DECISIONS = [
   ["allow", "Run without asking."],
-  ["deny", "Block the call. A configured deny returns a blocked result; refusing a prompt ends the turn."],
+  ["deny", "Block the call. A configured deny returns a blocked result; the Stop turn action ends the turn."],
   ["ask", "Prompt the user. In a worker, this blocks the task instead."],
 ];
 const HIGH_SHELL = [
@@ -67,6 +67,7 @@ const CONDITIONS = [
 
 const ANSWERS = [
   ["once", "This call only. The next identical call asks again."],
+  ["scope", "Reuse a supported shell command family or this exact call in the current session and workspace."],
   ["session", "This tool for the rest of the session. In memory only."],
   ["directory", "An approved external directory tree for path tools in this session."],
   ["always", "Writes the bare tool name to User settings. Future sessions inherit that broad allow."],
@@ -116,8 +117,7 @@ export default function Permissions() {
           </div>
           <p>
             A configured <code className="inline">deny</code> rule returns a blocked tool result to the main
-            agent. If you answer <code className="inline">deny</code> at an interactive permission, risk, or
-            external-path prompt, the runtime aborts the turn instead. Workers handle a declarative
+            agent. Choose Stop turn to abort during shell review. Workers handle a declarative
             <code className="inline">ask</code> differently: the task becomes blocked for coordinator review.
           </p>
           <Note>
@@ -146,7 +146,7 @@ write_file(*.ts)   → tool "write_file", pattern "*.ts"`}</CodeBlock>
             file: <code className="inline">"allow": ["shell"]</code> approves every shell command you will ever
             run, not just the ones you had in mind.
           </p>
-          <CodeBlock lang="json">{`// .deepseek/settings.json
+          <CodeBlock lang="json">{`// ~/.deepseek/settings.json
 {
   "permissions": {
     "allow": ["read_file", "grep", "glob", "shell(git status)", "shell(git diff*)"],
@@ -183,9 +183,10 @@ write_file(*.ts)   → tool "write_file", pattern "*.ts"`}</CodeBlock>
         <section id="suppress">
           <h2><span className="anchor">#</span>allow, deny & suppress</h2>
           <p>
-            Permissions resolve across the three settings levels — user, project, local — and a narrower
-            level can add rules. It can also <b>remove an inherited allow rule</b> with{" "}
-            <code className="inline">suppress</code>:
+            Choose a mode in <code className="inline">/permissions</code>. Press Tab to inspect the active
+            rules and session approvals, or C to open permission settings. Only User settings can grant
+            access or enable automatic approval. Project and Local settings can add denials and remove
+            an inherited allow with <code className="inline">permissions.suppress</code>.
           </p>
           <CodeBlock lang="json">{`// .deepseek/settings.local.json
 {
@@ -317,11 +318,10 @@ write_file(*.ts)   → tool "write_file", pattern "*.ts"`}</CodeBlock>
             </table>
           </div>
           <p>
-            The dev-dependency variants are the clearest illustration of the level split.{" "}
-            <code className="inline">npm install*</code> is high, but{" "}
-            <code className="inline">npm install --save-dev*</code> is medium — a longer, more specific pattern
-            that wins by specificity and downgrades the level. A production dependency ships to users; a dev
-            dependency does not.
+            A medium rule can overlap a high-risk rule. For example, both
+            <code className="inline"> npm install*</code> and
+            <code className="inline"> npm install --save-dev*</code> match a dev-dependency install.
+            The high-risk rule wins, so the CLI still asks for confirmation.
           </p>
         </section>
 
@@ -368,10 +368,10 @@ write_file(*.ts)   → tool "write_file", pattern "*.ts"`}</CodeBlock>
         <section id="resolution">
           <h2><span className="anchor">#</span>How a rule is chosen</h2>
           <p>
-            With 42 default rules, several can match one call. Resolution is deterministic:
+            Several rules can match a call. The CLI resolves them in this order.
           </p>
           <p>
-            <b>1. Merge.</b> User rules override defaults <em>by id</em>. Rules with new ids are appended.
+            <b>1. Merge.</b> User rules can customize defaults by ID. A workspace can add new rules and tighten thresholds.
           </p>
           <p>
             <b>2. Filter.</b> Rules with <code className="inline">enabled: false</code> drop out. If{" "}
@@ -379,16 +379,10 @@ write_file(*.ts)   → tool "write_file", pattern "*.ts"`}</CodeBlock>
             <b>high</b> rules survive — disabling risk assessment silences medium, never high.
           </p>
           <p>
-            <b>3. Sort by specificity.</b> Longer pattern first. At equal length, high before medium.
+            <b>3. Sort by risk level.</b> High-risk rules take priority. Within a level, longer patterns come first.
           </p>
           <p>
-            <b>4. First match wins.</b> The first rule that matches produces the assessment.
-          </p>
-          <p>
-            Sorting by <b>pattern length</b> is a heuristic standing in for specificity, and it is why{" "}
-            <code className="inline">npm install --save-dev*</code> (25 chars) is evaluated before{" "}
-            <code className="inline">npm install*</code> (12 chars). It is not a perfect measure of
-            specificity, and it is a rule you can reason about without simulating the matcher.
+            <b>4. Use the first match.</b> Its level and description determine the assessment.
           </p>
           <Note>
             One override is protected. Attempting to override a built-in <b>high</b> rule keeps the original level and
@@ -399,7 +393,7 @@ write_file(*.ts)   → tool "write_file", pattern "*.ts"`}</CodeBlock>
 
         <section id="customizing">
           <h2><span className="anchor">#</span>Customizing risk</h2>
-          <CodeBlock lang="json">{`// .deepseek/settings.json
+          <CodeBlock lang="json">{`// ~/.deepseek/settings.json
 {
   "risk": {
     "enabled": true,
@@ -433,6 +427,19 @@ write_file(*.ts)   → tool "write_file", pattern "*.ts"`}</CodeBlock>
 
         <section id="answers">
           <h2><span className="anchor">#</span>Answering a prompt</h2>
+          <p>
+            A shell request appears above the composer. While it waits, the running timer gives way to{" "}
+            <b>Waiting for approval</b>. Keep typing or press <kbd>F6</kbd> to focus the request.
+            Click the arrow beside Allow once to see the available choices. Open an underlined command to
+            read the full redacted text before approving. Use Page Up and Page Down to scroll and Esc to return.
+            Deny skips the command and keeps earlier edits. Stop turn ends the run.
+          </p>
+          <p>
+            For eligible commands, the menu highlights the reusable scope. Approving <code className="inline">bun test</code>
+            {' '}can cover other test paths in the same workspace while its fingerprint stays unchanged.
+            Unrecognized commands, compound shell syntax and unsupported options require exact approval.
+            Permission rules, hooks and required risk checks still apply. Clear session approvals in settings.
+          </p>
           <div className="doc-table-wrap">
             <table className="doc-table">
               <thead>
@@ -486,7 +493,7 @@ write_file(*.ts)   → tool "write_file", pattern "*.ts"`}</CodeBlock>
             <a href="/docs/agent-teams#profiles">Agent teams</a> and{" "}
             <a href="/docs/agent-messaging#permission">the permission handshake</a>.
           </p>
-          <CodeBlock lang="bash">{`/permissions    # effective allow, deny and risk rules
+          <CodeBlock lang="bash">{`/permissions    # Tab shows effective allow, deny and risk rules
 /system         # active mode and permission summary`}</CodeBlock>
         </section>
       </main>

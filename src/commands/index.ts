@@ -16,6 +16,9 @@ import sessions from './sessions/index.js'
 import undo from './undo/index.js'
 import retry from './retry/index.js'
 import cost from './cost/index.js'
+import ignore from './ignore/index.js'
+import diff from './diff/index.js'
+import resume from './resume/index.js'
 import files from './files/index.js'
 import tools from './tools/index.js'
 import doctor from './doctor/index.js'
@@ -69,6 +72,9 @@ const commands: Command[] = [
   retry,
   cost,
   files,
+  diff,
+  ignore,
+  resume,
   tools,
   doctor,
   verify,
@@ -113,7 +119,7 @@ export function parseCommand(input: string): CommandResult | null {
   const [cmd, ...args] = trimmed.slice(1).split(/\s+/)
 
   const command = commandsByName.get(cmd)
-  if (command) return command.parse(args)
+  if (command) return command.parse(args, trimmed.slice(cmd.length + 1).trimStart())
 
   return { type: 'unknown', input: `Unknown command: /${cmd}. Use /help to see available commands.` }
 }
@@ -150,6 +156,11 @@ export const COMMAND_DESCRIPTIONS = Object.fromEntries(
 ) as Record<string, string>
 /** Every built-in command name and alias with a leading slash, used for autocomplete. */
 export const COMMAND_SUGGESTIONS = Object.keys(COMMAND_DESCRIPTIONS)
+
+/** Group aliases with the command they invoke, without hiding an explicitly typed alias. */
+export function commandName(suggestion: string): string {
+  return commandsByName.get(suggestion.slice(1))?.name ?? suggestion.slice(1)
+}
 
 export { HELP_TEXT } from './help/index.js'
 export { REVIEW_PROMPT } from './review/index.js'

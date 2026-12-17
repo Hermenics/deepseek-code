@@ -156,3 +156,52 @@ describe('PatchFile tool', () => {
     expect(await fs.readFile(cwdFile, 'utf-8')).toBe('x')
   })
 })
+
+describe('Lossless text edits and review', () => {
+  const file = path.join(process.cwd(), `.text-edit-${process.pid}.txt`)
+  afterEach(async () => { await fs.rm(file, { force: true }) })
+
+  it('leaves non-text bytes intact, including those outside the selected region', async () => {
+    const { PatchFile } = await import('../src/tools/PatchFile/PatchFile.js')
+    const { EditFile } = await import('../src/tools/EditFile/EditFile.js')
+    const { WriteFile } = await import('../src/tools/WriteFile/WriteFile.js')
+    for (const bad of [0xff, 0]) {
+      const bytes = Buffer.from([97, bad, 98])
+      await fs.writeFile(file, bytes)
+      expect(await PatchFile.execute({ path: file, old_content: 'a', new_content: 'A' })).toMatch(/invalid UTF-8|binary/)
+      expect(await EditFile.execute({ path: file, edits: [{ line: 1, old: ['a'], new: ['A'] }] })).toMatch(/invalid UTF-8|binary/)
+      expect(await WriteFile.execute({ path: file, content: 'replacement' })).toMatch(/invalid UTF-8|binary/)
+      expect(await fs.readFile(file)).toEqual(bytes)
+    }
+  })
+
+  it('preserves a UTF-8 BOM, rejects broken Unicode and orders replacements as old then new', async () => {
+    const { PatchFile } = await import('../src/tools/PatchFile/PatchFile.js')
+    const { WriteFile } = await import('../src/tools/WriteFile/WriteFile.js')
+    const fixture = '\ufefftitle\r\nline\r\n'
+    await fs.writeFile(file, fixture)
+    const patch = (replacement: string) => PatchFile.execute({ path: file, old_content: 'line', new_content: replacement })
+    for (const bad of ['\ud800', '\0']) {
+      expect(await patch(bad)).toContain('Error:')
+      expect(await WriteFile.execute({ path: file, content: bad })).toContain('Error:')
+      expect(await fs.readFile(file)).toEqual(Buffer.from(fixture))
+    }
+    const output = JSON.parse(await patch('🐋'))
+    expect(await fs.readFile(file)).toEqual(Buffer.from('\ufefftitle\r\n🐋\r\n'))
+    expect(output.lines.map((l: { type: string }) => l.type)).toEqual(['context', 'removed', 'added', 'context'])
+    expect(output).toMatchObject({ added: 1, removed: 1, firstChanged: 2 })
+  })
+
+  it('bounds single-line reviews and reports actual file sizes for a large patch', async () => {
+    const { PatchFile } = await import('../src/tools/PatchFile/PatchFile.js')
+    const patch = () => PatchFile.execute({ path: file, old_content: 'target', new_content: 'done' })
+    await fs.writeFile(file, 'target' + 'x'.repeat(530_000))
+    expect(JSON.parse(await patch())).toMatchObject({ oldLineCount: 1, newLineCount: 1 })
+    expect((await fs.readFile(file, 'utf8')).startsWith('done')).toBe(true)
+    await fs.writeFile(file, 'target' + '\nx'.repeat(5000))
+    const result = JSON.parse(await patch())
+    expect(result).toMatchObject({ oldLineCount: 5001, newLineCount: 5001 })
+    expect(result).not.toHaveProperty('linesAdded')
+    expect(result).not.toHaveProperty('linesRemoved')
+  })
+})

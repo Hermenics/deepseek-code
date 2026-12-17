@@ -1,5 +1,6 @@
 import type { ProviderConfig } from '../../types/provider.js'
 import { createLLMClient } from '../../agent/llmClient.js'
+import { catalogModelIds } from '../../agent/providers/catalog.js'
 import { listBedrockDeepSeekModels } from '../../agent/providers/bedrock.js'
 import { listVertexDeepSeekModels } from '../../agent/providers/vertex.js'
 
@@ -17,13 +18,15 @@ export interface ProviderCatalogProbes {
 export async function checkOfficialDeepSeekApi(
   apiKey: string,
   fetchImpl: FetchLike = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<DeepSeekHealth> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 8_000)
   try {
     const response = await fetchImpl('https://api.deepseek.com/models', {
       headers: { Authorization: `Bearer ${apiKey}` },
-      signal: controller.signal,
+      redirect: 'error',
+      signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
     })
     if (response.ok) return 'ok'
     if (response.status === 401 || response.status === 403) return 'auth-error'
@@ -37,25 +40,19 @@ export async function checkOfficialDeepSeekApi(
 
 export type KeyCheckOutcome =
   | { next: 'complete' }
-  | { next: 'baseUrl'; required: boolean; notice: string }
   | { next: 'error'; message: string }
 
-/**
- * What the setup does after checking a key against the official DeepSeek API. A working key finishes
- * setup. A rejected key may belong to a proxy or gateway, so it leads to the base URL field (required,
- * since the key is useless against the official API) instead of blocking; an unreachable API leads
- * there too, with the base URL optional.
- */
+/** A rejected key must never be forwarded to a different host. */
 export function afterKeyCheck(health: DeepSeekHealth): KeyCheckOutcome {
   switch (health) {
     case 'ok':
       return { next: 'complete' }
     case 'auth-error':
-      return { next: 'baseUrl', required: true, notice: 'The official DeepSeek API rejected this key. If it belongs to a proxy or gateway, enter its base URL.' }
+      return { next: 'error', message: 'DeepSeek rejected the key. Re-enter it or press Esc to choose a gateway.' }
     case 'unreachable':
-      return { next: 'baseUrl', required: false, notice: 'The official DeepSeek API could not be reached. Enter a base URL, or leave it empty to keep api.deepseek.com.' }
+      return { next: 'error', message: 'Could not reach DeepSeek. Enter to retry · Esc back' }
     case 'service-error':
-      return { next: 'error', message: 'The official DeepSeek API is unavailable right now. Try again later or check your account or billing.' }
+      return { next: 'error', message: 'The DeepSeek API is unavailable. Enter to retry · Esc back' }
   }
 }
 
@@ -71,7 +68,7 @@ async function listProviderModels(config: ProviderConfig, signal: AbortSignal): 
   const client = createLLMClient(config)
   const response = await client.models.list({ signal })
   const models: string[] = []
-  for await (const model of response) models.push(model.id)
+  for await (const model of response) models.push(model?.id)
   return models
 }
 
@@ -81,7 +78,7 @@ async function listProviderModels(config: ProviderConfig, signal: AbortSignal): 
  */
 export async function checkProviderModelCatalogConnectivity(
   config: ProviderConfig,
-  options: { probes?: ProviderCatalogProbes; timeoutMs?: number } = {},
+  options: { probes?: ProviderCatalogProbes; timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<string[]> {
   const provider = config.provider
   if (provider === 'deepseek') throw new Error('Use the official DeepSeek API key check for this provider.')
@@ -99,7 +96,7 @@ export async function checkProviderModelCatalogConnectivity(
   try {
     const probe = options.probes?.[provider] ?? listProviderModels
     const models = await Promise.race([
-      probe(config, controller.signal),
+      probe(config, options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal),
       new Promise<string[]>((_, reject) => {
         timer = setTimeout(() => {
           controller.abort()
@@ -107,7 +104,7 @@ export async function checkProviderModelCatalogConnectivity(
         }, timeoutMs)
       }),
     ])
-    const available = models.filter(model => typeof model === 'string' && model.trim().length > 0)
+    const available = catalogModelIds(models)
     if (available.length === 0) {
       throw new Error(`No models were returned by ${provider}; check its connection, credentials, and catalog access.`)
     }

@@ -531,3 +531,60 @@ describe('deleteSession', () => {
     await expect(deleteSession({ id: 'bbbbbbbbbbbb', cwd: '/nowhere' })).rejects.toThrow()
   })
 })
+
+function exampleSession(cwd = testDir) {
+  const date = '2020-01-01T00:00:00Z'
+  return {
+    id: 'aaaaaaaaaaaa', title: 'current', cwd, model: 'test', provider: 'local', language: null, activeAgent: null,
+    createdAt: date, updatedAt: date, agentMessages: [], uiMessages: [], filesModified: [],
+  }
+}
+
+it('prefers fresh project checkpoints and isolates malformed legacy records', async () => {
+  const { saveSessionCheckpoint, loadSession } = await getModule()
+  const data = exampleSession()
+  await saveSessionCheckpoint(data)
+  const root = join(testDir, '.deepseek', 'sessions')
+  await writeFile(join(root, data.id + '.json'), JSON.stringify({ ...data, title: 'legacy' }))
+  await writeFile(join(root, 'bad.json'), JSON.stringify({ ...data, id: 'bad', cwd: 42 }))
+  await writeFile(join(root, 'broken.json'), JSON.stringify({ ...data, id: 'broken', uiMessages: [null] }))
+  expect(await loadSession('broken')).toBeNull()
+  expect((await loadSession(data.id, testDir))?.title).toBe('current')
+  expect((await loadSession(data.id))?.title).toBe('current')
+})
+
+it('reports the saved workspace and clears all physical copies of a moved session', async () => {
+  const { saveSessionCheckpoint, savedSessionCwd, clearSessions, listSessions } = await getModule()
+  const data = exampleSession(join(testDir, 'other'))
+  await saveSessionCheckpoint(data)
+  expect(savedSessionCwd(data.id)).toBe(data.cwd)
+  await saveSessionCheckpoint(exampleSession())
+  expect(await clearSessions('global')).toBe(1)
+  expect(await listSessions()).toEqual([])
+})
+
+it('rejects branches before pruning the source and surfaces persistence failures', async () => {
+  const { createSessionBranch, saveSessionCheckpoint, loadSession, setSessionRetention } = await getModule()
+  const data = exampleSession()
+  await saveSessionCheckpoint(data)
+  try {
+    setSessionRetention(1)
+    await expect(createSessionBranch(data)).rejects.toThrow('retention')
+    expect(await loadSession(data.id)).not.toBeNull()
+  } finally { setSessionRetention(50) }
+  const unavailable = join(testDir, 'unavailable')
+  await writeFile(unavailable, '')
+  process.env.HOME = unavailable
+  await expect(createSessionBranch(data)).rejects.toThrow()
+})
+
+it.skipIf(process.platform === 'win32')('replaces permissive exports with private files', async () => {
+  const { chmod } = await import('node:fs/promises')
+  const { saveSessionCheckpoint, exportSession } = await getModule()
+  const data = exampleSession()
+  await saveSessionCheckpoint(data)
+  const file = await exportSession(data.id, 'md', testDir)
+  await chmod(file, 0o644)
+  await exportSession(data.id, 'md', testDir)
+  expect((await stat(file)).mode & 0o777).toBe(0o600)
+})

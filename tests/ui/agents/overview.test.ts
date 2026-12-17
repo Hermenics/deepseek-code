@@ -49,3 +49,13 @@ describe('command center rules (Codex agents overview)', () => {
     expect(displayCwd('/home/me/code/app', '/home/me')).toBe('~/code/app')
   })
 })
+
+it('keeps credentials and terminal controls out of cross-project previews', () => {
+  const content = '\x1b[2JTest\u202etoken api_key=topsecret123456789'
+  const [row] = buildRows([], { session: session('private', { title: content,
+    uiMessages: [{ role: 'user', content }, { role: 'assistant', content }] }), status: 'ready' })
+  for (const value of [row!.title, row!.prompt, row!.lastMessage]) {
+    expect(value).not.toMatch(/\x1b|\u202e|topsecret123456789/)
+    expect(value).toContain('Test')
+  }
+})

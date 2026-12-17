@@ -72,6 +72,12 @@ export default function Verification() {
             guess at a runner that is not already configured. If your project has no test command,
             verification reports that and stops.
           </p>
+          <p>
+            A focused command such as <code className="inline">node --test timer.test.js</code> can
+            run as a normal shell request under the existing permissions. Only the exact detected project
+            command qualifies for a full verification receipt. When a focused test requests that receipt,
+            the agent rejects the request before asking for approval. No test runs on that attempt.
+          </p>
         </section>
 
         <section id="detection">

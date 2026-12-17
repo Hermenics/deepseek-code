@@ -1,5 +1,5 @@
 import DEEPSEEK from './deepseekModels.json'
-import { normalizeBaseUrl } from './llmClient.js'
+import { deepSeekEndpoint } from './providers/endpoint.js'
 
 // DeepSeek models, limits and pricing (USD per 1M tokens) come from deepseekModels.json, synced from
 // https://api-docs.deepseek.com/quick_start/pricing by scripts/update-deepseek-models.ts.
@@ -12,16 +12,12 @@ function deepseekModel(id: string) {
 }
 
 /** True only when this is a catalogued model sent to the official DeepSeek API. */
-export function hasVerifiedDeepSeekPricing(provider: { provider: string; baseURL?: string }, model: string): boolean {
+export function hasVerifiedDeepSeekPricing(provider: { provider: string; baseURL?: string; profileId?: string }, model: string): boolean {
   if (provider.provider !== 'deepseek') return false
-  const configuredBaseUrl = provider.baseURL ?? process.env.DEEPSEEK_BASE_URL
-  if (configuredBaseUrl) {
-    try {
-      const url = new URL(normalizeBaseUrl(configuredBaseUrl))
-      if (url.protocol !== 'https:' || url.hostname !== 'api.deepseek.com') return false
-    } catch {
-      return false
-    }
+  try {
+    if (new URL(deepSeekEndpoint(provider)).origin !== 'https://api.deepseek.com') return false
+  } catch {
+    return false
   }
   return deepseekModel(model.split('/').pop() ?? model) !== undefined
 }
@@ -56,7 +52,7 @@ export function getKnownContextLimit(provider: string, model: string): number | 
   if (provider === 'vertex')  return 128_000  // DeepSeek R1 no Vertex (limited by provider)
   if (provider === 'bedrock') return 128_000  // DeepSeek R1 no Bedrock (limited by provider)
   const id = model.split('/').pop() ?? model
-  return deepseekModel(id)?.contextTokens ?? OTHER_MODEL_CONTEXT[id]
+  return deepseekModel(id)?.contextTokens ?? (Object.hasOwn(OTHER_MODEL_CONTEXT, id) ? OTHER_MODEL_CONTEXT[id] : undefined)
 }
 
 /** Formats a token count as a short label such as `1M context`, `1.05M context` or `128k context`. */

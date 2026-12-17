@@ -42,6 +42,9 @@ const server = Bun.serve({
 try {
   const unpack = Bun.spawnSync(['tar', '-xzf', '-'], { cwd: root, stdin: Bun.file(resolve(archive)), stderr: 'pipe' })
   assert.equal(unpack.exitCode, 0, unpack.stderr.toString())
+  const checkout = JSON.stringify(resolve(import.meta.dir, '..')).slice(1, -1)
+  const cli = await Bun.file(join(dist, 'cli.mjs')).text()
+  assert.ok(!cli.includes(checkout), 'The published CLI embeds the build machine checkout path')
   assert.ok(await Bun.file(join(dist, 'emscripten-module.wasm')).exists(), 'QuickJS WASM is missing from the tarball')
   await mkdir(config, { recursive: true })
   await mkdir(project)

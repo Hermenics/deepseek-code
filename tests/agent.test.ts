@@ -32,9 +32,8 @@ function systemPromptContent(agent: Agent): string {
 
 // Helper: creates an async iterable from chunks
 async function* makeStream(chunks: object[]) {
-  for (const chunk of chunks) {
-    yield chunk
-  }
+  yield* chunks
+  yield { choices: [{ delta: {}, finish_reason: 'stop' }] }
 }
 
 // Helper: creates an async iterable that throws after several chunks
@@ -336,8 +335,11 @@ describe('Agent class', () => {
       injectMockClient(agent, {
         models: {
           list: async function* () {
-            yield { id: 'active-model', context_length: '999999' }
+            yield { id: 'active-model', context_length: '999999', description: 'Local\nmodel\x1b[0m' }
             yield { id: 'inactive-model', context_length: 123456 }
+            yield { id: 'active-model' }
+            yield { id: 'invisible\u202efile' }
+            yield { description: 'missing ID' }
           },
         },
       })
@@ -345,6 +347,7 @@ describe('Agent class', () => {
       expect(await agent.getAvailableModels()).toEqual(['active-model', 'inactive-model'])
       expect(agent.contextLimit).toBe(999999)
       expect(agent.getModelContextLimit('inactive-model')).toBe(123456)
+      expect(agent.providerModelDescriptions.get('active-model')).toBe('Local model')
     })
 
     it('preserves provider errors when listing available models', async () => {
@@ -665,11 +668,11 @@ describe('Agent error propagation', () => {
     const create = mock(async () => ({
       [Symbol.asyncIterator]: async function* () {
         if (++calls > 100) {
-          yield { choices: [{ delta: { content: 'Done' } }] }
+          yield { choices: [{ delta: { content: 'Done' }, finish_reason: 'stop' }] }
           return
         }
         yield {
-          choices: [{ delta: { tool_calls: [{ index: 0, id: 'loop', function: { name: 'unknown_tool', arguments: '{}' } }] } }],
+          choices: [{ finish_reason: 'tool_calls', delta: { tool_calls: [{ index: 0, id: 'loop', function: { name: 'unknown_tool', arguments: '{}' } }] } }],
           usage: { total_tokens: 1, prompt_tokens: 1, completion_tokens: 0 },
         }
       },

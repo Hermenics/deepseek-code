@@ -25,19 +25,22 @@ export const HELP_TEXT = `Commands:
   /agents                list custom agents
   /vim                   toggle Vim input mode
   /checkpoint [save [label]|list|restore <id>]
+  /resume                search and reopen a saved chat
   /sessions [export <id> [json|md]]  list or export a sanitized session
   /pods                  open the Pods workspace in your browser
   /goal [objective]      view or set a persistent goal
   /undo [all|list]       restore agent file changes
   /retry                 rerun the last message
   /cost                  show estimated cost
+  /ignore                create or update .deepseekignore after confirmation
+  /diff                  review staged, unstaged and untracked Git changes
   /files                 list session file changes
   /tools                 list available tools
   /doctor                check runtime, workspace, credentials and MCP setup
   /verify (or /test)     run the detected project test command
   /catalog [mcp|plugin|skill]  show curated integrations
   /system                show the active mode and permissions
-  /permissions           show tool permissions
+  /permissions           change mode or inspect risk and approval rules
   /btw <question>        ask a side question
   /steer <instruction>   interrupt current work and correct the task
   /revise <objective>    revise an unfinished persistent goal
@@ -59,6 +62,15 @@ export const HELP_TEXT = `Commands:
   /worktree (or /wt) [create|enter|exit|list|status]
   /mobile                show the mobile-app QR code
   /logout                clear stored credentials
-  /quit (or /q)          exit`
+  /quit (or /q)          exit
+
+Default shortcuts:
+  ?                      show shortcuts on an empty prompt
+  Ctrl+D                 review the latest file edit
+  Ctrl+G                 edit or remove queued prompts
+  Ctrl+T                 save or swap a draft
+  Ctrl+R                 search this transcript
+  Ctrl+L                 return to latest in fullscreen
+  v                      review full details during approval`
 
 export default command

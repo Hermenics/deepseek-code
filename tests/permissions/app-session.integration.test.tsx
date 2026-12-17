@@ -205,16 +205,20 @@ async function appApprovalSession() {
 
   try {
     const deadline = Date.now() + 10_000
-    while (!plainOutput().includes('Denyandstopthisturn') && Date.now() < deadline) {
+    while (!plainOutput().includes('Reviewcommand') && Date.now() < deadline) {
       await Bun.sleep(20)
     }
-    const prompt = plainOutput()
-    expectOutputContains(prompt, 'Confirmation')
-    expectOutputContains(prompt, 'Denyandstopthisturn')
+    expectOutputContains(plainOutput(), 'Reviewcommand')
+    await Bun.sleep(50)
+    stdin.write('\x1b[17~')
+    while (!plainOutput().includes('Stopturn') && Date.now() < deadline) await Bun.sleep(20)
+    expectOutputContains(plainOutput(), 'Stopturn')
     expect(existsSync(canaryPath), diagnostics()).toBe(false)
 
     await Bun.sleep(50)
-    stdin.write('3')
+    stdin.write('\x1b[A')
+    await Bun.sleep(50)
+    stdin.write('\r')
     const deniedDeadline = Date.now() + 5_000
     while (!plainOutput().includes('Executionabortedbyuser.') && Date.now() < deniedDeadline) await Bun.sleep(20)
     expectOutputContains(plainOutput(), 'Executionabortedbyuser.')

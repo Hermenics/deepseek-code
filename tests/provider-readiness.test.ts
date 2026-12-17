@@ -220,3 +220,13 @@ describe('formatChatError — provider-specific error messages', () => {
     expect(msg).toContain('Connection refused')
   })
 })
+
+it('turns a rejected key into a concrete recovery step without echoing a credential or escape code', async () => {
+  const { formatChatError } = await import('../src/utils/chatError.js')
+  const message = formatChatError(new Error('401 Unauthorized\x1b[2J Bearer sample_token'), 'deepseek')
+  expect(message).toContain('/config')
+  expect(message).toContain('401')
+  expect(message).not.toContain('sample_token')
+  expect(message).not.toContain('\x1b')
+  expect(formatChatError(new Error('Connection refused'), 'local')).toContain('/doctor')
+})

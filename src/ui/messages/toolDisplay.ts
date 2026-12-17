@@ -73,8 +73,9 @@ export function summarizeStructuredPayload(payload: string): string {
       if (typeof record.error === 'string') return truncatePreview(`Error: ${record.error}`)
       const nestedError = record.error
       if (nestedError && typeof nestedError === 'object' && typeof (nestedError as Record<string, unknown>).message === 'string') {
-        const code = typeof (nestedError as Record<string, unknown>).code === 'string' ? `${String((nestedError as Record<string, unknown>).code)}: ` : ''
-        return truncatePreview(`Error: ${code}${String((nestedError as Record<string, unknown>).message)}`)
+        const { code, message } = nestedError as Record<string, unknown>
+        if (code === 'VERIFICATION_COMMAND_MISMATCH') return 'Not run · Verification requires the full project test suite.'
+        return truncatePreview(`Error: ${typeof code === 'string' ? code + ': ' : ''}${message}`)
       }
       // Relative inside the project, so a clipped preview keeps the file name.
       if (typeof record.path === 'string') return truncatePreview(record.path.replace(`${process.cwd()}/`, ''))

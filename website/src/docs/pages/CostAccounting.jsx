@@ -27,7 +27,7 @@ const COVERAGE = [
   ["Prompt refinement", "Excluded", "The refinement request's usage is not added to primary counters."],
   ["Manual or automatic compaction", "Included when usage is returned", "The summarization request's usage is added at the active model's rate."],
   ["Automatic memory extraction", "Included when usage is returned", "The small background request that looks for durable facts after a turn is added when it completes."],
-  ["Model-description generation", "Excluded", "Background description requests do not update counters."],
+  ["Model description lookup", "Excluded", "An optional lookup requires confirmation and may incur a separate provider charge."],
   ["Tool execution", "Excluded", "Filesystem, shell, MCP and external-service compute is not priced here."],
   ["Subagent and verifier requests", "Separate token accounting", "They do not increment the primary agent's counters."],
   ["Provider usage omitted", "Excluded", "The run completes, but no inferred tokens are added."],

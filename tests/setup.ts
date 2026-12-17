@@ -2,11 +2,17 @@ import { fileURLToPath } from 'node:url'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll } from 'bun:test'
+import * as os from 'node:os'
+import { afterAll, mock } from 'bun:test'
 import { removeTempDirectory } from './helpers/removeTempDirectory.js'
 
 // Preloads run in each isolated file: fixture sessions/memory never touch the user's real state.
 const home = mkdtempSync(join(tmpdir(), 'deepseek-test-home-'))
+// Bun can cache the startup home before this preload runs. Cover both named and default
+// imports so a test that calls os.homedir() cannot read or migrate a developer's profiles.
+const homedir = () => home
+const isolatedOs = { ...os, homedir, default: { ...os, homedir } }
+mock.module('node:os', () => isolatedOs)
 process.env.HOME = home
 process.env.USERPROFILE = home
 process.env.LOCALAPPDATA = join(home, 'AppData', 'Local')

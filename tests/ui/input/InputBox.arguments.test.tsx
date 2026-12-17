@@ -1,6 +1,8 @@
 import { expect, spyOn, test } from 'bun:test'
 import React from 'react'
 import { PassThrough } from 'node:stream'
+import { terminalText } from '../../helpers/terminalText.js'
+import { getMatches } from '../../../src/ui/input/commandMatches.js'
 import { renderSync } from '../../../src/ink/root.js'
 import * as inputHistoryModule from '../../../src/agent/inputHistory.js'
 import * as sessionModule from '../../../src/agent/session.js'
@@ -79,7 +81,7 @@ test('accepting a command suggestion resets recalled history navigation', async 
   const stdin = new FakeTerminal()
   const stdout = new FakeTerminal()
   const submitted: string[] = []
-  const history = spyOn(inputHistoryModule, 'loadInputHistory').mockResolvedValue(['older command', '/doctor'])
+  const history = spyOn(inputHistoryModule, 'loadInputHistory').mockResolvedValue(['older command', '/do'])
   const instance = renderSync(
     <InputBox onSubmit={text => submitted.push(text)} isLoading={false} toolCallCount={0} workingDirectory={process.cwd()} />,
     { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, patchConsole: false },
@@ -182,4 +184,54 @@ test('Enter submits while async argument suggestions are pending and ignores the
     instance.unmount()
     instance.cleanup()
   }
+})
+
+
+test('exact menu commands open once, while partial and destructive commands remain editable', async () => {
+  const stdin = new FakeTerminal()
+  const stdout = new FakeTerminal()
+  const submitted: string[] = []
+  let exits = 0
+  const output = stdout as unknown as NodeJS.WriteStream
+  const instance = renderSync(
+    <InputBox onSubmit={text => submitted.push(text.trim())} onExit={() => { exits++ }} isLoading={false}
+      keybindings={{ swapDraft: 'ctrl+j' }} toolCallCount={0} workingDirectory={process.cwd()} />,
+    { stdin: stdin as unknown as NodeJS.ReadStream, stdout: output, stderr: output, exitOnCtrlC: false, patchConsole: false },
+  )
+  const key = async (value: string) => { stdin.write(value); await Bun.sleep(value === '\x1b' ? 140 : 55) }
+  try {
+    await Bun.sleep(80)
+    await key('/model')
+    await key('\r')
+    expect(submitted).toEqual(['/model'])
+    await key('/mod')
+    await key('\r')
+    expect(submitted).toEqual(['/model'])
+    await key('\r')
+    expect(submitted).toEqual(['/model', '/model'])
+    await key('?')
+    expect(terminalText(output)).toContain('ctrl+j')
+    expect(terminalText(output)).toContain('Shortcuts')
+    await key('\x1b')
+    expect(terminalText(output)).not.toContain('Shortcuts')
+    await key('/logout')
+    await key('\r')
+    await key('\x04')
+    expect(exits).toBe(0)
+    expect(submitted).toHaveLength(2)
+    await key('\x15')
+    await key('\x04')
+    expect(exits).toBe(1)
+  } finally {
+    stdout.isTTY = false
+    instance.unmount()
+    instance.cleanup()
+  }
+})
+
+test('prefix search lists each built-in once and preserves exact aliases', () => {
+  expect(getMatches('/m')).toContain('/memory')
+  expect(getMatches('/m')).not.toContain('/mem')
+  expect(getMatches('/mem')[0]).toBe('/mem')
+  expect(getMatches('/model')[0]).toBe('/model')
 })

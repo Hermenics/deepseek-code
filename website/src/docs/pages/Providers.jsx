@@ -209,9 +209,8 @@ Vertex:   https://{location}-aiplatform.googleapis.com/v1/projects/{project}/loc
             with owner-only permissions. A switch requested during a running turn takes effect after that turn.
           </p>
           <Note>
-            Choose <b>DeepSeek API</b> for an OpenAI-compatible proxy that requires an API key, and set its
-            base URL. Choose <b>Local</b> only for an endpoint that accepts requests without credentials;
-            Local sends no API key.
+            Choose <b>Custom API / gateway</b> for an authenticated compatible endpoint. Enter the base URL
+            before the key. Choose <b>Local model</b> for a server that works without an API key.
           </Note>
         </section>
 

@@ -58,14 +58,13 @@ export default function ActivityPanel() {
         <section id="overview">
           <h2><span className="anchor">#</span>Overview</h2>
           <p>
-            The Activity panel is a live footer beneath the input area. It unifies standalone subagents and active
-            workflows into one chronological list, with the oldest start time first. A persistent main-agent row makes
-            the panel both a monitor and a focus switcher.
+            In fullscreen, click the activity count or press Down on an empty prompt to open the Agents view.
+            Select a row to see the latest activity, open the transcript or stop a running task.
+            Press Esc to return to the conversation.
           </p>
           <p>
-            When closed, it is still a passive summary: main plus as many as five activity rows. Opening it adds a
-            selection cursor, contextual action hints and a scroll window of up to eight activities. An overflow line
-            reports entries that remain after the visible slice.
+            Standalone agents and active workflows appear in chronological order. Select the main row to
+            return to the main agent. Outside fullscreen, the same activities appear in a compact footer.
           </p>
           <Note>
             The panel appears only when there is activity to display. Its counter also appears in the{" "}
@@ -116,7 +115,7 @@ export default function ActivityPanel() {
         <section id="open">
           <h2><span className="anchor">#</span>Open and navigate</h2>
           <p>
-            Place the input cursor on an empty prompt, close any command or file dropdown, then press Down (or Left).
+            Place the input cursor on an empty prompt, close any command or file dropdown, then press Down.
             The panel opens with the main row selected. Press Down to enter the activity list; continue pressing Down to move
             through entries and wrap back to main. Pressing Up while main is selected closes the panel immediately.
           </p>

@@ -2,7 +2,7 @@ import { existsSync } from 'fs'
 import { access, readFile } from 'fs/promises'
 import { basename, join } from 'path'
 import { execa } from 'execa'
-import { getCredentialsPath, getSettingsPath, loadMergedSettings } from './settings/index.js'
+import { loadSettingsSnapshot } from './settings/index.js'
 import { isEnabled, loadFeatures } from './features.js'
 import { cliStyle as ink } from './utils/cli-style.js'
 import { findChromium, isLinux } from './utils/platform.js'
@@ -61,7 +61,7 @@ async function inspectBrowser(): Promise<DoctorCheck> {
 
 /** Runs local environment checks and separate provider-catalog and approved-MCP diagnostics for a workspace. */
 export async function runDoctor(cwd = process.cwd()): Promise<DoctorReport> {
-  const settings = await loadMergedSettings(cwd)
+  const { effective: settings, issues } = await loadSettingsSnapshot(cwd)
   const browserCheck = isEnabled('browser', loadFeatures()) ? inspectBrowser() : Promise.resolve(null)
   const [git, rg, mcp, browser] = await Promise.all([
     commandAvailable('git'),
@@ -74,13 +74,16 @@ export async function runDoctor(cwd = process.cwd()): Promise<DoctorReport> {
     checkMcpCatalog(cwd, settings.mcp?.enabled === true),
   ])
   const provider = formatProviderProbe(providerResult)
+  const configured = providerResult.status !== 'not-configured' && providerResult.status !== 'configuration-error'
   const checks: DoctorCheck[] = [
     { name: 'Runtime', ok: Boolean(Bun.version), detail: `Bun ${Bun.version ?? process.version}` },
     { name: 'Workspace', ok: existsSync(cwd), detail: cwd },
     { name: 'Git', ok: git, detail: git ? 'available' : 'not found on PATH' },
     { name: 'ripgrep', ok: rg, detail: rg ? 'available' : 'not found on PATH; search may be slower' },
-    { name: 'Credentials', ok: existsSync(getCredentialsPath()), detail: existsSync(getCredentialsPath()) ? 'configured' : 'not found; configure a provider before starting a session' },
-    { name: 'Settings', ok: existsSync(getSettingsPath('user', cwd)) || Object.keys(settings).length > 0, detail: `provider: ${settings.provider?.name ?? 'deepseek'}` },
+    { name: 'Credentials', ok: configured, detail: configured ? (providerResult.provider === 'local' ? 'local model · no key needed' : 'provider configured') : 'run deepseek to select or configure a provider' },
+    { name: 'Settings', ok: !issues.length, detail: issues.length
+      ? `${issues.length} issue(s) · check ${issues[0]?.level ?? 'effective'} settings (${issues[0]?.path || 'file'}) in /config`
+      : `provider: ${configured ? providerResult.provider : settings.provider?.name ?? 'deepseek'}` },
     mcp,
     { name: 'Provider catalog', ...provider },
     mcpCatalog,

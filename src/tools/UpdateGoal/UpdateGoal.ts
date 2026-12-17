@@ -6,7 +6,7 @@ export const UpdateGoal: Tool = {
   name: 'update_goal',
   description:
     'Update the goal status. Use status=complete only when the goal is achieved, and include completion_summary with concise evidence that every part is finished; separate tool-free requests extract source-cited acceptance criteria when needed and review each criterion using the configured reviewer model. Missing evidence or unverified criteria leave the goal active. ' +
-    'Use status=blocked when stuck (requires blocker field, and only after 3+ consecutive occurrences of the same blocker). ' +
+    'Use status=blocked once per stuck turn with the same blocker field. Three consecutive blocked turns stop the goal. ' +
     'Use status=paused to temporarily stop. Use status=active to resume.',
   parameters: {
     type: 'object',
@@ -37,6 +37,8 @@ export const UpdateGoal: Tool = {
 
     if (!goal) return JSON.stringify({ error: 'No active goal.' })
     if (goal.status === 'complete') return JSON.stringify({ error: 'The goal is already complete.' })
+
+    if (goal.status === 'budget_limited' || goal.status === 'usage_limited') return JSON.stringify({ error: 'Goal limit reached. Start a new goal.' })
 
     switch (status) {
       case 'complete': {
@@ -84,6 +86,7 @@ export const UpdateGoal: Tool = {
       }
       case 'active': {
         const updated = resumeGoal()
+        if (updated.status !== 'active') return JSON.stringify({ error: 'Goal limit reached. Start a new goal.' })
         return JSON.stringify({
           success: true,
           goal: { objective: updated.objective, status: updated.status },

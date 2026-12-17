@@ -286,8 +286,8 @@ export default function Interface() {
               <b>Diffs</b> — <code className="inline">write_file</code>/<code className="inline">patch_file</code>{" "}
               results render as colored inline diffs (DiffView) with word-level highlighting via
               LCS and <code className="inline">+N −N</code> stats. <code className="inline">Ctrl+D</code>{" "}
-              opens the latest diff fullscreen (DiffDialog); a "Changed files" summary also lists
-              per-file totals.
+              opens the latest edit next to the conversation when space allows. Press <b>f</b> to
+              switch to a full-width review. The change summary lists per-file totals.
             </li>
             <li>
               <b>Thoughts</b> — the ◌ thinking panel can be hidden with{" "}

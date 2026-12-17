@@ -34,6 +34,7 @@ const SESSION = [
   ["/clear", "—", "Clear chat history. The system prompt, memory and tools remain."],
   ["/compact", "—", "Summarize history into a nine-section summary to save context."],
   ["/retry", "—", "Re-run the last message."],
+  ["/resume", "—", "Find and reopen a saved chat."],
   ["/sessions", "export <id> md|json", "List sessions, or export one sanitized."],
   ["/checkpoint", "save [label] · list · restore <id>", "Snapshot or restore the conversation."],
   ["/branch", "[title]", "Fork the conversation into a derived session while keeping this one."],
@@ -50,6 +51,8 @@ const CONTEXT_CMDS = [
 ];
 
 const FILES = [
+  ["/diff", "—", "Review staged and unstaged Git changes and the names of untracked files."],
+  ["/ignore", "—", "Create or extend .deepseekignore after confirmation."],
   ["/files", "—", "List files modified this session."],
   ["/undo", "· all · list", "Restore the last modified file, all of them, or list entries."],
   ["/cwd", "[path]", "Show or change the working directory."],
@@ -87,7 +90,7 @@ const EXTEND = [
 
 const CONFIG_CMDS = [
   ["/config", "—", "Open the fullscreen settings center."],
-  ["/permissions", "—", "Show tool permission settings."],
+  ["/permissions", "—", "Choose a mode or press Tab to inspect the active rules."],
   ["/features", "[flag] [on|off]", "List or toggle experimental feature flags."],
   ["/memory", "· clear", "View or clear persistent memory."],
   ["/vim", "—", "Toggle vim keybindings."],
@@ -98,7 +101,7 @@ const INSPECT = [
   ["/doctor", "—", "Check runtime, workspace, credentials and MCP setup."],
   ["/system", "—", "Show the active mode and permission summary."],
   ["/tools", "—", "List available tools."],
-  ["/help", "—", "Show available commands."],
+  ["/help", "—", "Search commands and insert one into the prompt for editing."],
 ];
 
 const MISC = [
@@ -300,7 +303,7 @@ Inspect the current diff and focus on $ARGUMENTS.`}</CodeBlock>
           <CodeBlock lang="bash">{`/worktree create        # generated name, new branch, enter it
 /worktree list          # or /worktree ls
 /worktree enter <name>
-/worktree exit          # removes it — refuses if there are uncommitted changes
+/worktree exit          # refuses removal with local changes or ignored files
 /worktree exit keep     # leave it on disk
 /worktree status`}</CodeBlock>
           <p>

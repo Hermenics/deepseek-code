@@ -2,6 +2,21 @@ import { describe, expect, it } from 'bun:test'
 import { formatPermissionsReport } from '../src/permissions/explain.js'
 
 describe('formatPermissionsReport', () => {
+  it('describes shell approvals without exposing implementation keys or digests', () => {
+    const report = formatPermissionsReport({
+      mode: 'build',
+      allowedTools: null,
+      sessionApproved: [
+        'shell-scope:prefix:["bun test","/project","fingerprint"]',
+        'shell-scope:exact:["/tmp","fingerprint","argsHash"]',
+        'shell-scope:exact:invalid',
+      ],
+    })
+    expect(report).toContain('bun test in /project')
+    expect(report).toContain('exact shell command in /tmp')
+    expect(report).not.toMatch(/shell-scope|fingerprint|argsHash|invalid/)
+  })
+
   it('explains mode, settings rules, risk checks and session approvals', () => {
     const report = formatPermissionsReport({
       mode: 'build',

@@ -192,7 +192,7 @@ export function bedrockChunkToOpenAiChunk(payload: string, model: string): Recor
   }
   if (!delta && !usage) return null
 
-  const finish = (choice?.stop_reason ?? choice?.finish_reason ?? null) as string | null
+  const finish = (choice?.stop_reason ?? choice?.finish_reason ?? decoded.stop_reason ?? null) as string | null
   return {
     id: 'bedrock-stream',
     object: 'chat.completion.chunk',
@@ -217,7 +217,7 @@ export function eventStreamToSse(body: ReadableStream<Uint8Array>, model: string
           const { done, value } = await reader.read()
           if (done) {
             if (buffer.byteLength > 0) {
-              process.stderr.write(`[bedrock] discarded ${buffer.byteLength} bytes of an incomplete event-stream frame\n`)
+              throw new Error('Incomplete Bedrock event-stream frame at end of response')
             }
             controller.enqueue(encoder.encode('data: [DONE]\n\n'))
             controller.close()

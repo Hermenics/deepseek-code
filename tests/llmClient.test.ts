@@ -91,3 +91,11 @@ describe('defaultModel', () => {
     expect(defaultModel('local')).toBe('llama3')
   })
 })
+
+it('pins saved keys without an endpoint to the official API and refuses insecure credentialed requests', () => {
+  process.env.DEEPSEEK_BASE_URL = 'https://env.example.org/v1'
+  const profile = { provider: 'deepseek' as const, apiKey: 'fixture', profileId: 'private' }
+  expect(createLLMClient(profile).baseURL).toBe('https://api.deepseek.com')
+  expect(() => createLLMClient({ ...profile, baseURL: 'http://remote.example.org' })).toThrow('HTTPS')
+  expect(() => createLLMClient({ ...profile, apiKey: undefined })).toThrow(/key/i)
+})

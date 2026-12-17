@@ -39,6 +39,25 @@ describe('Store', () => {
     expect(rows[0]!.version).toBe(1)
   })
 
+  it('upgrades a pre-cursor database without losing pending notifications or replaying delivered ones', () => {
+    store = new Store({ memory: true })
+    store.migrate(MIGRATIONS.filter(m => m.version < 41))
+    for (const id of ['sent', 'pending']) {
+      store.run("INSERT INTO messages (message_id,sender_id,recipient_id,task_id,type,correlation_id,created_at) VALUES (?, 'a','b','t','direct','c','2026-01-01')", id)
+      store.run("INSERT INTO events (event_id,session_id,type,payload,event_seq,created_at) VALUES (?, 's', 'AgentMessage', ?, ?, '2026-01-01')",
+        id, JSON.stringify({ message_id: id }), id === 'sent' ? 12 : 13)
+    }
+    store.run("INSERT INTO events (event_id,session_id,type,payload,event_seq,created_at) VALUES ('delivery', 's', 'MessageDelivered', ?, 14, '2026-01-01')",
+      JSON.stringify({ message_id: 'sent' }))
+    store.migrate(MIGRATIONS)
+    expect(store.query('SELECT * FROM message_delivery ORDER BY message_id')).toEqual([
+      { message_id: 'pending', session_id: 's', notified: 0 },
+      { message_id: 'sent', session_id: 's', notified: 1 },
+    ])
+    store.run('DELETE FROM events')
+    expect(new EventBus(store, 's').emit('Next', {}).event_seq).toBe(15)
+  })
+
   it('should be idempotent on multiple migrate calls', () => {
     store = new Store({ memory: true })
     store.migrate(MIGRATIONS)
@@ -105,7 +124,7 @@ describe('Store', () => {
       upgraded = new Store({ path: dbPath })
       upgraded.migrate(MIGRATIONS)
       const versions = upgraded.query<{ version: number }>('SELECT version FROM _schema_version ORDER BY version').map(r => r.version)
-      expect(versions).toEqual([1, 2, 3, 4, 5])
+      expect(versions).toEqual([1, 2, 3, 4, 5, 41])
       // New tables/columns exist after the upgrade.
       expect(upgraded.query('SELECT name FROM sqlite_master WHERE name = \'workflow_runs\'').length).toBe(1)
       expect(upgraded.query('SELECT name FROM sqlite_master WHERE name = \'path_claims\'').length).toBe(1)

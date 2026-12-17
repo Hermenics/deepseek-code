@@ -13,6 +13,8 @@ export type CachedLayout = {
   width: number
   height: number
   top?: number
+  /** Child cells may still contain the previous frame’s background. */
+  hadFill?: boolean
 }
 
 export const nodeCache = new WeakMap<DOMElement, CachedLayout>()

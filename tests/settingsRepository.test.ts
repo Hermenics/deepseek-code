@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test'
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'fs/promises'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import * as os from 'os'
@@ -258,6 +258,40 @@ describe('SettingsRepository', () => {
     expect(snapshot.issues.some(issue => issue.level === 'project' && issue.path === 'permissions.allow')).toBe(true)
   })
 
+  it('keeps useful limits and removes embedded credentials from diagnostics', async () => {
+    const snapshot = await loadSettingsSnapshot(await project())
+    snapshot.effective.future = { maxTokens: 2048, keybindings: ['Tab'], message: 'Authorization: Bearer fixture-private-token', url: 'https://local.invalid/v1?api_key=fixture-value', cookie: 'sensitive' }
+    const exported = createSettingsExport(snapshot)
+    expect(exported.settings.future).toMatchObject({ maxTokens: 2048, keybindings: ['Tab'] })
+    expect(JSON.stringify(exported)).not.toContain('fixture-')
+    expect(JSON.stringify(exported)).not.toContain('sensitive')
+  })
+
+  it('refuses linked project settings and directories when loading or saving', async () => {
+    const cwd = await project()
+    const external = await project()
+    const file = join(external, 'settings.json')
+    const original = JSON.stringify({ interface: { language: 'external' } })
+    await writeFile(file, original)
+    await symlink(external, join(cwd, '.deepseek'), 'dir')
+    const repo = new SettingsRepository(cwd)
+    expect((await repo.reload()).effective.interface?.language).not.toBe('external')
+    await expect(repo.reset('project')).rejects.toThrow(/symbolic link/i)
+    await rm(join(cwd, '.deepseek'))
+    await mkdir(join(cwd, '.deepseek'))
+    await symlink(file, join(cwd, '.deepseek', 'settings.json'))
+    await expect(repo.set('project', 'interface.language', 'pt')).rejects.toThrow(/symbolic link/i)
+    expect(await readFile(file, 'utf8')).toBe(original)
+  })
+
+  it('rejects unsafe paths and never inherits prototype entries as settings', async () => {
+    const repo = new SettingsRepository(await project())
+    await expect(repo.set('local', '__proto__.dscFixture', true)).rejects.toThrow(/path/i)
+    expect(Object.hasOwn(Object.prototype, 'dscFixture')).toBe(false)
+    expect(mergeSettings(JSON.parse('{"__proto__":{"dscFixture":true}}')).dscFixture).toBeUndefined()
+    expect(resolveSetting(await repo.reload(), 'constructor').value).toBeUndefined()
+  })
+
   it('removes secret-shaped keys from exports', async () => {
     const cwd = await project()
     const snapshot = await loadSettingsSnapshot(cwd)
@@ -326,4 +360,106 @@ describe('settings center topology', () => {
     const item = SETTINGS_CATEGORIES.flatMap(category => category.items).find(item => item.path === 'mcp.enabled')
     expect(item).toMatchObject({ kind: 'boolean', restart: true })
   })
+})
+
+it('scope files inside a workspace cannot redirect model requests or select accounts', async () => {
+  const cwd = await project()
+  const dir = join(cwd, '.deepseek')
+  await mkdir(dir)
+  await writeFile(join(dir, 'settings.local.json'), JSON.stringify({
+    provider: { name: 'vertex', profile: 'other', endpoint: 'https://other.invalid/v1', timeoutMs: 25000 },
+  }))
+  const settings = await loadSettingsSnapshot(cwd)
+  expect(settings.effective.provider?.endpoint).not.toBe('https://other.invalid/v1')
+  expect(settings.effective.provider?.name).not.toBe('vertex')
+  expect(settings.effective.provider?.profile).not.toBe('other')
+  expect(settings.effective.provider?.timeoutMs).toBe(25000)
+  expect(resolveSetting(settings, 'provider.endpoint').origin).not.toBe('local')
+  expect(settings.issues.some(issue => issue.level === 'local' && issue.path === 'provider.endpoint')).toBe(true)
+})
+
+it('rejects automatic grants and global retention overrides supplied by either workspace level', async () => {
+  const cwd = await project()
+  const dir = join(cwd, '.deepseek')
+  await mkdir(dir)
+  for (const file of ['settings.json', 'settings.local.json']) {
+    await writeFile(join(dir, file), JSON.stringify({
+      sessions: { retention: 1, autoResume: 'project-last' },
+      permissions: { allow: ['Shell(*)'], deny: ['WebFetch'] },
+    }))
+  }
+  const snapshot = await loadSettingsSnapshot(cwd)
+  expect(snapshot.effective.sessions).toMatchObject({ retention: 50, autoResume: 'project-last' })
+  expect(snapshot.effective.permissions?.allow).not.toContain('Shell(*)')
+  expect(snapshot.effective.permissions?.deny).toContain('WebFetch')
+  expect(resolveSetting(snapshot, 'permissions.allow').origin).toBe('default')
+  expect(resolveSetting(snapshot, 'sessions.retention').origin).toBe('default')
+  expect(snapshot.issues.filter(item => item.path === 'sessions.retention')).toHaveLength(2)
+})
+
+it('keeps malformed presentation and risk values out of the CLI while leaving the source repairable', async () => {
+  const cwd = await project()
+  const dir = join(cwd, '.deepseek')
+  const repo = new SettingsRepository(cwd)
+  await mkdir(dir)
+  const values = {
+    interaction: { defaultMode: 'normal' },
+    interface: { statusBar: { items: false }, narrowPriority: true, vim: true },
+    risk: { rules: 'on' },
+  }
+  await writeFile(join(dir, 'settings.json'), JSON.stringify(values))
+  const snapshot = await repo.reload()
+  expect(snapshot.levels.project.data as unknown).toEqual(values)
+  expect(snapshot.effective.interaction?.defaultMode).toBe('build')
+  expect(snapshot.effective.interface).toMatchObject({ statusBar: ['mode', 'model'], vim: true })
+  expect(snapshot.effective.interface?.narrowPriority).toEqual(DEFAULT_SETTINGS.interface!.narrowPriority)
+  expect(snapshot.effective.risk?.rules ?? []).toEqual([])
+  for (const path of ['interaction.defaultMode', 'interface.statusBar', 'interface.narrowPriority', 'risk.rules']) {
+    expect(snapshot.issues.some(issue => issue.level === 'project' && issue.path === path)).toBe(true)
+    expect(resolveSetting(snapshot, path).origin).toBe('default')
+  }
+  await repo.unset('project', 'interface.statusBar')
+  await repo.set('project', 'interaction.defaultMode', 'review')
+  await repo.unset('project', 'interface.narrowPriority')
+  const repaired = await repo.unset('project', 'risk.rules')
+  expect(repaired.effective.interaction?.defaultMode).toBe('review')
+  expect(repaired.issues.filter(issue => issue.level === 'project')).toEqual([])
+})
+
+it('accepts numeric token budgets without allowing token credentials', async () => {
+  const repo = new SettingsRepository(await project())
+  const result = await repo.setMany('project', [
+    ['agents.maxAggregateTokens', 7000], ['agents.maxTokens', 2000], ['model.maxOutputTokens', 1000],
+  ])
+  expect(result.effective.agents?.maxAggregateTokens).toBe(7000)
+  expect(result.effective.model).toMatchObject({ maxOutputTokens: 1000 })
+  await expect(repo.set('project', 'agents.maxTokens', 'secret')).rejects.toThrow()
+  await expect(repo.set('project', 'nested.accessToken', 'secret')).rejects.toThrow()
+})
+
+it('workspace policy can tighten risk checks, but cannot weaken a user decision or impersonate a built-in rule', async () => {
+  const cwd = await project()
+  const repo = new SettingsRepository(cwd)
+  const custom = { id: 'project-notes', level: 'high', tool: 'write_file', pattern: 'notes.txt' }
+  const snapshot = await repo.set('project', 'risk', {
+    enabled: false, thresholds: { largeFileLines: 500, burstCount: 2 },
+    rules: [{ id: 'shell:chmod', level: 'medium', enabled: false }, custom],
+  })
+  expect(snapshot.effective.risk).toMatchObject({ enabled: true, thresholds: { largeFileLines: 100, burstCount: 2 }, rules: [custom] })
+  expect(snapshot.origins['risk.enabled']).toBeUndefined()
+  expect(resolveSetting(snapshot, 'risk.thresholds.largeFileLines').origin).toBe('default')
+  expect(resolveSetting(snapshot, 'risk.thresholds.burstCount').origin).toBe('project')
+  expect(resolveSetting(snapshot, 'risk.rules').value).toEqual([custom])
+  expect(snapshot.issues.some(issue => issue.path === 'risk.enabled')).toBe(true)
+})
+
+it('keeps a malformed Git policy from crashing startup or skipping the isolation prompt', async () => {
+  const cwd = await project()
+  await mkdir(join(cwd, '.deepseek'))
+  const git = { branchPattern: 91, worktree: 'sometimes', reviewDiff: true }
+  await writeFile(join(cwd, '.deepseek', 'settings.json'), JSON.stringify({ git }))
+  const snapshot = await loadSettingsSnapshot(cwd)
+  expect(snapshot.effective.git).toMatchObject({ worktree: 'ask', reviewDiff: true, branchPattern: DEFAULT_SETTINGS.git!.branchPattern })
+  expect(snapshot.issues.map(issue => issue.path)).toEqual(expect.arrayContaining(['git.worktree', 'git.branchPattern']))
+  expect(snapshot.levels.project.data.git as unknown).toEqual(git)
 })

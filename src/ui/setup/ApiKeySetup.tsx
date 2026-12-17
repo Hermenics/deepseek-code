@@ -1,7 +1,10 @@
-import { useState, useEffect } from 'react'
+import { TerminalSizeContext } from '../../ink/components/TerminalSizeContext.js'
+import { useContext, useState, useEffect, useRef } from 'react'
 import useInput from '../../ink/hooks/use-input.js'
 import type { Key } from '../../ink/events/input-event.js'
-import { updateFullConfig, loadFullConfig } from '../../utils/credentials.js'
+import { deepSeekEndpoint, displayEndpoint } from '../../agent/providers/endpoint.js'
+import ProviderProfiles from './ProviderProfiles.js'
+import { loadFullConfig } from '../../utils/credentials.js'
 import { loadMergedSettings, saveUserSettings } from '../../settings/index.js'
 import { WelcomeScreen } from '../layout/WelcomeScreen.js'
 import { getThemeColors } from '../theme.js'
@@ -11,14 +14,18 @@ import Text from '../../ink/components/Text.js'
 export type { ThemeName, ProviderName, ProviderConfig } from '../../types/provider.js'
 import type { ThemeName, ProviderName, ProviderConfig } from '../../types/provider.js'
 import { readClipboardSync } from '../../utils/platform.js'
+import { checkedProviderUrl, listDeepSeekModels } from '../../agent/providers/catalog.js'
 import { afterKeyCheck, checkOfficialDeepSeekApi, checkProviderModelCatalogConnectivity } from './deepseekHealth.js'
-import { loadProviderProfiles, migrateLegacyProviderProfile, updateProviderProfiles, type ProviderProfile } from '../../utils/providerProfiles.js'
+import { createProviderProfile, loadProviderProfiles, migrateLegacyProviderProfile, updateProviderProfiles, type ProviderProfile } from '../../utils/providerProfiles.js'
 
-export const PROVIDERS: { label: string; value: ProviderName; hint: string }[] = [
+type SetupRoute = ProviderName | 'gateway'
+
+export const PROVIDERS: { label: string; value: SetupRoute; hint: string }[] = [
   { value: 'deepseek', label: 'DeepSeek API',          hint: 'platform.deepseek.com/api_keys' },
+  { value: 'gateway',  label: 'Custom API / gateway',   hint: 'OpenAI-compatible endpoint with an API key' },
   { value: 'bedrock',  label: 'Amazon Bedrock',         hint: 'AWS profile from ~/.aws/credentials' },
   { value: 'vertex',   label: 'Google Vertex AI',       hint: 'GCP project + service account JSON' },
-  { value: 'local',    label: 'Local model, no API key (Ollama / LM Studio)', hint: 'Sends no credentials. A proxy that authenticates needs DeepSeek API with a Base URL' },
+  { value: 'local',    label: 'Local model (no API key)', hint: 'Ollama or LM Studio without authentication' },
 ]
 
 const THEMES: { label: string; value: ThemeName }[] = [
@@ -30,49 +37,68 @@ const THEMES: { label: string; value: ThemeName }[] = [
   { label: 'Light mode (ANSI colors only)', value: 'light-ansi' },
 ]
 
-/** Merges the given keys into the saved credentials config (creating `~/.deepseek` if needed) without dropping existing entries. */
-export async function saveConfig(data: Record<string, string>): Promise<void> {
-  await updateFullConfig(existing => ({ ...existing, ...data }))
+interface SavedConfig {
+  providerConfig: ProviderConfig | null
+  theme: ThemeName
+  language: string | null
+  enchant: boolean
+  configurationError?: string
+  needsRepair?: boolean
 }
 
-/** Loads the active provider profile (migrating a legacy single-provider config and picking the first profile when none is active) plus theme, language and prompt-refiner settings; providerConfig is null unless its required fields are set, and any failure yields safe defaults. */
-export async function loadSavedConfig(): Promise<{ providerConfig: ProviderConfig | null; theme: ThemeName; language: string | null; enchant: boolean }> {
+/** A missing selection may be repaired in the profile picker. Never guess another account. */
+export async function loadSavedConfig(): Promise<SavedConfig> {
   try {
     const [cfg, settings] = await Promise.all([loadFullConfig(), loadMergedSettings()])
     let profiles = await loadProviderProfiles()
-    if (profiles.length === 0) {
-      const legacy = migrateLegacyProviderProfile(settings, cfg)
+    if (profiles.length === 0 && (!settings.provider?.activeProfileId || settings.provider.activeProfileId === 'legacy-default')) {
+      // Only migrate values that were already stored on disk. Shell credentials are temporary.
+      const legacy = migrateLegacyProviderProfile(settings, cfg, {})
       if (legacy) {
         profiles = await updateProviderProfiles(existing => existing.length === 0 ? [legacy] : existing)
       }
     }
     let profile = profiles.find(entry => entry.id === settings.provider?.activeProfileId)
-    if (!profile && profiles.length) {
+    if (!profile && profiles.length && !settings.provider?.activeProfileId) {
       profile = profiles[0]
       if (profile) await saveUserSettings({ provider: { activeProfileId: profile.id } })
     }
-    const providerConfig: ProviderConfig | null = profile ? { ...profile, profileId: profile.id } : null
+    const providerConfig: ProviderConfig | null = profile
+      ? { ...profile, profileId: profile.id }
+      : !profiles.length && !settings.provider?.activeProfileId ? migrateLegacyProviderProfile(settings, cfg) : null
     const provider = providerConfig?.provider ?? 'deepseek'
     const isReady =
-      (provider === 'deepseek' && !!providerConfig?.apiKey) ||
+      (provider === 'deepseek' && !!providerConfig?.apiKey?.trim()) ||
       (provider === 'bedrock' && !!providerConfig?.awsRegion) ||
       (provider === 'vertex' && !!providerConfig?.gcpProject && !!providerConfig.gcpCredentials) ||
       (provider === 'local' && !!providerConfig?.localBaseUrl)
+    let configurationError = profiles.length && !profile ? 'The selected provider profile is missing.'
+      : profile && !isReady ? 'The selected profile is incomplete.' : undefined
+    if (providerConfig?.provider === 'deepseek' && isReady) {
+      try { deepSeekEndpoint(providerConfig) }
+      catch { configurationError = 'Invalid provider URL. Use HTTPS or a loopback address without embedded credentials.' }
+    }
     return {
-      providerConfig: isReady ? providerConfig : null,
+      providerConfig: isReady && !configurationError ? providerConfig : null,
+      configurationError,
       theme: (settings.interface?.theme ?? cfg.THEME ?? 'dark') as ThemeName,
       language: settings.interface?.language ?? cfg.LANGUAGE ?? null,
       enchant: settings.promptRefiner?.enabled ?? cfg.ENCHANT !== 'false',
     }
   } catch {
-    return { providerConfig: null, theme: 'dark', language: null, enchant: false }
+    return { providerConfig: null, theme: 'dark', language: null, enchant: false, needsRepair: true,
+      configurationError: 'Check the JSON and permissions of ~/.deepseek/provider-profiles.json, config.json and settings.json.' }
   }
 }
 
-const PROVIDER_FIELDS: Record<ProviderName, { key: string; label: string; hint: string; secret?: boolean; optional?: boolean }[]> = {
+const PROVIDER_FIELDS: Record<SetupRoute, { key: string; label: string; hint: string; secret?: boolean }[]> = {
   deepseek: [
     { key: 'DEEPSEEK_API_KEY',  label: 'DeepSeek API Key',  hint: 'platform.deepseek.com/api_keys', secret: true },
-    { key: 'DEEPSEEK_BASE_URL', label: 'Base URL (optional)', hint: 'Leave empty to use api.deepseek.com', optional: true },
+  ],
+  gateway: [
+    { key: 'DEEPSEEK_BASE_URL', label: 'Base URL', hint: 'e.g. https://gateway.example.com/v1 or localhost:8080' },
+    { key: 'DEEPSEEK_API_KEY', label: 'Gateway API key', hint: '', secret: true },
+    { key: 'MODEL', label: 'Model ID', hint: 'No catalog endpoint. Type the model ID to save without verification.' },
   ],
   bedrock: [
     { key: 'AWS_REGION',  label: 'AWS Region',       hint: 'e.g. us-east-1' },
@@ -89,17 +115,23 @@ const PROVIDER_FIELDS: Record<ProviderName, { key: string; label: string; hint: 
   ],
 }
 
-type Step = 'theme' | 'provider' | 'fields' | 'done'
+type Step = 'recovery' | 'profiles' | 'theme' | 'provider' | 'fields' | 'done'
 
 interface Props {
+  configurationError?: string
+  needsRepair?: boolean
+  onRetry?(): void
   onDone(theme: ThemeName, providerConfig: ProviderConfig): void
   /** Injectable model-catalog connectivity check for local setup tests. */
-  probeProvider?: (config: ProviderConfig) => Promise<string[]>
+  probeProvider?: (config: ProviderConfig, options: { signal: AbortSignal }) => Promise<string[]>
 }
 
 /** First-run wizard: picks a theme, then a provider, then prompts for that provider's fields, saving credentials and a provider profile before calling onDone. */
-export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogConnectivity }: Props) {
-  const [step, setStep] = useState<Step>('theme')
+export function ApiKeySetup({ onDone, configurationError, needsRepair, onRetry, probeProvider = checkProviderModelCatalogConnectivity }: Props) {
+  const size = useContext(TerminalSizeContext)
+  const rows = size?.rows ?? process.stdout.rows ?? 24
+  const compact = (size?.columns ?? process.stdout.columns ?? 80) < 72 || rows < 24
+  const [step, setStep] = useState<Step>(configurationError ? 'recovery' : 'theme')
   const [themeIdx, setThemeIdx] = useState(0)
   const [providerIdx, setProviderIdx] = useState(0)
   const [fieldIdx, setFieldIdx] = useState(0)
@@ -108,62 +140,43 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
   const [error, setError] = useState('')
   const [checkingHealth, setCheckingHealth] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [showCustomBaseUrl, setShowCustomBaseUrl] = useState(false)
-  // Set when the key check sends the user to the base URL field; `required` after a rejected key.
-  const [baseUrlNotice, setBaseUrlNotice] = useState<{ required: boolean; text: string } | null>(null)
+  const [models, setModels] = useState<string[]>([])
+  const probe = useRef<AbortController | null>(null)
+  useEffect(() => () => probe.current?.abort(), [])
   const [donePayload, setDonePayload] = useState<{ theme: ThemeName; config: ProviderConfig } | null>(null)
 
   const selectedTheme = THEMES[themeIdx]!.value
-  const selectedProvider = PROVIDERS[providerIdx]!.value
-  const fields = selectedProvider === 'deepseek' && !showCustomBaseUrl
-    ? PROVIDER_FIELDS.deepseek.slice(0, 1)
-    : PROVIDER_FIELDS[selectedProvider]
-  const currentField = fields[fieldIdx]
+  const route = PROVIDERS[providerIdx]!.value
+  const selectedProvider = route === 'gateway' ? 'deepseek' : route
+  const fields = PROVIDER_FIELDS[route]
+  const currentField = fields[fieldIdx]!
 
   const completeSetup = (updated: Record<string, string>) => {
     if (saving) return
     setSaving(true)
     const profile: ProviderProfile = {
-      id: 'legacy-default', name: `${selectedProvider} (current)`, provider: selectedProvider,
+      ...createProviderProfile(route === 'gateway' ? new URL(updated.DEEPSEEK_BASE_URL!).host : selectedProvider, selectedProvider),
       apiKey: updated['DEEPSEEK_API_KEY'], baseURL: updated['DEEPSEEK_BASE_URL'],
       awsRegion: updated['AWS_REGION'], awsProfile: updated['AWS_PROFILE'],
       gcpProject: updated['GCP_PROJECT'], gcpLocation: updated['GCP_LOCATION'], gcpCredentials: updated['GCP_CREDENTIALS'],
-      localBaseUrl: updated['LOCAL_BASE_URL'], localModel: updated['LOCAL_MODEL'], model: updated['LOCAL_MODEL'],
+      localBaseUrl: updated['LOCAL_BASE_URL'], localModel: updated['LOCAL_MODEL'], model: updated['MODEL'] ?? updated['LOCAL_MODEL'],
     }
-    Promise.all([
-      saveConfig(Object.fromEntries(Object.entries(updated).filter(([key]) => key === 'DEEPSEEK_API_KEY' || key === 'GCP_CREDENTIALS'))),
-      updateProviderProfiles(existing => [...existing.filter(entry => entry.id !== profile.id), profile]),
-      saveUserSettings({
-        provider: {
-          name: selectedProvider,
-          activeProfileId: profile.id,
-          endpoint: updated['DEEPSEEK_BASE_URL'] || updated['LOCAL_BASE_URL'] || undefined,
-          region: updated['AWS_REGION'] || undefined,
-          profile: updated['AWS_PROFILE'] || undefined,
-          projectId: updated['GCP_PROJECT'] || undefined,
-          location: updated['GCP_LOCATION'] || undefined,
-        },
-        interface: { theme: selectedTheme },
-      }),
-    ])
+    // Credentials, including any URL query, belong only in the private profile.
+    updateProviderProfiles(existing => [...existing, profile])
+      .then(async () => {
+        try {
+          await saveUserSettings({
+            provider: { name: selectedProvider, activeProfileId: profile.id },
+            interface: { theme: selectedTheme },
+          })
+        } catch (error) {
+          await updateProviderProfiles(existing => existing.filter(entry => entry.id !== profile.id))
+          throw error
+        }
+      })
       .then(() => {
-        for (const [k, v] of Object.entries(updated)) if (v) process.env[k] = v
         setStep('done')
-        setDonePayload({
-          theme: selectedTheme,
-          config: {
-            provider: selectedProvider,
-            apiKey: updated['DEEPSEEK_API_KEY'],
-            baseURL: updated['DEEPSEEK_BASE_URL'] || undefined,
-            awsRegion: updated['AWS_REGION'],
-            awsProfile: updated['AWS_PROFILE'],
-            gcpProject: updated['GCP_PROJECT'],
-            gcpLocation: updated['GCP_LOCATION'],
-            gcpCredentials: updated['GCP_CREDENTIALS'],
-            localBaseUrl: updated['LOCAL_BASE_URL'],
-            localModel: updated['LOCAL_MODEL'],
-          },
-        })
+        setDonePayload({ theme: selectedTheme, config: { ...profile, profileId: profile.id } })
       })
       .catch((e: unknown) => setError(`Failed to save: ${(e as Error).message}`))
       .finally(() => setSaving(false))
@@ -176,9 +189,68 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
     }
   }, [donePayload, onDone])
 
+  async function checkKey(updated: Record<string, string>, signal: AbortSignal) {
+    const apiKey = updated.DEEPSEEK_API_KEY!
+    if (route === 'deepseek') {
+      const health = await checkOfficialDeepSeekApi(apiKey, globalThis.fetch, signal)
+      if (signal.aborted) return
+      const result = afterKeyCheck(health)
+      if (result.next === 'complete') completeSetup({ ...updated, DEEPSEEK_BASE_URL: 'https://api.deepseek.com' })
+      else {
+        if (health === 'auth-error') setCurrentInput('')
+        setError(result.message)
+      }
+      return
+    }
+
+    let available: string[] = []
+    try {
+      available = await listDeepSeekModels({ provider: 'deepseek', baseURL: updated.DEEPSEEK_BASE_URL, apiKey }, globalThis.fetch, 8_000, signal)
+    } catch (e) {
+      if (signal.aborted) return
+      const status = (e as { status?: number })?.status
+      if (status === 401 || status === 403) {
+        setCurrentInput('')
+        setError('Gateway rejected the key. Re-enter it or press Esc to change the URL.')
+        return
+      }
+      // Some chat gateways deliberately do not implement GET /models.
+      if (status !== 404 && status !== 405) {
+        setError('Cannot load gateway models. Enter to retry · Esc to change the URL')
+        return
+      }
+    }
+    if (signal.aborted) return
+    setModels(available)
+    setFieldValues(updated)
+    setFieldIdx(fieldIdx + 1)
+    setCurrentInput(available[0] ?? '')
+  }
+
+  function startProbe(run: (signal: AbortSignal) => Promise<void>) {
+    const controller = new AbortController()
+    probe.current = controller
+    setCheckingHealth(true)
+    void run(controller.signal).catch(() => {
+      if (!controller.signal.aborted) setError('Could not check the provider. Enter to retry · Esc back')
+    }).finally(() => {
+      if (probe.current === controller) {
+        probe.current = null
+        setCheckingHealth(false)
+      }
+    })
+  }
+
   useInput((input: string, key: Key) => {
     if (key.ctrl && input === 'c') process.exit(0)
-    if (saving) return
+    if (saving || (key.isPasted && step !== 'fields')) return
+    if (step === 'recovery') {
+      if (input === 'r') onRetry?.()
+      else if (input === 'p' && !needsRepair) setStep('profiles')
+      else if (key.return && !needsRepair) setStep('theme')
+      else if (key.escape || input === 'q') process.exit(0)
+      return
+    }
 
     if (step === 'theme') {
       if (key.upArrow) { setThemeIdx((i) => (i - 1 + THEMES.length) % THEMES.length); return }
@@ -192,7 +264,7 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
       if (key.upArrow) { setProviderIdx((i) => (i - 1 + PROVIDERS.length) % PROVIDERS.length); return }
       if (key.downArrow) { setProviderIdx((i) => (i + 1) % PROVIDERS.length); return }
       if (key.return) {
-        setFieldIdx(0); setFieldValues({}); setCurrentInput(''); setShowCustomBaseUrl(false); setBaseUrlNotice(null); setStep('fields')
+        setFieldIdx(0); setFieldValues({}); setCurrentInput(''); setModels([]); setError(''); setStep('fields')
         return
       }
       if (key.escape) { setStep('theme'); return }
@@ -200,40 +272,53 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
     }
 
     if (step === 'fields') {
-      if (checkingHealth || saving) return
-      if (key.return) {
-        const trimmed = currentInput.trim()
-        if (!trimmed && !currentField!.optional) { setError(`${currentField!.label} cannot be empty.`); return }
-        if (!trimmed && currentField!.key === 'DEEPSEEK_BASE_URL' && baseUrlNotice?.required) {
-          setError('Enter the base URL of the proxy or gateway this key belongs to.')
-          return
-        }
-        const updated = { ...fieldValues, [currentField!.key]: trimmed }
-        setFieldValues(updated)
+      if (key.escape) {
+        probe.current?.abort()
+        probe.current = null
+        setCheckingHealth(false)
         setError('')
-        if (selectedProvider === 'deepseek' && currentField!.key === 'DEEPSEEK_API_KEY') {
-          setCheckingHealth(true)
-          void checkOfficialDeepSeekApi(trimmed).then((health) => {
-            const outcome = afterKeyCheck(health)
-            if (outcome.next === 'error') {
-              setError(outcome.message)
-              return
-            }
-            if (outcome.next === 'baseUrl') {
-              setBaseUrlNotice({ required: outcome.required, text: outcome.notice })
-              setShowCustomBaseUrl(true)
-              setFieldIdx(1)
-              setCurrentInput(fieldValues.DEEPSEEK_BASE_URL ?? '')
-              return
-            }
-            completeSetup(updated)
-          }).finally(() => setCheckingHealth(false))
+        setModels([])
+        setCurrentInput('')
+        if (fieldIdx > 0) {
+          const previous = fields[fieldIdx - 1]!
+          setFieldIdx(fieldIdx - 1)
+          if (!previous.secret) setCurrentInput(fieldValues[previous.key] ?? '')
+          // Moving back to a different destination must discard any key already entered.
+          setFieldValues(Object.fromEntries(fields.slice(0, fieldIdx - 1).map(f => [f.key, fieldValues[f.key]!])))
+        } else {
+          setFieldValues({})
+          setStep('provider')
+        }
+        return
+      }
+      if (checkingHealth || probe.current) return
+      if (currentField.key === 'MODEL' && models.length && (key.upArrow || key.downArrow)) {
+        const index = models.indexOf(currentInput)
+        setCurrentInput(models[(index + (key.upArrow ? -1 : 1) + models.length) % models.length]!)
+        setError('')
+        return
+      }
+      if (key.ctrl && input === 'u') { setCurrentInput(''); setError(''); return }
+      if (key.return) {
+        let trimmed = currentInput.trim()
+        if (!trimmed) { setError(`${currentField.label} cannot be empty.`); return }
+        if (currentField.key === 'DEEPSEEK_BASE_URL') {
+          try { trimmed = checkedProviderUrl(trimmed) }
+          catch (e) { setError((e as Error).message); return }
+        }
+        if (currentField.key === 'MODEL' && models.length && !models.includes(trimmed)) {
+          setError('Unknown model. Use ↑↓ to pick an available model.')
           return
         }
-        if (fieldIdx < fields.length - 1) {
-          setFieldIdx((i) => i + 1)
+        const updated = { ...fieldValues, [currentField.key]: trimmed }
+        setError('')
+        if (currentField.key === 'DEEPSEEK_API_KEY') {
+          startProbe(signal => checkKey(updated, signal))
+        } else if (fieldIdx < fields.length - 1) {
+          setFieldValues(updated)
+          setFieldIdx(fieldIdx + 1)
           setCurrentInput('')
-        } else if (selectedProvider === 'deepseek') completeSetup(updated)
+        } else if (route === 'gateway') completeSetup(updated)
         else {
           const providerConfig: ProviderConfig = {
             provider: selectedProvider,
@@ -245,31 +330,27 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
             localBaseUrl: updated['LOCAL_BASE_URL'],
             localModel: updated['LOCAL_MODEL'],
           }
-          setCheckingHealth(true)
-          setError('')
-          void probeProvider(providerConfig)
-            .then((models) => {
-              if (!models.length) throw new Error(`No models were returned by the ${selectedProvider} model catalog.`)
+          startProbe(async signal => {
+            try {
+              const models = await probeProvider(providerConfig, { signal })
+              if (signal.aborted) return
+              if (!models.length) { setError(`No models were returned by the ${selectedProvider} model catalog.`); return }
               if (selectedProvider === 'local' && !models.includes(updated['LOCAL_MODEL']!.trim())) {
-                throw new Error(`Configured local model "${updated['LOCAL_MODEL']}" was not returned by the local endpoint.`)
+                setError('Configured local model was not returned by the local endpoint.')
+                return
               }
               completeSetup(updated)
-            })
-            .catch((e: unknown) => setError(`Could not connect to the ${selectedProvider} model catalog: ${(e as Error).message}`))
-            .finally(() => setCheckingHealth(false))
+            } catch (e) {
+              if (signal.aborted) return
+              if (selectedProvider === 'local' && (e as Error).message?.startsWith('Configured local model')) {
+                setError('Configured local model was not found. Check its name and try again.')
+              } else setError(`Cannot load ${selectedProvider} models. Check the configuration · Esc back`)
+            }
+          })
         }
         return
       }
       if (key.backspace) { setCurrentInput((s) => s.slice(0, -1)); setError(''); return }
-      if (key.escape) {
-        if (fieldIdx > 0) {
-          setFieldIdx((i) => i - 1); setCurrentInput(fieldValues[fields[fieldIdx - 1]!.key] ?? ''); setError('')
-          // Back on the key field: the next Enter checks the key again from scratch.
-          if (selectedProvider === 'deepseek' && fieldIdx === 1) { setBaseUrlNotice(null); setShowCustomBaseUrl(false) }
-        }
-        else { setStep('provider'); setCurrentInput(''); setError('') }
-        return
-      }
       // Ctrl+Shift+V: paste from clipboard
       if (key.ctrl && key.shift && input === 'v') {
         try {
@@ -284,17 +365,49 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
 
   const colors = getThemeColors(selectedTheme)
 
+  if (step === 'recovery') {
+    return <Box flexDirection="column" paddingX={1}>
+      <Text bold>Provider setup needs attention</Text>
+      <Text>{configurationError}</Text>
+      <Text color={colors.textDim}>{needsRepair ? 'r retry after fixing the file · Esc exit' : 'p saved profiles · Enter new profile · r retry · Esc exit'}</Text>
+    </Box>
+  }
+  if (step === 'profiles') {
+    return <ProviderProfiles theme={selectedTheme} onBack={() => setStep('recovery')}
+      onTest={config => config.provider === 'deepseek' ? listDeepSeekModels(config) : checkProviderModelCatalogConnectivity(config)}
+      onActivate={async profile => {
+        onDone(selectedTheme, { ...profile, profileId: profile.id })
+        return 'active'
+      }} />
+  }
   if (step === 'done') {
     return <Box marginTop={1}><Text color={colors.success}>{'✓ Saved! Starting DeepSeek Code…'}</Text></Box>
   }
 
+  if (compact && (step === 'theme' || step === 'provider')) {
+    const themes = step === 'theme'
+    const choices = themes ? THEMES : PROVIDERS
+    const selected = themes ? themeIdx : providerIdx
+    const limit = Math.max(1, rows - 4)
+    const start = Math.max(0, Math.min(selected - Math.floor(limit / 2), choices.length - limit))
+    return <Box flexDirection="column" paddingX={1}>
+      <Text bold>{themes ? 'Choose theme' : 'Choose provider'} · {selected + 1}/{choices.length}</Text>
+      {choices.slice(start, start + limit).map((choice, offset) => {
+        const focused = selected === start + offset
+        return <Text key={choice.value} bold={focused} color={focused ? colors.primary : colors.text} wrap="truncate-end">
+          {focused ? '› ' : '  '}{choice.label}
+        </Text>
+      })}
+      <Text color={colors.textDim}>↑↓ move · Enter · Esc {themes ? 'exit' : 'back'}</Text>
+    </Box>
+  }
   let content: React.ReactNode = null
 
   if (step === 'theme') {
     content = (
       <Box flexDirection="column" marginTop={1}>
-        <Text>Choose the text style that looks best with your terminal:</Text>
-        <Box flexDirection="row" marginTop={1} gap={3}>
+        <Text>Choose a theme</Text>
+        <Box flexDirection="row" marginTop={1} gap={2}>
           {/* Theme list (left) */}
           <Box flexDirection="column">
             {THEMES.map((t, i) => (
@@ -314,9 +427,9 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
           {/* Diff preview (right) */}
           <Box flexDirection="column">
             <Text color={colors.textSubtle} italic>{'Preview — demo.js'}</Text>
-            <Text color={colors.textDim}>{' function greet() {'}</Text>
-            <Text backgroundColor={colors.diffRemoved} color={colors.diffRemovedWord}>{'-  console.log("Hello, World!");'}</Text>
-            <Text backgroundColor={colors.diffAdded} color={colors.diffAddedWord}>{'+  console.log("Hello, DeepSeek!");'}</Text>
+            <Text color={colors.textDim}>{' function greet(name) {'}</Text>
+            <Text backgroundColor={colors.diffRemoved} color={colors.diffRemovedWord}>{'-  return "Hello";'}</Text>
+            <Text backgroundColor={colors.diffAdded} color={colors.diffAddedWord}>{'+  return "Hi " + name;'}</Text>
             <Text color={colors.textDim}>{' }'}</Text>
           </Box>
         </Box>
@@ -326,15 +439,13 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
   } else if (step === 'provider') {
     content = (
       <Box flexDirection="column" marginTop={1}>
-        <Text>Choose your AI provider:</Text>
+        <Text>Choose your AI provider</Text>
         <Box flexDirection="column" marginTop={1}>
           {PROVIDERS.map((p, i) => (
-            <Box key={p.value} flexDirection="row" gap={2}>
-              <Text color={i === providerIdx ? colors.primary : undefined}>{i === providerIdx ? '❯ ' : '  '}{p.label}</Text>
-              <Text color={colors.textDim}>{p.hint}</Text>
-            </Box>
+            <Text key={p.value} color={i === providerIdx ? colors.primary : undefined}>{i === providerIdx ? '❯ ' : '  '}{p.label}</Text>
           ))}
         </Box>
+        <Text color={colors.textDim}>{PROVIDERS[providerIdx]!.hint}</Text>
         <Text color={colors.textDim}>{'↑↓ navigate · Enter select · Esc back'}</Text>
       </Box>
     )
@@ -343,23 +454,25 @@ export function ApiKeySetup({ onDone, probeProvider = checkProviderModelCatalogC
     content = (
       <Box flexDirection="column" marginTop={1}>
         <Text>{PROVIDERS[providerIdx]!.label + ' setup ' + progress}</Text>
-        <Text>{currentField!.key === 'DEEPSEEK_BASE_URL' && baseUrlNotice?.required ? 'Base URL' : currentField!.label}</Text>
-        {currentField!.key === 'DEEPSEEK_BASE_URL' && baseUrlNotice
-          ? <Text color={colors.warning}>{baseUrlNotice.text}</Text>
-          : currentField!.hint ? <Text color={colors.textDim}>{currentField!.hint}</Text> : null}
+        <Text bold>{currentField.label}</Text>
+        <Text color={colors.textDim} wrap="truncate-end">{route === 'gateway' && currentField.secret
+          ? `Send only to ${new URL(fieldValues.DEEPSEEK_BASE_URL!).origin}`
+          : currentField.key === 'MODEL' && models.length
+            ? `↑↓ pick a model · Ctrl+U to type an ID`
+            : currentField.hint}</Text>
         <Box marginTop={1}>
           <Text color={colors.primary}>{'> '}</Text>
-          <Text>{currentField!.secret ? '•'.repeat(currentInput.length) : currentInput}</Text>
+          <Text wrap="truncate-start">{currentField.secret ? '•'.repeat(Math.min(24, currentInput.length)) : currentField.key.endsWith('BASE_URL') ? displayEndpoint(currentInput) : currentInput}</Text>
           <Text color={colors.primary}>{'█'}</Text>
         </Box>
-        {saving ? <Text color={colors.textDim}>Saving…</Text> : checkingHealth ? <Text color={colors.textDim}>Checking model catalog connectivity…</Text> : error ? <Text color={colors.error}>{error}</Text> : <Text color={colors.textDim}>{'Enter to confirm · Esc back'}</Text>}
+        {saving ? <Text color={colors.textDim}>Saving…</Text> : checkingHealth ? <Text color={colors.textDim}>Checking model catalog connectivity… · Esc back</Text> : error ? <Text color={colors.error}>{error}</Text> : <Text color={colors.textDim}>{fieldIdx === fields.length - 1 ? 'Enter to save · Esc back' : 'Enter to continue · Esc back'}</Text>}
       </Box>
     )
   }
 
   return (
     <Box flexDirection="column" paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1}>
-      <WelcomeScreen theme={selectedTheme}>{content}</WelcomeScreen>
+      {compact ? content : <WelcomeScreen theme={selectedTheme}>{content}</WelcomeScreen>}
     </Box>
   )
 }

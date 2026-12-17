@@ -294,7 +294,10 @@ export function parseMultipleKeypresses(
         const rest = token.value.slice(tail.length)
         if (rest) keys.push(parseKeypress(rest))
       } else {
-        keys.push(parseKeypress(token.value))
+        // Unbracketed terminals may deliver several lines in one text event.
+        keys.push(token.value.length > 1 && /[\r\n]/.test(token.value)
+          ? createPasteKey(token.value.replace(/\r\n?/g, '\n'))
+          : parseKeypress(token.value))
       }
     }
   }

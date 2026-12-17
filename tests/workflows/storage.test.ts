@@ -104,3 +104,14 @@ describe('workflow storage', () => {
     expect(await second.isApproved('hash-b')).toBe(true)
   })
 })
+
+test('separates typed arguments and skips malformed neighboring runs', async () => {
+  expect(hashWorkflowValue('{"a":1}')).not.toBe(hashWorkflowValue({ a: 1 }))
+  const root = await mkdtemp(join(tmpdir(), 'deepseek-run-'))
+  roots.push(root)
+  const store = new WorkflowStore({ projectRoot: root, sessionId: 'session-1', baseDirectory: join(root, 'state') })
+  await store.createRun(run(root), 'return 1', {})
+  await mkdir(store.runDirectory('broken'), { recursive: true })
+  await writeFile(join(store.runDirectory('broken'), 'run.json'), '{}')
+  expect((await store.listActiveRuns()).map(r => r.runId)).toEqual(['run-1'])
+})

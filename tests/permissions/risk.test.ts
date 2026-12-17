@@ -1049,3 +1049,13 @@ describe('cloud mutation approval context', () => {
     })
   })
 })
+
+it('preserves high-risk confirmation when a longer medium rule also matches', () => {
+  const result = assessRisk('write_file', { path: 'notes.txt' }, ctx({ config: {
+    rules: [
+      { id: 'project-read', level: 'high', tool: 'write_file' },
+      { id: 'specific-read', level: 'medium', tool: 'write_file', pattern: 'notes.txt' },
+    ],
+  } }))
+  expect(result).toMatchObject({ level: 'high', requiresConfirmation: true, matchedRule: 'project-read' })
+})

@@ -1060,7 +1060,7 @@ function createShellTool(foregroundRunner: ShellForegroundRunnerForTesting = run
     properties: {
       command: { type: 'string', minLength: 1, description: 'Shell command to run' },
       timeout: { type: 'number', minimum: 0.001, description: `Timeout in seconds (default ${SHELL_TIMEOUT_MS / 1000})` },
-      verification: { type: 'boolean', description: 'Record a foreground verification receipt for the exact detected project test command. Requires an owning runtime ledger and the normal shell authorization/sandbox.' },
+      verification: { type: 'boolean', description: 'Omit for individual files, targeted tests and custom commands. Use true only for the exact detected full project test command to record a foreground verification receipt. Requires an owning runtime ledger and normal shell authorization and sandboxing.' },
       background: { type: 'boolean', description: 'Detach the command and return a task handle that can be inspected or cancelled.' },
       output_id: { type: 'string', description: 'Read a saved oversized command output returned by an earlier shell call.' },
       stream_task_id: { type: 'string', description: 'Read persisted output records for a detached shell taskId returned in its background handle.' },

@@ -6,7 +6,7 @@ const TOC = [
   { id: "save", label: "When sessions are saved" },
   { id: "ids", label: "Session IDs" },
   { id: "list", label: "List saved sessions" },
-  { id: "command-center", label: "Command center" },
+  { id: "command-center", label: "Chats" },
   { id: "resume", label: "Resume by ID or picker" },
   { id: "restored", label: "What resume restores" },
   { id: "auto", label: "Automatic project resume" },
@@ -117,8 +117,8 @@ export default function SessionLifecycle() {
           <CodeBlock lang="text">{"Resume this session:\ndeepseek --resume a1b2c3d4e5f6"}</CodeBlock>
           <p>
             Resuming or reopening a saved record keeps <b>its original ID</b>. Later saves update that record,
-            so it appears only once in the command center. Starting a fresh session creates a new ID;
-            <code className="inline">/branch</code> creates an independent copy with its own ID.
+            so it appears only once in Chats. Starting a fresh session creates a new ID;
+            <code className="inline">/branch</code> creates an independent copy with its own ID. Set retention to at least two so both the source and the branch fit.
           </p>
           <Note>
             <code className="inline">/quit</code> exits directly and does not print the resume hint. Copy the
@@ -130,20 +130,29 @@ export default function SessionLifecycle() {
           <h2><span className="anchor">#</span>List saved sessions</h2>
           <p>
             Inside the TUI, <code className="inline">/sessions</code> shows at most ten of the most recently
-            updated records across all known workspace buckets. Each row includes a title or first-user-line
-            fallback, local update time, count of visible user messages and saved workspace.
+            updated records in the active workspace. Each row includes the exact ID, title or first user line,
+            local update time, user message count and directory.
           </p>
-          <CodeBlock lang="text">{"> /sessions\nRecent sessions:\n  Fix OAuth callback  8/12/2026, 2:40:10 PM  4 messages  /home/you/acme\n  New conversation     8/11/2026, 9:15:04 AM  1 messages  /home/you/tools\n\nResume: deepseek --resume <id>\nExport: /sessions export <id> [json|md]"}</CodeBlock>
+          <CodeBlock lang="text">{"> /sessions\nRecent sessions in this project:\n  a1b2c3d4e5f6  Fix OAuth callback  8/12/2026, 2:40:10 PM  4 messages  /home/you/acme\n\nResume: deepseek --resume <id>\nExport: /sessions export <id> [json|md]"}</CodeBlock>
           <p>
-            The list output currently does <b>not</b> print IDs. Use the project resume picker to see the exact
-            ID attached to each card, or retain the command printed when the session exits.
+            Press <code className="inline">Left</code> on an empty prompt to browse other projects.
+            In a compact resume picker, use <code className="inline">Tab</code> to preview a session
+            and <code className="inline">Esc</code> to return to the same result.
           </p>
         </section>
 
         <section id="command-center">
-          <h2><span className="anchor">#</span>Switch sessions in the command center</h2>
+          <h2><span className="anchor">#</span>Switch conversations in Chats</h2>
           <p>
-            Press <code className="inline">Left</code> on an empty prompt to open the command center. It shows
+            In fullscreen at 132 columns and 18 rows or larger, the Chats sidebar groups sessions by project.
+            Click a chat or press <code className="inline">Left</code> on an empty prompt, then use the arrows and Enter.
+            Press Esc or Right to return to your prompt. Use New or press <code className="inline">n</code> for a fresh chat.
+            Finish your draft before switching.
+          </p>
+          <p>
+            Type <code className="inline">/resume</code>, click All chats or press <code className="inline">a</code> in
+            the sidebar to open the full list.
+            On smaller screens, Left on an empty prompt opens it directly. It shows
             the current session and saved sessions across projects, with status tabs and a details pane on
             wide terminals. Press <code className="inline">Enter</code> or <code className="inline">Right</code>{" "}
             to open a selection, <code className="inline">n</code> for a fresh session, and
@@ -153,16 +162,16 @@ export default function SessionLifecycle() {
           <p>
             Use <code className="inline">Tab</code>/<code className="inline">Shift+Tab</code> to filter by
             status, <code className="inline">g</code> to group by project, status or model, and
-            <code className="inline">f</code> to search titles, prompts and paths. Press
+            <code className="inline">/</code> or <code className="inline">f</code> to search titles, prompts and paths. Press
             <code className="inline">r</code> to rename a selected session or
             <code className="inline">Backspace</code> to request deletion of a saved session;
             <code className="inline">y</code> confirms. The current session cannot be deleted.
           </p>
           <Note>
-            The command center's Working, Needs input and Ready statuses describe only this process's
-            current session. Other saved sessions are shown as Inactive; they do not continue running
-            in the background. Reopening one whose project directory no longer exists gives it a fresh ID
-            in the current workspace.
+            Only the current chat can be Working, Needs you or Ready in this process. Other saved chats are
+            Inactive. Opening a chat reloads its project settings. New chats start in that project.
+            If the folder or session is gone, the current conversation stays open. Finish queued turns
+            and drafts, including a draft saved with Ctrl+T, before switching.
           </Note>
         </section>
 
@@ -178,10 +187,9 @@ export default function SessionLifecycle() {
             saved absolute <code className="inline">cwd</code> equals the shell&apos;s current absolute directory.
             An ID that exists under another project is treated as not found until you launch from that project.
           </p>
-          <CodeBlock lang="text">{"$ cd /home/you/projects/other\n$ deepseek --resume a1b2c3d4e5f6\n⚠ Session not found. Starting a new session."}</CodeBlock>
           <Note>
-            The current not-found screen displays that warning but does not transition into the normal input
-            view. Restart without the invalid ID to begin a usable fresh session.
+            A missing ID opens the picker with a warning. If there are no chats here, Enter starts a new one
+            and Esc exits. Use <code className="inline">/resume</code> in fullscreen to search other projects.
           </Note>
         </section>
 

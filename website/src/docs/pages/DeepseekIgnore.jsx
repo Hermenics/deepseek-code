@@ -5,7 +5,7 @@ const TOC = [
   { id: "format", label: "File format" },
   { id: "scope", label: "What it covers" },
   { id: "defaults", label: "Built-in defaults" },
-  { id: "setup", label: "The setup prompt" },
+  { id: "setup", label: "Set up with /ignore" },
   { id: "editor", label: "Editor icon & highlighting" },
   { id: "errors", label: "What the model sees" },
   { id: "safety", label: "Safety core" },
@@ -82,15 +82,12 @@ export default function DeepseekIgnore() {
         </section>
 
         <section id="setup">
-          <h2><span className="anchor">#</span>The setup prompt</h2>
+          <h2><span className="anchor">#</span>Set up with /ignore</h2>
           <p>
-            On startup in a project whose <code className="inline">.deepseekignore</code> is missing or lacks the default
-            entries, DeepSeek Code shows a confirmation prompt offering to create the file (or append the missing
-            entries). The answer is remembered per absolute workspace in{" "}
-            <code className="inline">~/.deepseek/ignore-prompts.json</code>, with owner-only file permissions, so the
-            same workspace is not asked again on the next session. The defaults still apply in memory until a real{" "}
-            <code className="inline">.deepseekignore</code> exists. If the state file cannot be written, the current
-            process suppresses duplicate prompts but a later process may ask again.
+            Built-in defaults apply immediately while the file is absent. Run{" "}
+            <code className="inline">/ignore</code> to create it or append missing defaults to an existing
+            file. Review the prompt and press <b>y</b> to write, or <b>Esc</b> to leave the file unchanged.
+            The CLI refuses to update symbolic links. You can continue using the defaults without creating a file.
           </p>
         </section>
 

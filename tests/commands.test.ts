@@ -190,3 +190,9 @@ describe('parseCommand — parallel and multi-root commands', () => {
     expect(parseCommand('/add-dir remove /tmp/work')).toEqual({ type: 'add-dir', action: 'remove', path: '/tmp/work' })
   })
 })
+
+it('does not treat an unrecognized keep option as a request to remove a worktree', () => {
+  for (const input of ['/worktree exit kep', '/wt leave --keep', '/wt exit keep other']) {
+    expect(parseCommand(input)).toMatchObject({ type: 'unknown', input: expect.stringContaining('/worktree exit') })
+  }
+})

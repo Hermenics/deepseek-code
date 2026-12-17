@@ -1,9 +1,11 @@
-import React from 'react'
+import React, { useState } from 'react'
 import type { Message } from '../App.js'
-import { getThemeColors, STATUS_ICONS } from '../theme.js'
+import { getThemeColors } from '../theme.js'
 import type { ThemeName } from '../theme.js'
 import Box from '../../ink/components/Box.js'
 import Text from '../../ink/components/Text.js'
+import type { DisplayMessage } from './MessageList.js'
+import { TranscriptAction } from './TranscriptAction.js'
 
 /** Read-only tools that fold into one summary line, as Claude Code's collapseReadSearch does; anything else breaks the group. */
 const COLLAPSIBLE: Record<string, 'read' | 'search' | 'list'> = {
@@ -19,8 +21,9 @@ export interface ToolGroup {
   lists: number
 }
 
-type Item = { kind: 'message'; message: Message; index: number } | { kind: 'truncated'; index: number }
-export type GroupedItem = Item | { kind: 'group'; group: ToolGroup; index: number }
+type Item = DisplayMessage
+type ToolRun = { kind: 'group'; group: ToolGroup; index: number; messages: Message[] }
+export type GroupedItem = Item | ToolRun
 
 function collapsible(message: Message): { kind: 'read' | 'search' | 'list'; detail: string } | null {
   if (message.role !== 'tool' || !message.content.startsWith('✓ ')) return null
@@ -33,17 +36,18 @@ function collapsible(message: Message): { kind: 'read' | 'search' | 'list'; deta
 /** Folds each run of consecutive read/search/list tools into one group; thinking inside a run is moved after the group instead of splitting it. */
 export function collapseToolGroups(items: Item[]): GroupedItem[] {
   const result: GroupedItem[] = []
-  let group: { group: ToolGroup; index: number } | null = null
+  let group: ToolRun | null = null
   let deferred: Item[] = []
   const flush = () => {
-    if (group) result.push({ kind: 'group', ...group }, ...deferred)
+    if (group) result.push(group, ...deferred)
     group = null
     deferred = []
   }
   for (const item of items) {
     const tool = item.kind === 'message' ? collapsible(item.message) : null
-    if (tool) {
-      group ??= { group: { readPaths: new Set(), searches: 0, lists: 0 }, index: item.index }
+    if (tool && item.kind === 'message') {
+      group ??= { kind: 'group', group: { readPaths: new Set(), searches: 0, lists: 0 }, index: item.index, messages: [] }
+      group.messages.push(item.message)
       if (tool.kind === 'search') group.group.searches++
       else if (tool.kind === 'list') group.group.lists++
       // Unique files, so re-reading one file still counts once.
@@ -78,18 +82,19 @@ export function toolGroupSummary(group: ToolGroup): string {
   return summaryParts(group).map(([verb, count, noun], i) => `${i ? verb : capitalize(verb)} ${count} ${noun}`).join(', ')
 }
 
-/** One dim line summarizing a run of read-only tools, counts in bold; ctrl+o (full mode) shows each call. */
-export function ToolGroupLine({ group, theme }: { group: ToolGroup; theme: ThemeName }) {
+/** A run of read-only tools can be inspected without opening full mode. */
+export function ToolGroupLine({ group, theme, children }: { group: ToolGroup; theme: ThemeName; children: React.ReactNode }) {
   const colors = getThemeColors(theme)
+  const [expanded, setExpanded] = useState(false)
   return (
-    <Box flexDirection="row" paddingLeft={2} gap={1}>
-      <Text color={colors.primary}>{STATUS_ICONS.tool}</Text>
-      <Text color={colors.textDim}>
-        {summaryParts(group).map(([verb, count, noun], i) => (
-          <Text key={noun}>{i ? `, ${verb}` : capitalize(verb)} <Text bold>{String(count)}</Text> {noun}</Text>
-        ))}
-        <Text color={colors.textSubtle}>{' (ctrl+o to expand)'}</Text>
-      </Text>
+    <Box flexDirection="column" paddingLeft={2}>
+      <TranscriptAction onPress={() => setExpanded(!expanded)}>
+        {focused => <>
+          <Text color={colors.primary}>{expanded ? '▾  ' : '▸  '}</Text>
+          <Text color={colors.textDim} underline={focused}>{toolGroupSummary(group)}</Text>
+        </>}
+      </TranscriptAction>
+      {expanded && children}
     </Box>
   )
 }

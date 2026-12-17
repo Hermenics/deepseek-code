@@ -140,3 +140,9 @@ it.skipIf(process.platform === 'win32' || !systemPython)('uses the last runner s
   expect(result.testCount).toBe(2)
   expect(result.ok).toBe(false)
 })
+
+it('counts executed pytest cases independently of warnings', () => {
+  expect(verificationTestCount('3 passed, 1 warning in 0.21s', 'pytest')).toBe(3)
+  expect(verificationTestCount('=== 2 passed, 3 warnings in 0.12s ===', 'pytest')).toBe(2)
+  expect(verificationTestCount('2 warnings in 0.01s', 'pytest')).toBeNull()
+})

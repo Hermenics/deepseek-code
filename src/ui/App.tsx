@@ -1,5 +1,17 @@
-import { existsSync } from 'fs'
-import { Activity, useState, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
+import { realpathSync } from 'node:fs'
+import { resolve, relative, isAbsolute } from 'node:path'
+import { setClipboard } from '../ink/termio/osc.js'
+import { withInkPaused } from '../ink/root.js'
+import { Cursor } from './input/cursor/index.js'
+import { endsInQuestion, prepareReplySuggestion } from './input/ghost/index.js'
+import { ShellPermission, shellChoices, type PermissionView } from './questions/ShellPermission.js'
+import { FollowTranscript, TranscriptSearch } from './messages/TranscriptNavigation.js'
+import { resolveKeybindings } from './input/keybindings.js'
+import { redactSecrets } from '../orchestration/events.js'
+import { ConversationSidebar, sidebarWidth } from './agents/ConversationSidebar.js'
+import { TerminalSizeContext } from '../ink/components/TerminalSizeContext.js'
+import { previewLine } from '../utils/terminalPreview.js'
+import { Activity, useContext, useState, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import useInput from '../ink/hooks/use-input.js'
 import useStdin from '../ink/hooks/use-stdin.js'
 import type { EventEmitter } from '../ink/events/emitter.js'
@@ -9,26 +21,27 @@ import { Agent, type ToolPermissionRequest, type ToolPermissionResult } from '..
 import { approvalOrigin } from '../permissions/matcher.js'
 import { browserActionKind } from '../permissions/browser.js'
 import { FullModeBar, MessageList, getDiffPayload } from './messages/MessageList.js'
-import { DiffDialog, type DiffLine } from './messages/DiffDialog.js'
+import { DiffDialog, type DiffContent } from './messages/DiffDialog.js'
 import { TodoPanel } from './messages/TodoPanel.js'
 import { codeModeTranscriptDetail, isToolError, previewPendingToolArgs, previewToolCallArgs, summarizeToolResult } from './messages/toolDisplay.js'
 import { ToolCallTracker } from './messages/toolCallState.js'
 import { closeSteps, interruptSteps, openStep } from './messages/steps.js'
-import { ignoreFileStatus, writeIgnoreDefaults, hasEditorAssociation, writeEditorAssociation, shouldOfferEditorAssociation, getEditorSettingsPath, IGNORE_FILE_NAME, shouldOfferIgnoreDefaults, markIgnoreDefaultsPrompted } from '../tools/shared/deepseekignore.js'
+import { ignoreFileStatus, writeIgnoreDefaults, hasEditorAssociation, writeEditorAssociation, shouldOfferEditorAssociation, getEditorSettingsPath, IGNORE_FILE_NAME } from '../tools/shared/deepseekignore.js'
 import { useSubagents } from './subagent/index.js'
 import { useActiveWorkflowRuns, useWorkflowRuns } from './workflows/WorkflowList.js'
 import { WorkflowMonitor } from './workflows/WorkflowMonitor.js'
 import { ActivityFooter, buildActivityItems } from './activity/index.js'
 import { AgentsOverview } from './agents/AgentsOverview.js'
 import { liveStatus } from './agents/overview.js'
-import { InputBox, LoadingSpinner } from './input/InputBox.js'
-import { QueuedMessagesList } from './input/QueuedMessagesList.js'
+import { InputBox, LoadingSpinner, type ComposerMemory } from './input/InputBox.js'
 import { dequeueWithPriority, dropGoalContinuations, enqueue, getImmediateBtwQuestion, getObjectiveRevision, getSteerInstruction, isObjectiveRevisionDurable, runWithObjectiveRevisionGuard, serializeAsync } from './queueLogic.js'
 import { BtwSideQuestion, type BtwState } from './btw/BtwSideQuestion.js'
 import { browserIndicator, StatusBar, type BrowserIndicator } from './layout/StatusBar.js'
-import { canShowHomeAnimation, EmptySessionScreen } from './layout/EmptySessionScreen.js'
+import { EmptySessionScreen } from './layout/EmptySessionScreen.js'
 import { ModelSelector } from './setup/ModelSelector.js'
 import { EffortSelector } from './setup/EffortSelector.js'
+import { CommandHelp } from './setup/CommandHelp.js'
+import { PermissionMenu } from './setup/PermissionMenu.js'
 import ConfigMenu from './setup/ConfigMenu.js'
 import type { ProviderProfile } from '../utils/providerProfiles.js'
 import MobileQRCode from './MobileQRCode.js'
@@ -46,6 +59,7 @@ import { createSessionBranch, deleteSession, listSessions, loadSession, saveSess
 import { getGoal, getElapsedSeconds, resumeGoal, updateGoal, reviseGoal, rollbackFailedGoalRevision, buildContinuationPrompt, buildObjectiveRevisionPrompt, GOAL_MAX_CONTINUATIONS } from '../agent/goal.js'
 import { DEFAULT_MODE, nextMode, isBuildMode, isAutoMode, type InteractionMode } from './interactionMode.js'
 import Box from '../ink/components/Box.js'
+import { ActionBox } from './design-system/ActionBox.js'
 import Text from '../ink/components/Text.js'
 import ScrollBox, { type ScrollBoxHandle } from '../ink/components/ScrollBox.js'
 import { useSelection } from '../ink/hooks/use-selection.js'
@@ -513,8 +527,12 @@ export interface ToolStatus {
   id?: string
 }
 
+type ConfirmAnswer = boolean | null | 'chat'
 interface ConfirmState {
+  useCurrentForChat?: () => void
   message: string
+  kind?: 'worktree' | 'ignore'
+  cancel?: () => void
   resolve: (yes: boolean) => void
 }
 
@@ -634,8 +652,10 @@ export async function loadModelCatalog(
 }
 
 /** Root TUI component for an interactive session: owns the conversation, agent loop, input, interaction mode, permission/plan/question prompts, subagent and workflow activity, and its overlay screens (config, model picker, workflow monitor, diff dialog). */
-export function App({ initialAgent, initialMessage, theme: initialTheme, providerConfig, onThemeChange, onLogout, onExit, language, enchant, sessionId, initialSession, headerProvider, headerAgent, initialSettings, alternateScreen = false, workspaceTrusted = false, onSwitchSession, openPods }: {
+export function App({ initialAgent, initialMessage, initialDirectory, onProviderChange, theme: initialTheme, providerConfig, onThemeChange, onLogout, onExit, language, enchant, sessionId, sessionWrites, initialSession, headerProvider, headerAgent, initialSettings, alternateScreen = false, workspaceTrusted = false, onSwitchSession, openPods }: {
   initialAgent?: LoadedAgent | null
+  initialDirectory?: string
+  onProviderChange?: (config: ProviderConfig) => void
   initialMessage?: string | null
   theme: ThemeName
   providerConfig?: ProviderConfig | null
@@ -646,13 +666,14 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   language?: string | null
   enchant?: boolean
   sessionId?: string
+  sessionWrites?: { current: Promise<void> }
   initialSession?: SessionData | null
   headerProvider?: string
   headerAgent?: string | null
   initialSettings?: DeepSeekSettings
   alternateScreen?: boolean
   /** Remounts the app on another saved session, or on a fresh one with null (command center enter / n). */
-  onSwitchSession?: (session: SessionData | null) => void
+  onSwitchSession?: (session: SessionData | null, currentDirectory: string) => void | Promise<void>
   /** Remount key: a new session id means a fresh App. */
   key?: React.Key
   /** Allows executable UI extensions only after the host establishes workspace trust. */
@@ -662,6 +683,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const mcpElicitationInputRef = useRef<McpElicitationInputHandler | null>(null)
   const [podsRequest] = useState(() => new AbortController())
   useEffect(() => () => podsRequest.abort(), [podsRequest])
+  const [searchingTranscript, setSearchingTranscript] = useState(false)
+  const terminalSize = useContext(TerminalSizeContext)
   const transcriptRef = useRef<ScrollBoxHandle | null>(null)
   const selection = useSelection()
   useEffect(() => {
@@ -680,11 +703,15 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const initialSessionRef = useRef(initialSession)
   const handleSubmitRef = useRef<((text: string, images?: PromptImage[]) => Promise<void>) | null>(null)
   const runWithPromptRef = useRef<((label: string, prompt: string, mode: InteractionMode, images?: PromptImage[], objectiveEpoch?: number, isSteeringTurn?: boolean) => Promise<void>) | null>(null)
-  const projectRootRef = useRef(initialSession?.cwd && existsSync(initialSession.cwd) ? initialSession.cwd : process.cwd())
-  const originalProjectRoot = useRef(process.cwd())  // never changes — used to scope worktree isolation
+  // Session storage stays anchored to the project when tools move into a disposable checkout.
+  const currentFolderForChat = useRef<string | null>(null)
+  const projectRootRef = useRef(initialSession?.cwd ?? initialDirectory ?? process.cwd())
+  const switchingRef = useRef(false)
+  const [switching, setSwitching] = useState(false)
+  const [restoring, setRestoring] = useState(Boolean(initialSession?.id || initialSession?.agentMessages?.length))
+  const [restoreFailure, setRestoreFailure] = useState<string>()
   const toolStatusClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const toolCallsRef = useRef(new ToolCallTracker())
-  const lastTurnTokenCountRef = useRef(0)
   const compactBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const aggregateBudgetWarningTrackerRef = useRef(new AggregateBudgetWarningTracker())
   const finishedAggregateBudgetGroupsRef = useRef(new Set<string>())
@@ -692,24 +719,46 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const activeAgentRunRef = useRef<Promise<void> | null>(null)
   const goalContinuationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const queuedSubmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const saveSessionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const sessionWriteTailRef = useRef<Promise<void>>(Promise.resolve())
+  const localSessionWrites = useRef<Promise<void>>(Promise.resolve())
+  const sessionWriteTailRef = sessionWrites ?? localSessionWrites
   const durableGoalRef = useRef<ReturnType<typeof getGoal>>(initialSession?.goal ?? null)
   const sessionTitleRef = useRef<string | null>(initialSession?.title ?? null)
   const titleRequestedRef = useRef(Boolean(initialSession?.title))
   const queueSessionWrite = <T,>(write: () => Promise<T>): Promise<T> => serializeAsync(sessionWriteTailRef, write)
   const queueSessionCheckpoint = (data: SessionData): Promise<void> => queueSessionWrite(async () => {
-    await saveSessionCheckpoint(data)
+    await saveSessionCheckpoint({ parentSessionId: initialSession?.parentSessionId, ...data })
     durableGoalRef.current = data.goal ? structuredClone(data.goal) : null
   })
   const queueSessionSave = (data: SessionData): Promise<void> => queueSessionWrite(async () => {
     const snapshotRevision = data.goal ? data.goal.objectiveRevision ?? 0 : undefined
     const durableRevision = durableGoalRef.current ? durableGoalRef.current.objectiveRevision ?? 0 : undefined
     if (!isObjectiveRevisionDurable(snapshotRevision, durableRevision)) return
-    await saveSession(data)
+    await saveSession({ parentSessionId: initialSession?.parentSessionId, ...data })
     durableGoalRef.current = data.goal ? structuredClone(data.goal) : null
   })
-  const [messages, setMessages] = useState<Message[]>([])
+  const [messages, renderMessages] = useState<Message[]>([])
+  // A provider can finish and the terminal can close before the next render.
+  // Checkpoints must observe all message updates in the same callback.
+  const messagesRef = useRef(messages)
+  const setMessages = useCallback((update: React.SetStateAction<Message[]>) => {
+    const next = typeof update === 'function' ? update(messagesRef.current) : update
+    messagesRef.current = next
+    renderMessages(next)
+  }, [])
+  const [changesExpanded, setChangesExpanded] = useState(false)
+  const [shortcutRequest, openShortcuts] = useState(0)
+  const [commandMenuOpenRequest, openCommands] = useState(0)
+  const [commandMenuCloseRequest, closeCommands] = useState(0)
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
+  const [lastSession, setLastSession] = useState<SessionData>()
+  useEffect(() => {
+    if (!onSwitchSession || initialSession || initialMessage || !alternateScreen) return
+    let active = true
+    void listSessions(projectRootRef.current).then(sessions => {
+      if (active) setLastSession(sessions.find(session => session.id !== sessionId))
+    }, () => {})
+    return () => { active = false }
+  }, [sessionId, alternateScreen, initialSession, initialMessage, Boolean(onSwitchSession)])
   const [inputHasDraft, setInputHasDraft] = useState(false)
   const [streamText, setStreamText] = useState('')
   const [thinkingText, setThinkingText] = useState('')
@@ -723,17 +772,28 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const [toolCallCount, setToolCallCount] = useState(0)
   const [agentPhase, setAgentPhase] = useState<AgentPhase>('idle')
   const [interactionMode, setInteractionMode] = useState<InteractionMode>(initialSettings?.interaction?.defaultMode ?? DEFAULT_MODE)
-  const [queuedMessages, setQueuedMessages] = useState<PromptInput[]>([])
-  const scheduledQueuedInputRef = useRef<PromptInput | null>(null)
+  type QueuedInput = PromptInput & { goalEpoch?: number }
+  const [queuedMessages, renderQueue] = useState<QueuedInput[]>([])
+  const queueRef = useRef<QueuedInput[]>([])
+  const composerMemory = useRef<ComposerMemory>({})
+  // Acceptance is synchronous, even when several inputs arrive in a single React batch.
+  const setQueuedMessages = useCallback((action: QueuedInput[] | ((queue: QueuedInput[]) => QueuedInput[])) => {
+    queueRef.current = typeof action === 'function' ? action(queueRef.current) : action
+    renderQueue(queueRef.current)
+  }, [])
+  const takeQueuedMessage = (message: PromptInput) => {
+    if (!queueRef.current.includes(message)) return false
+    setQueuedMessages(queue => queue.filter(entry => entry !== message))
+    return true
+  }
+  const scheduledQueuedInputRef = useRef<QueuedInput | null>(null)
   const pendingObjectivePromptRef = useRef<PendingObjectivePrompt | null>(null)
   const pendingSteeringPromptRef = useRef<PendingSteeringPrompt | null>(null)
   const drainQueuedMessagesRef = useRef<() => void>(() => {})
   const [btw, setBtw] = useState<BtwState | null>(null)
-  const messagesRef = useRef(messages)
   const agentRef = useRef<Agent | null>(null)
   const activeAgentRef = useRef(activeAgent)
   const sessionCreatedAtRef = useRef(initialSession?.createdAt ?? new Date().toISOString())
-  messagesRef.current = messages
   activeAgentRef.current = activeAgent
   const cancelQueuedSubmit = useCallback((restoreQueuedInput: boolean) => {
     if (queuedSubmitTimerRef.current) {
@@ -756,10 +816,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         title: sessionTitleRef.current ?? undefined,
         createdAt: sessionCreatedAtRef.current,
         updatedAt: new Date().toISOString(),
-        cwd: currentAgent.getWorkingDirectory(),
+        cwd: projectRootRef.current,
         model: currentAgent.model,
         provider: currentAgent.provider,
-        language: language ?? null,
+        language: languageRef.current,
         activeAgent: activeAgentRef.current,
         agentMessages,
         uiMessages: messagesRef.current,
@@ -777,9 +837,11 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   useEffect(() => {
     selection.setSelectionBgColor(getThemeColors(theme).selectionBg)
   }, [selection, theme])
-  const [showConfigMenu, setShowConfigMenu] = useState(false)
+  const [panel, setPanel] = useState<'help' | 'config' | 'permissions' | 'rules' | null>(null)
   const [showMobileQR, setShowMobileQR] = useState(false)
-  const [currentLanguage, setCurrentLanguage] = useState<string | null>(language ?? null)
+  const [currentLanguage, setCurrentLanguage] = useState<string | null>(initialSession?.language ?? language ?? null)
+  const languageRef = useRef(currentLanguage)
+  languageRef.current = currentLanguage
   const subagentsRef = useRef(useSubagents())
   const [subagentTick, setSubagentTick] = useState(0)
   const [taskDecorations, setTaskDecorations] = useState<Map<string, string>>(() => new Map())
@@ -787,6 +849,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const statusLineSchedulerRef = useRef<SubagentStatusLineScheduler | null>(null)
   activeWorkflowRunsRef.current = activeWorkflowRuns
   const [showModelSelector, setShowModelSelector] = useState(false)
+  const [modelFocus, setModelFocus] = useState<string>()
   const [availableModels, setAvailableModels] = useState<string[]>([])
   const [modelDescriptions, setModelDescriptions] = useState<Record<string, string>>({})
   const [, setAgentReady] = useState(false)
@@ -794,19 +857,26 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const [confirmState, setConfirmStateState] = useState<ConfirmState | null>(null)
   const confirmQueueRef = useRef<ConfirmState[]>([])
   const confirmStateRef = useRef<ConfirmState | null>(null)
-  const setConfirmState = useCallback((next: ConfirmState | null) => {
-    if (!next) { setConfirmStateState(null); return }
+  const setConfirmState = useCallback((next: ConfirmState) => {
     if (confirmStateRef.current) confirmQueueRef.current.push(next)
-    else setConfirmStateState(next)
+    else {
+      // Two requests can arrive before React renders the first one.
+      confirmStateRef.current = next
+      setConfirmStateState(next)
+    }
   }, [])
-  confirmStateRef.current = confirmState
   const cancelConfirmations = useCallback(() => {
-    confirmStateRef.current?.resolve(false)
-    for (const pending of confirmQueueRef.current.splice(0)) pending.resolve(false)
+    const pending = [confirmStateRef.current, ...confirmQueueRef.current.splice(0)]
     confirmStateRef.current = null
     setConfirmStateState(null)
+    for (const item of pending) {
+      if (item?.cancel) item.cancel()
+      else item?.resolve(false)
+    }
   }, [])
   const [toolPermissionState, setToolPermissionState] = useState<ToolPermissionState | null>(null)
+  const [permissionView, setPermissionView] = useState<PermissionView>('compact')
+  const [permissionId, setPermissionId] = useState(0)
   const [askUserState, setAskUserState] = useState<AskUserState | null>(null)
   const [mcpElicitationState, setMcpElicitationState] = useState<McpElicitationPromptState | null>(null)
   const [planApprovalState, setPlanApprovalState] = useState<PlanApprovalState | null>(null)
@@ -818,10 +888,22 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const suggestedReplyGenerationRef = useRef(0)
   const [featureFlags, setFeatureFlags] = useState(() => loadFeatures())
   const [compactBadge, setCompactBadge] = useState<{ type: 'micro' | 'full'; triggeredAt: number } | null>(null)
-  const [diffDialog, setDiffDialog] = useState<{ path: string; lines: DiffLine[] } | null>(null)
+  const [diffDialog, setDiffDialog] = useState<(DiffContent & { expanded?: boolean }) | null>(null)
   const [activityOpen, setActivityOpen] = useState(false)
   const [browserStatus, setBrowserStatus] = useState<BrowserIndicator | null>(null)
   const [agentsOpen, setAgentsOpen] = useState(false)
+  const [chatsFocused, setChatsFocused] = useState(false)
+  const termRows = terminalSize?.rows ?? process.stdout.rows ?? 24
+  const windowColumns = terminalSize?.columns ?? process.stdout.columns ?? 80
+  // Keep at least 60 columns for the conversation and 46 for the review.
+  const canSplit = alternateScreen && windowColumns >= 106 && termRows >= 16
+  const rail = alternateScreen && onSwitchSession ? sidebarWidth(windowColumns, termRows) : 0
+  const chatRail = diffDialog && windowColumns - rail < 106 ? 0 : rail
+  const diffWidth = canSplit && diffDialog && !diffDialog.expanded
+    ? Math.min(84, Math.round((windowColumns - chatRail) * 0.43)) : 0
+  const termColumns = windowColumns - chatRail - diffWidth
+  const chatSize = useMemo(() => chatRail || diffWidth ? { columns: termColumns, rows: termRows } : terminalSize,
+    [chatRail, diffWidth, termColumns, termRows, terminalSize])
   const [workflowMonitor, setWorkflowMonitor] = useState<{ runId?: string } | null>(null)
   const [focusedSubagent, setFocusedSubagent] = useState<{ id: string; agentName: string | null } | null>(null)
   const [fullMode, setFullMode] = useState(false)
@@ -832,7 +914,9 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   const activateProviderProfile = useCallback(async (profile: ProviderProfile): Promise<'active' | 'queued'> => {
     await agent.readyPromise
     if (!isLoading) {
-      agent.setProviderConfig({ ...profile, profileId: profile.id })
+      const config = { ...profile, profileId: profile.id }
+      agent.setProviderConfig(config)
+      onProviderChange?.(config)
       setContextPct(Math.round((agent.contextUsage / Math.max(1, agent.contextLimit)) * 100))
       return 'active'
     }
@@ -845,18 +929,20 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     })
     pendingProviderSwitchRef.current = { profile, completion, resolve, reject }
     return completion
-  }, [agent, isLoading])
+  }, [agent, isLoading, onProviderChange])
 
   useEffect(() => {
     const pending = pendingProviderSwitchRef.current
     if (!pending || isLoading) return
     pendingProviderSwitchRef.current = null
     try {
-      agent.setProviderConfig({ ...pending.profile, profileId: pending.profile.id })
+      const config = { ...pending.profile, profileId: pending.profile.id }
+      agent.setProviderConfig(config)
+      onProviderChange?.(config)
       setContextPct(Math.round((agent.contextUsage / Math.max(1, agent.contextLimit)) * 100))
       pending.resolve('queued')
     } catch (error) { pending.reject(error) }
-  }, [agent, isLoading])
+  }, [agent, isLoading, onProviderChange])
 
   useEffect(() => () => {
     const pending = pendingProviderSwitchRef.current
@@ -922,23 +1008,22 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     compactBadgeTimerRef.current = timer
   }, [])
 
-  useInput((input: string, key: Key, event) => {
-    if (!key.ctrl || input !== 'd') return
+  const openLatestDiff = () => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]!
       if (message.role !== 'tool') continue
       const diff = getDiffPayload(message.content)
       if (!diff) continue
-      event.stopImmediatePropagation()
       setDiffDialog({ path: diff.path, lines: diff.lines })
-      return
+      return true
     }
-  })
+    return false
+  }
 
   // Ctrl+O toggles full mode: expanded thinking and untruncated tool output.
   // Pure display toggle — never aborts the agent.
   useInput((input: string, key: Key, event) => {
-    if (!key.ctrl || input !== 'o') return
+    if (diffDialog || !key.ctrl || input !== 'o') return
     event.stopImmediatePropagation()
     setFullMode((v) => !v)
   })
@@ -947,7 +1032,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   // its own scroll keys: wheel notches move 3 lines, PageUp/PageDown move half a
   // viewport. stickyScroll re-pins to the bottom once the user scrolls back down.
   useInput((_input, key, event) => {
-    if (toolPermissionState && (key.pageUp || key.pageDown)) return
+    if (diffDialog || toolPermissionState || planApprovalState || searchingTranscript || activityOpen || chatsFocused) return
     const transcript = transcriptRef.current
     if (!transcript) return
     const halfPage = Math.max(1, Math.floor(transcript.getViewportHeight() / 2))
@@ -962,7 +1047,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   // Esc while focused on a subagent returns to the main conversation. InputBox's
   // own Esc handler does not stopImmediatePropagation, so this fires after it.
   useInput((_input, key, event) => {
-    if (!key.escape) return
+    if (diffDialog || !key.escape || toolPermissionState || activityOpen) return
     event.stopImmediatePropagation()
     setFocusedSubagent(null)
     setActivityOpen(false)
@@ -1162,64 +1247,59 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     })
   }, [agent])
 
-  // One-time setup offer: materialize the built-in ignore defaults into the
-  // project's .deepseekignore so the user can see and edit them. Editor
-  // association is a second, separate ask — writing to global editor settings
-  // touches the user's editor config, so it never rides on the first yes.
-  useEffect(() => {
-    let cancelled = false
-    const note = (content: string) => setMessages((m) => [...m, { role: 'assistant', content }])
-
-    const offerEditorAssociation = (root: string) => {
-      const settingsPath = getEditorSettingsPath()
-      if (cancelled || !settingsPath || !shouldOfferEditorAssociation(root) || hasEditorAssociation(root)) return
+  // The built-in defaults already protect a fresh workspace. Only prompt
+  // for writes when the user explicitly requests /ignore.
+  const setupIgnoreFile = useCallback(() => {
+    const note = (content: string) => setMessages(m => [...m, { role: 'assistant', content }])
+    const root = agent.getWorkingDirectory()
+    const offerEditorAssociation = () => {
+      const path = getEditorSettingsPath()
+      if (!path || !shouldOfferEditorAssociation(root) || hasEditorAssociation(root)) return
       setConfirmState({
-        message: `Also map ${IGNORE_FILE_NAME} to the "ignore" language in your global editor settings (${settingsPath})? It gives the file your theme's ignore-file icon and syntax highlighting.`,
-        resolve: (yes) => {
-          if (cancelled || !yes) return
+        message: `Enable syntax highlighting for ${IGNORE_FILE_NAME} in your global editor settings (${path})?`,
+        resolve(yes) {
+          if (!yes) return
           try {
             writeEditorAssociation(root)
-            note(`✓ Added files.associations for ${IGNORE_FILE_NAME} in global editor settings.`)
-          } catch (e) {
-            note(`⚠ Could not update global editor settings: ${e instanceof Error ? e.message : String(e)}`)
-          }
+            note(`✓ Updated editor settings for ${IGNORE_FILE_NAME}.`)
+          } catch { note('⚠ Could not update editor settings.') }
         },
       })
     }
-
     try {
-      const root = agent.getWorkingDirectory()
       const status = ignoreFileStatus(root)
-      if (status.missingDefaults.length === 0 || !shouldOfferIgnoreDefaults(root)) {
-        offerEditorAssociation(root)
+      if (!status.missingDefaults.length) {
+        note(`${IGNORE_FILE_NAME} already includes the default ignore entries.`)
+        offerEditorAssociation()
         return
       }
-      const verb = status.exists ? 'update' : 'create'
       setConfirmState({
-        message: `${verb === 'create' ? 'Create' : 'Update'} ${IGNORE_FILE_NAME} with DeepSeek Code's default ignore list (${status.missingDefaults.length} entries: node_modules, dist, caches…)? Until then, the defaults apply in memory.`,
-        resolve: (yes) => {
-          if (cancelled) return
-          markIgnoreDefaultsPrompted(root)
-          if (yes) {
-            try {
-              writeIgnoreDefaults(root)
-              note(`✓ ${IGNORE_FILE_NAME} ${verb}d with the default ignore entries.`)
-            } catch (e) {
-              note(`⚠ Could not write ${IGNORE_FILE_NAME}: ${e instanceof Error ? e.message : String(e)}`)
-              return
-            }
-          }
-          // Queue after the current prompt clears, so both don't render at once
-          setTimeout(() => offerEditorAssociation(root), 0)
+        kind: 'ignore',
+        message: status.exists
+          ? `Append ${status.missingDefaults.length} missing default rules to ${IGNORE_FILE_NAME}?`
+          : `Create ${IGNORE_FILE_NAME} to customize ignored files? The defaults already apply.`,
+        resolve(yes) {
+          if (!yes) return
+          try {
+            writeIgnoreDefaults(root)
+            note(`✓ ${status.exists ? 'Updated' : 'Created'} ${IGNORE_FILE_NAME} with the default ignore entries.`)
+            offerEditorAssociation()
+          } catch { note(`⚠ Could not update ${IGNORE_FILE_NAME}. Check file permissions and links.`) }
         },
       })
-    } catch { /* never block startup over the setup offer */ }
-    return () => { cancelled = true }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    } catch { note(`⚠ Could not read ${IGNORE_FILE_NAME}. Check file permissions and links.`) }
+  }, [agent, setConfirmState])
 
   useEffect(() => {
-    return bindToolPermissionPrompt(agent, setToolPermissionState)
+    return bindToolPermissionPrompt(agent, state => {
+      setPermissionId(id => id + 1)
+      setPermissionView('compact')
+      setToolPermissionState(state)
+      if (state) {
+        setSearchingTranscript(false)
+        setActivityOpen(false)
+      }
+    })
   }, [agent])
 
   useEffect(() => {
@@ -1300,10 +1380,21 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
 
   useEffect(() => {
     const init = async () => {
-      // Wait for async initialization (MCP tools, steering, AGENTS.md, DEEPSEEK.md) to complete
-      await agent.readyPromise.catch(() => {})
-      if (language) {
-        agent.setLanguage(language)
+      // Restore the active checkout before loading any tool history or dispatching a prompt.
+      await agent.readyPromise
+      const saved = initialSessionRef.current
+      if (saved?.id) {
+        const { chatWorktree } = await import('../agent/worktree.js')
+        const checkout = await chatWorktree(saved.cwd, saved.id)
+        if (checkout) {
+          projectRootRef.current = checkout.originalCwd
+          if (checkout.path !== agent.getWorkingDirectory()) await agent.setWorkingDirectory(checkout.path)
+          await refreshWorkflowCommands(checkout.path)
+          await refreshCustomCommands(checkout.path)
+        }
+      }
+      if (languageRef.current) {
+        agent.setLanguage(languageRef.current)
       }
       if (enchant !== undefined) {
         agent.setPromptRefinerEnabled(enchant)
@@ -1321,6 +1412,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       if (session?.uiMessages?.length) {
         setMessages(session.uiMessages)
       }
+      setRestoring(false)
       if (interruptedToolNames.length) {
         setMessages(current => [...current, { role: 'assistant', content: `⚠ Previous execution stopped with unknown results for: ${interruptedToolNames.join(', ')}. These actions may have run; inspect their effects before continuing. They were not replayed.` }])
       }
@@ -1336,7 +1428,11 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           setMessages(messages => [...messages, { role: 'assistant', content: `⚠ Default agent unavailable: ${(error as Error).message}` }])
         }
       }
-      if (candidate && await trustAgent(candidate)) {
+      if (candidate) {
+        if (!await trustAgent(candidate)) {
+          setMessages(m => [...m, { role: 'assistant', content: initialMessage ? 'Agent declined. The initial request was not sent.' : 'Agent declined.' }])
+          return
+        }
         const { config, source } = candidate
         await agent.applyAgentConfig(config)
         setActiveAgent(config.name)
@@ -1348,10 +1444,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         await handleSubmitRef.current?.(initialMessage)
       }
     }
-    init().catch(error => setMessages(current => [...current, {
-      role: 'assistant',
-      content: `⚠ Session restore failed; resumed work is blocked: ${(error as Error).message}`,
-    }]))
+    void init().catch(error => {
+      setRestoring(false)
+      setRestoreFailure(previewLine((error as Error).message))
+    })
   }, [])
 
   const shellProcRef = useRef<ReturnType<typeof execa> | null>(null)
@@ -1367,10 +1463,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         queuedSubmitTimerRef.current = null
       }
       scheduledQueuedInputRef.current = null
-      if (saveSessionTimerRef.current) {
-        clearTimeout(saveSessionTimerRef.current)
-        saveSessionTimerRef.current = null
-      }
+      if (goalContinuationTimerRef.current) clearTimeout(goalContinuationTimerRef.current)
     }
   }, [])
 
@@ -1427,7 +1520,11 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       runBtw(question)
       return
     }
-    setQueuedMessages((q) => enqueue(q, { text: msg, images }))
+    const queue = queueRef.current
+    const accepted = enqueue(dropGoalContinuations(queue), { text: msg, images })
+    if (!accepted) return false
+    setQueuedMessages([...accepted, ...queue.filter(entry => entry.goalEpoch !== undefined)])
+    return true
   }, [runBtw])
 
   const drainQueuedMessages = useCallback(() => {
@@ -1437,7 +1534,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       const steering = pendingSteeringPromptRef.current
       if (pending?.dispatching || steering?.dispatching) return queue
       const priorityInput = pending?.input ?? steering?.input ?? null
-      const { next, remaining } = dequeueWithPriority(queue, priorityInput)
+      const { next, remaining } = dequeueWithPriority<QueuedInput>(queue, priorityInput)
       if (!next) return queue
       if (pending) pending.dispatching = true
       else if (steering) steering.dispatching = true
@@ -1445,6 +1542,15 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       queuedSubmitTimerRef.current = setTimeout(() => {
         queuedSubmitTimerRef.current = null
         if (scheduledQueuedInputRef.current === next) scheduledQueuedInputRef.current = null
+        if (next.goalEpoch !== undefined) {
+          const goal = getGoal()
+          if (agent.getObjectiveEpoch() !== next.goalEpoch || goal?.status !== 'active'
+            || goal.continuations >= (goal.maxContinuations ?? GOAL_MAX_CONTINUATIONS)) {
+            drainQueuedMessagesRef.current()
+            return
+          }
+          updateGoal({ continuations: goal.continuations + 1, updatedAt: new Date().toISOString() })
+        }
         if (!pending && steering) {
           void (async () => {
             while (activeAgentRunRef.current) {
@@ -1473,9 +1579,11 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           })()
           return
         }
-        const submit = () => { void handleSubmitRef.current?.(next.text, next.images) }
         if (!pending) {
-          submit()
+          // Local slash commands finish without Agent.onDone. Keep the rest of the queue moving.
+          void handleSubmitRef.current?.(next.text, next.images).then(() => {
+            if (!activeAgentRunRef.current && queueRef.current.length) drainQueuedMessagesRef.current()
+          })
           return
         }
         void pending.ready.then((durable) => {
@@ -1498,6 +1606,17 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
   }, [agent])
   drainQueuedMessagesRef.current = drainQueuedMessages
 
+  const scheduleGoalContinuation = useCallback((prompt: string, epoch: number) => {
+    if (goalContinuationTimerRef.current) clearTimeout(goalContinuationTimerRef.current)
+    goalContinuationTimerRef.current = setTimeout(() => {
+      goalContinuationTimerRef.current = null
+      if (agent.getObjectiveEpoch() !== epoch || getGoal()?.status !== 'active') return
+      setQueuedMessages(queue => [...dropGoalContinuations(queue), { text: prompt, goalEpoch: epoch }])
+      // Dispatch through the same dequeue as user input so the next turn cannot replay it.
+      if (!activeAgentRunRef.current) drainQueuedMessagesRef.current()
+    }, 200)
+  }, [agent])
+
   const handleModeChange = useCallback(() => {
     setInteractionMode((current) => {
       const next = nextMode(current)
@@ -1506,12 +1625,15 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     })
   }, [])
 
-  const handleConfirm = useCallback((yes: boolean) => {
-    if (!confirmState) return
-    confirmState.resolve(yes)
+  const handleConfirm = useCallback((answer: ConfirmAnswer) => {
+    if (!confirmState || confirmStateRef.current !== confirmState) return
+    if (answer === 'chat' && !confirmState.useCurrentForChat) return
     const next = confirmQueueRef.current.shift() ?? null
     confirmStateRef.current = next
     setConfirmStateState(next)
+    if (answer === 'chat') confirmState.useCurrentForChat?.()
+    else if (answer === null && confirmState.cancel) confirmState.cancel()
+    else confirmState.resolve(answer === true)
   }, [confirmState])
 
   useEffect(() => cancelConfirmations, [cancelConfirmations])
@@ -1542,13 +1664,21 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
 
   const runAgent = useCallback(async (prompt: string, images: PromptImage[] = [], expectedObjectiveEpoch = agent.getObjectiveEpoch(), isSteeringTurn = false) => {
     if (expectedObjectiveEpoch !== agent.getObjectiveEpoch()) return
+    if (goalContinuationTimerRef.current && !isSteeringTurn) {
+      clearTimeout(goalContinuationTimerRef.current)
+      goalContinuationTimerRef.current = null
+    }
+    if (queueRef.current.some(item => item.goalEpoch !== undefined)) setQueuedMessages(dropGoalContinuations)
     const objectiveRevisionAtTurnStart = getGoal()?.objectiveRevision ?? 0
     const suggestionGeneration = ++suggestedReplyGenerationRef.current
     setSuggestedReply(undefined)
+    setToolCallCount(0)
     turnStartedAtRef.current = Date.now()
     subagentsRef.current.clearResolved()
     setSubagentTick((tick) => tick + 1)
-    lastTurnTokenCountRef.current = agent.tokenCount
+    const turnStartTokens = agent.tokenCount
+    const goalCreatedAt = getGoal()?.createdAt
+    let accounted = false
     let tokenBuffer = ''
     let streamTextAccum = ''
     let thinkingAccum = ''
@@ -1764,18 +1894,18 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             const assistantMessage = pending
               ? processStreamedText(pending).content.trim()
               : ''
-            if (assistantMessage) {
+            if (endsInQuestion(assistantMessage)) {
               void loadWritingStyle().then(style => agent.askBtw(
                 `The assistant's last message was:\n${assistantMessage}\n\n` +
                 `Suggest one short reply the user could send now. ` +
-                `Reply only with that message, without quotes, Markdown, or explanation. ` +
+                `Use the user's language. Reply only with that message, without quotes, Markdown, or explanation. ` +
                 `If there is no natural next action, reply only with EMPTY. ` +
                 `User style: ${describeWritingStyle(style)}`,
                 undefined,
                 'background',
               )).then(reply => {
-                const clean = reply.trim()
-                if (clean && clean !== 'EMPTY' && !clean.startsWith('!') && !clean.startsWith('/') && suggestedReplyGenerationRef.current === suggestionGeneration) setSuggestedReply(clean)
+                if (suggestedReplyGenerationRef.current !== suggestionGeneration) return
+                setSuggestedReply(prepareReplySuggestion(reply, prompt, assistantMessage))
               }).catch(() => {})
             }
           }
@@ -1791,43 +1921,35 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           const pct = agent.contextLimit > 0 ? Math.round((agent.contextUsage / agent.contextLimit) * 100) : 0
           setContextPct(pct)
           if (sessionId) {
-            if (saveSessionTimerRef.current) {
-              clearTimeout(saveSessionTimerRef.current)
-            }
-            saveSessionTimerRef.current = setTimeout(() => {
-              saveSessionTimerRef.current = null
-              setMessages((current) => {
-                void queueSessionSave({
-                  id: sessionId,
-                  title: sessionTitleRef.current ?? undefined,
-                  createdAt: sessionCreatedAtRef.current,
-                  updatedAt: new Date().toISOString(),
-                  cwd: agent.getWorkingDirectory(),
-                  model: agent.model,
-                  provider: agent.provider,
-                  language: language ?? null,
-                  activeAgent: agent.activeAgent,
-                  agentMessages: agent.getRawMessages(),
-                  uiMessages: current,
-                  filesModified: agent.getFilesModified(),
-                  goal: persistedGoalSnapshot(),
-                })
-                return current
-              })
-            }, 100)
+            void queueSessionSave({
+              id: sessionId,
+              title: sessionTitleRef.current ?? undefined,
+              createdAt: sessionCreatedAtRef.current,
+              updatedAt: new Date().toISOString(),
+              cwd: projectRootRef.current,
+              model: agent.model,
+              provider: agent.provider,
+              language: languageRef.current,
+              activeAgent: agent.activeAgent,
+              agentMessages: agent.getRawMessages(),
+              uiMessages: messagesRef.current,
+              filesModified: agent.getFilesModified(),
+              goal: persistedGoalSnapshot(),
+            }).catch(() => setMessages(m => [...m, { role: 'assistant', content: '⚠ Could not save this chat. Check disk space and permissions in ~/.deepseek/sessions before exiting.' }]))
           }
           // Auto-continuation: if goal is active, schedule next turn
           import('../agent/goal.js').then(({ getGoal, updateGoal, buildContinuationPrompt, recordGoalTurnProgress, GOAL_MAX_CONTINUATIONS }) => {
             const activeGoal = getGoal()
             const maxTurns = activeGoal?.maxContinuations ?? GOAL_MAX_CONTINUATIONS
-            if (activeGoal?.status !== 'active') return
-            if (isSteeringTurn || agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return
-            const turnTokens = agent.tokenCount - lastTurnTokenCountRef.current
+            if (!activeGoal || activeGoal.createdAt !== goalCreatedAt || accounted || isSteeringTurn || agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return
+            accounted = true
+            const turnTokens = agent.tokenCount - turnStartTokens
             const now = new Date().toISOString()
             updateGoal({
               tokensUsed: activeGoal.tokensUsed + Math.max(0, turnTokens),
               updatedAt: now,
             })
+            if (activeGoal.status !== 'active') return
             if ((getGoal()?.objectiveRevision ?? 0) !== objectiveRevisionAtTurnStart) return
             const stalled = recordGoalTurnProgress(agent.getTurnModifiedFiles().length > 0 || agent.getTurnToolCallCount() > 0)
             if (stalled) {
@@ -1845,27 +1967,9 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               updateGoal({ status: 'budget_limited', updatedAt: new Date().toISOString() })
               setMessages((m) => [...m, { role: 'assistant', content: `⚠ Goal budget limit reached (${updated.tokensUsed}/${updated.tokenBudget} tokens). Goal paused.` }])
             } else {
-              updated.continuations++
-              const prompt = buildContinuationPrompt(updated, updated.continuations)
-              goalContinuationTimerRef.current = setTimeout(() => {
-                goalContinuationTimerRef.current = null
-                if (agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return
-                setQueuedMessages((q) => {
-                  if (agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return q.filter((message) => message.text !== prompt)
-                  const next = enqueue(q, { text: prompt })
-                  // Queue processing already ran earlier in onDone, so if
-                  // the queue was empty before this enqueue we must trigger
-                  // the dequeue ourselves.
-                  if (q.length === 0 && next.length > 0 && !queuedSubmitTimerRef.current) {
-                    queuedSubmitTimerRef.current = setTimeout(() => {
-                      queuedSubmitTimerRef.current = null
-                      if (agent.getObjectiveEpoch() !== expectedObjectiveEpoch) return
-                      void handleSubmitRef.current!(next[0]!.text, next[0]!.images)
-                    }, 0)
-                  }
-                  return next
-                })
-              }, 200)
+              if (scheduledQueuedInputRef.current?.goalEpoch !== undefined || queueRef.current.some(entry => entry.goalEpoch !== undefined)) return
+              const prompt = buildContinuationPrompt(updated, updated.continuations + 1)
+              scheduleGoalContinuation(prompt, expectedObjectiveEpoch)
             }
           })
         },
@@ -1893,6 +1997,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       const workedMs = turnStartedAtRef.current == null ? undefined : Date.now() - turnStartedAtRef.current
       turnStartedAtRef.current = null
       setMessages(interruptSteps)
+      const partial = processStreamedText(streamTextAccum + tokenBuffer).content.trim()
       setStreamText('')
       setThinkingText('')
       toolCallsRef.current.clear()
@@ -1904,12 +2009,13 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       const message = e instanceof Error
         ? formatChatError(e, provider)
         : String(e)
-      setMessages((m) => [...m, { role: 'assistant', content: `⚠ Error: ${message}`, workedMs }])
+      const content = `⚠ Error: ${message}` + (partial ? `\n\nPartial response (interrupted)\n\n${partial}` : '')
+      setMessages((m) => [...m, { role: 'assistant', content, workedMs }])
       finishAggregateBudgetGroup()
       
       drainQueuedMessagesRef.current()
     }
-  }, [agent, sessionId, language, initialSession, providerConfig, showCompactBadge])
+  }, [agent, scheduleGoalContinuation, sessionId, language, initialSession, providerConfig, showCompactBadge])
 
   const generateSessionTitle = useCallback(() => {
     if (!sessionId) return
@@ -1919,7 +2025,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           ?.replace(/^[-*#`]+\s*/, '').replace(/^['"]|['"]$/g, '').replace(/[.!?]+$/, '').trim().slice(0, 80)
         if (!title) { titleRequestedRef.current = false; return }
         sessionTitleRef.current = title
-        void updateSessionTitle(sessionId, title, agent.getWorkingDirectory())
+        void queueSessionWrite(() => updateSessionTitle(sessionId, title, projectRootRef.current)).catch(() => {})
       })
       .catch(() => { titleRequestedRef.current = false })
   }, [agent, sessionId])
@@ -1948,29 +2054,55 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         await agent.readyPromise.catch(() => {})
         if (!isCurrent()) return { ready: true }
         const worktreePolicy = agent.settings.git?.worktree ?? 'ask'
-        const cwdChanged = projectRootRef.current !== originalProjectRoot.current
-        if (cwdChanged || (!isBuildMode(intendedMode) && !isAutoMode(intendedMode)) || worktreePolicy === 'off') return { ready: true }
+        if ((!isBuildMode(intendedMode) && !isAutoMode(intendedMode)) || worktreePolicy === 'off') return { ready: true }
         try {
           const { createWorktree, getActiveWorktree, isInsideWorktree, isGitRepository } = await import('../agent/worktree.js')
           if (!isCurrent()) return { ready: true }
-          const projectRoot = originalProjectRoot.current
-          if (!isGitRepository(projectRoot)) return { ready: true }
-          const active = await getActiveWorktree(projectRoot)
+          const projectRoot = projectRootRef.current
+          if (!isGitRepository(projectRoot) || isInsideWorktree(projectRoot, agent.getWorkingDirectory())) return { ready: true }
+          const active = await getActiveWorktree(projectRoot, sessionId)
           if (!isCurrent()) return { ready: true }
-          if (active && active.sessionId != null && active.sessionId === sessionId && existsSync(active.path) && !isInsideWorktree(projectRoot, agent.getWorkingDirectory())) {
+          if (active && sessionId && active.sessionId === sessionId) {
+            if (!isInsideWorktree(projectRoot, active.path) || !isGitRepository(active.path)) {
+              throw new Error('The saved worktree is missing or outside this project.')
+            }
             await agent.setWorkingDirectory(active.path)
-            if (!isCurrent()) return { ready: true }
-            await refreshCustomCommands(active.path)
-            if (!isCurrent()) return { ready: true }
+            if (isCurrent()) await refreshCustomCommands(active.path)
+            return { ready: true }
           }
           let isolate = worktreePolicy === 'auto'
-          if (!active && worktreePolicy === 'ask') {
-            isolate = await new Promise<boolean>((resolve) => {
-              setConfirmState({ message: 'Run this mutating turn in an isolated Git worktree?', resolve })
+          if (worktreePolicy === 'ask' && currentFolderForChat.current !== projectRoot) {
+            const answer = await new Promise<boolean | null>(resolve => {
+              setConfirmState({
+                kind: 'worktree',
+                useCurrentForChat: () => {
+                  if (isCurrent()) currentFolderForChat.current = projectRoot
+                  resolve(false)
+                },
+                message: 'Use an isolated Git worktree for this request?\nIt starts from the last commit without local edits.',
+                resolve,
+                cancel: () => {
+                  // Restore before the editor remounts. Never replace a newer draft.
+                  if (isCurrent()) {
+                    const memory = composerMemory.current
+                    const draft = { cursor: Cursor.fromText(label, 80, label.length), texts: [], images }
+                    if (!memory.current?.cursor.text && !memory.current?.images.length) memory.current = draft
+                    else if (!memory.saved) memory.saved = draft
+                  }
+                  resolve(null)
+                },
+              })
             })
             if (!isCurrent()) return { ready: true }
+            if (answer === null) {
+              setIsLoading(false)
+              setAgentPhase('idle')
+              if (shouldGenerateTitle) titleRequestedRef.current = false
+              return { ready: false }
+            }
+            isolate = answer
           }
-          if (!active && isolate) {
+          if (isolate) {
             const info = await createWorktree(projectRoot, sessionId)
             if (!isCurrent()) return { ready: true }
             await agent.setWorkingDirectory(info.path)
@@ -2012,6 +2144,21 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     if (!dispatched) return
   }, [runAgent, agent, generateSessionTitle, sessionId, setConfirmState])
   runWithPromptRef.current = runWithPrompt
+
+  async function saveGoalChange() {
+    if (!sessionId) return
+    try {
+      await queueSessionCheckpoint({
+        id: sessionId, createdAt: sessionCreatedAtRef.current, updatedAt: new Date().toISOString(),
+        title: sessionTitleRef.current ?? undefined, cwd: projectRootRef.current,
+        provider: agent.provider, model: agent.model, activeAgent: agent.activeAgent,
+        language: languageRef.current, goal: persistedGoalSnapshot(), agentMessages: agent.getRawMessages(),
+        uiMessages: messagesRef.current, filesModified: agent.getFilesModified(),
+      })
+    } catch (error) {
+      setMessages(m => [...m, { role: 'assistant', content: 'Goal changed in memory only. Save failed. ' + String(error) }])
+    }
+  }
 
   const handleSubmit = useCallback(async (text: string, images: PromptImage[] = []) => {
     if (!text.trim()) return
@@ -2152,7 +2299,6 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         { role: 'assistant', content: `Objective revision ${revision} requested. The previous turn is being interrupted; replacement work will start only after the revised goal is saved.` },
       ]
       const uiMessages = [...messagesRef.current, ...correctionMessages]
-      messagesRef.current = uiMessages
       setMessages(uiMessages)
 
       try {
@@ -2161,10 +2307,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           title: sessionTitleRef.current ?? undefined,
           createdAt: sessionCreatedAtRef.current,
           updatedAt: now,
-          cwd: agent.getWorkingDirectory(),
+          cwd: projectRootRef.current,
           model: agent.model,
           provider: agent.provider,
-          language: language ?? null,
+          language: languageRef.current,
           activeAgent: agent.activeAgent,
           agentMessages: agent.getRawMessages(),
           uiMessages,
@@ -2219,18 +2365,26 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           return
         }
         case 'clear':
+          currentFolderForChat.current = null
           agent.clearHistory()
           setMessages([])
           return
         case 'compact': {
           setIsLoading(true)
-          const summary = await agent.compact()
-          setMessages([{ role: 'assistant', content: `**Context compacted.** Summary:\n\n${summary}` }])
-          setIsLoading(false)
-          showCompactBadge('full')
+          try {
+            const summary = await agent.compact()
+            setMessages([{ role: 'assistant', content: `**Context compacted.** Summary:\n\n${summary}` }])
+            showCompactBadge('full')
+          } catch (error) {
+            const reason = formatChatError(error instanceof Error ? error : new Error(String(error)), agent.provider)
+            setMessages(m => [...m, { role: 'assistant', content: `⚠ Could not compact this chat. ${reason}` }])
+          } finally {
+            setIsLoading(false)
+          }
           return
         }
         case 'help':
+          if (alternateScreen) { setPanel('help'); return }
           setMessages((m) => [...m, { role: 'assistant', content: HELP_TEXT }])
           return
         case 'model':
@@ -2245,13 +2399,13 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           }
           const { models } = result
           setAvailableModels(models)
-          // Generate descriptions for unknown models (background, non-blocking)
-          agent.generateDescriptions(models).then(setModelDescriptions)
+          setModelFocus(undefined)
+          setModelDescriptions(Object.fromEntries(agent.providerModelDescriptions))
           setShowModelSelector(true)
           return
         }
         case 'config':
-          setShowConfigMenu(true)
+          setPanel('config')
           return
         case 'agents': {
           const agents = await listAgents(agent.getWorkingDirectory())
@@ -2325,6 +2479,26 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         }
         case 'mobile': {
           setShowMobileQR(true)
+          return
+        }
+        case 'ignore':
+          setupIgnoreFile()
+          return
+        case 'resume':
+          setAgentsOpen(true)
+          return
+        case 'diff': {
+          setIsLoading(true)
+          try {
+            const { readGitChanges } = await import('../commands/diff/review.js')
+            const patch = await readGitChanges(agent.getWorkingDirectory())
+            setDiffDialog({ path: 'Git changes', patch })
+          } catch (error) {
+            const message = error instanceof Error ? error.message : 'Unable to inspect the Git repository.'
+            setMessages(m => [...m, { role: 'assistant', content: `⚠ ${message}` }])
+          } finally {
+            setIsLoading(false)
+          }
           return
         }
         case 'files': {
@@ -2405,7 +2579,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             }
           } else if (cmd.action === 'restore') {
             const result = await agent.restoreCheckpoint(cmd.id)
-            setMessages([{ role: 'assistant', content: result }])
+            setMessages(history => [...(result.ok ? [] : history), { role: 'assistant', content: result.message }])
           }
           return
         }
@@ -2413,7 +2587,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           if ('action' in cmd && cmd.action === 'export') {
             try {
               const { exportSession } = await import('../agent/session.js')
-              const path = await exportSession(cmd.id, cmd.format, agent.getWorkingDirectory())
+              const path = await exportSession(cmd.id, cmd.format, projectRootRef.current)
               setMessages((m) => [...m, { role: 'assistant', content: `Sanitized session export written to ${path}` }])
             } catch (error) {
               setMessages((m) => [...m, { role: 'assistant', content: `✗ ${(error as Error).message}` }])
@@ -2421,16 +2595,16 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             return
           }
           const { listSessions } = await import('../agent/session.js')
-          const sessions = await listSessions()
+          const sessions = await listSessions(projectRootRef.current)
           if (!sessions.length) {
             setMessages((m) => [...m, { role: 'assistant', content: 'No saved sessions.' }])
           } else {
             const lines = sessions.slice(0, 10).map((s) => {
               const date = new Date(s.updatedAt).toLocaleString()
               const msgs = s.uiMessages.filter((m) => m.role === 'user').length
-              return `  ${s.title ?? s.uiMessages.find(m => m.role === 'user')?.content?.split('\n')[0] ?? 'New conversation'}  ${date}  ${msgs} messages  ${s.cwd}`
+              return `  ${s.id}  ${s.title ?? s.uiMessages.find(m => m.role === 'user')?.content?.split('\n')[0] ?? 'New conversation'}  ${date}  ${msgs} messages  ${s.cwd}`
             })
-            setMessages((m) => [...m, { role: 'assistant', content: `Recent sessions:\n${lines.join('\n')}\n\nResume: deepseek --resume <id>\nExport: /sessions export <id> [json|md]` }])
+            setMessages((m) => [...m, { role: 'assistant', content: `Recent sessions in this project:\n${lines.join('\n')}\n\nResume: deepseek --resume <id>\nExport: /sessions export <id> [json|md]` }])
           }
           return
         }
@@ -2440,28 +2614,29 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             return
           }
           try {
-            const saved = await loadSession(sessionId, agent.getWorkingDirectory())
+            const saved = await loadSession(sessionId, projectRootRef.current)
             const source: SessionData = saved ?? {
               id: sessionId,
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
-              cwd: agent.getWorkingDirectory(),
+              cwd: projectRootRef.current,
               model: agent.model,
               provider: agent.provider,
-              language: language ?? null,
+              language: languageRef.current,
               activeAgent: agent.activeAgent,
               agentMessages: agent.getRawMessages(),
               uiMessages: messagesRef.current,
               filesModified: agent.getFilesModified(),
             }
+            if (!saved) await queueSessionCheckpoint(source)
             const branch = await createSessionBranch({
               ...source,
               agentMessages: agent.getRawMessages(),
               uiMessages: messagesRef.current,
-              cwd: agent.getWorkingDirectory(),
+              cwd: projectRootRef.current,
               model: agent.model,
               provider: agent.provider,
-              language: language ?? null,
+              language: languageRef.current,
               activeAgent: agent.activeAgent,
               filesModified: agent.getFilesModified(),
             }, cmd.title)
@@ -2553,6 +2728,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           return
         }
         case 'permissions': {
+          if (alternateScreen) { setPanel('permissions'); return }
           const { formatPermissionsReport } = await import('../permissions/index.js')
           const info = agent.getPermissionsInfo()
           setMessages((m) => [...m, { role: 'assistant', content: formatPermissionsReport(info) }])
@@ -2902,9 +3078,12 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
                 `Goal: ${goal.objective}`,
                 `Status: ${statusLine}`,
                 `Tokens: ${goal.tokensUsed}${budgetLine}`,
-                `Turns: ${goal.continuations}/${maxTurns}`,
+                `Continuations: ${goal.continuations}/${maxTurns}`,
                 '',
-                `Commands: /goal edit, /goal pause, /goal resume, /goal clear, /revise <new objective>`,
+                goal.status === 'active' ? '/goal pause · /goal edit · /goal clear'
+                  : goal.status === 'paused' || goal.status === 'blocked' ? '/goal resume · /goal edit · /goal clear'
+                  : goal.status === 'complete' ? '/goal <new objective> · /goal clear'
+                  : '/goal clear to start a new goal',
               ].join('\n') }])
             }
             return
@@ -2917,8 +3096,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               return
             }
             const maxContinuations = cmd.maxContinuations ?? agent.settings.goal?.maxContinuations
-            const newGoal = createGoal(cmd.objective, undefined, maxContinuations)
-            const injection = `Execute the following goal: "${cmd.objective}". When every part is achieved, call update_goal with status "complete" and completion_summary that explicitly says the whole goal is done and gives evidence for each part. A separate reviewer using the current model will check the claim; if it rejects completion, continue working. If you are stuck on the same blocker for 3 consecutive turns, call update_goal with status "blocked" and describe the blocker.`
+            createGoal(cmd.objective, undefined, maxContinuations)
+            const injection = `Execute the following goal: "${cmd.objective}". When every part is achieved, call update_goal with status "complete" and completion_summary that explicitly says the whole goal is done and gives evidence for each part. A separate reviewer using the current model will check the claim; if it rejects completion, continue working. Report each stuck turn once with update_goal status "blocked" and describe the blocker. Three consecutive turns with the same blocker stop the goal.`
             await runWithPrompt(`/goal ${cmd.objective}`, injection, interactionMode, images, acceptedObjectiveEpoch)
             return
           }
@@ -2933,7 +3112,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           }
 
           if (cmd.action === 'pause') {
-            if (!goal) {
+            if (goal?.status !== 'active') {
               setMessages((m) => [...m, { role: 'assistant', content: 'No active goal to pause.' }])
             } else {
               if (goalContinuationTimerRef.current) {
@@ -2941,6 +3120,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
                 goalContinuationTimerRef.current = null
               }
               updateGoal({ status: 'paused', updatedAt: new Date().toISOString() })
+              setQueuedMessages(dropGoalContinuations)
+              await saveGoalChange()
               setMessages((m) => [...m, { role: 'assistant', content: `Goal paused: "${goal.objective}"` }])
             }
             return
@@ -2949,10 +3130,12 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           if (cmd.action === 'resume') {
             if (!goal) {
               setMessages((m) => [...m, { role: 'assistant', content: 'No goal to resume.' }])
+            } else if (goal.status === 'active') {
+              setMessages(m => [...m, { role: 'assistant', content: 'Goal is already active.' }])
             } else if (goal.status === 'complete') {
               setMessages((m) => [...m, { role: 'assistant', content: 'Goal is already complete. Use /goal <new objective> to set a new one.' }])
             } else if (goal.status === 'budget_limited' || goal.status === 'usage_limited') {
-              setMessages((m) => [...m, { role: 'assistant', content: `Goal is ${goal.status}. Use /goal <new objective> to set a new goal.` }])
+              setMessages((m) => [...m, { role: 'assistant', content: `Goal is ${goal.status}. Use /goal clear before starting a new goal.` }])
             } else {
               // Enforce the same limits as automatic continuation before resuming.
               const maxTurns = goal.maxContinuations ?? GOAL_MAX_CONTINUATIONS
@@ -2968,26 +3151,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               }
 
               const resumed = resumeGoal()
-              // Increment continuations so the displayed turn matches the scheduled turn.
-              updateGoal({ continuations: resumed.continuations + 1, updatedAt: new Date().toISOString() })
               const nextTurn = resumed.continuations + 1
               const prompt = buildContinuationPrompt(getGoal() ?? resumed, nextTurn)
               setMessages((m) => [...m, { role: 'assistant', content: `Goal resumed: "${resumed.objective}" (turn ${nextTurn}/${maxTurns})\n\nResuming...` }])
-              // Schedule continuation immediately
-              if (goalContinuationTimerRef.current) clearTimeout(goalContinuationTimerRef.current)
-              goalContinuationTimerRef.current = setTimeout(() => {
-                goalContinuationTimerRef.current = null
-                setQueuedMessages((q) => {
-                  const next = enqueue(q, { text: prompt })
-                  if (q.length === 0 && next.length > 0 && !queuedSubmitTimerRef.current) {
-                    queuedSubmitTimerRef.current = setTimeout(() => {
-                      queuedSubmitTimerRef.current = null
-                      void handleSubmitRef.current!(next[0]!.text, next[0]!.images)
-                    }, 0)
-                  }
-                  return next
-                })
-              }, 200)
+              scheduleGoalContinuation(prompt, acceptedObjectiveEpoch)
             }
             return
           }
@@ -3001,6 +3168,8 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
                 goalContinuationTimerRef.current = null
               }
               setGoal(null)
+              setQueuedMessages(dropGoalContinuations)
+              await saveGoalChange()
               setMessages((m) => [...m, { role: 'assistant', content: 'Goal cleared.' }])
             }
             return
@@ -3085,7 +3254,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           }
           const { resolve: resolvePath } = await import('path')
           const { statSync } = await import('fs')
-          const target = resolvePath(cmd.path.replace(/^~/, process.env.HOME ?? ''))
+          const target = resolvePath(agent.getWorkingDirectory(), cmd.path.replace(/^~/, process.env.HOME ?? ''))
           try {
             const s = statSync(target)
             if (!s.isDirectory()) {
@@ -3098,14 +3267,25 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           }
           try {
             await agent.setWorkingDirectory(target, true)
+            currentFolderForChat.current = null
+            projectRootRef.current = target
             await refreshWorkflowCommands(target)
             await refreshCustomCommands(target)
-            projectRootRef.current = target
+            const settings = agent.settings
+            setInteractionMode(settings.interaction?.defaultMode ?? DEFAULT_MODE)
+            setInterfaceSettings(settings.interface ?? {})
+            setVimEnabled(settings.interface?.vim ?? false)
+            setTheme(settings.interface?.theme ?? 'dark')
+            agent.setLanguage(settings.interface?.language)
+            setCurrentLanguage(settings.interface?.language ?? null)
+            agent.setPromptRefinerEnabled(settings.promptRefiner?.enabled ?? false)
+            setActiveAgent(agent.activeAgent)
+            setActiveAgentColor(undefined)
           } catch (error) {
             setMessages(m => [...m, { role: 'assistant', content: `✗ Cannot change directory: ${(error as Error).message}` }])
             return
           }
-          setMessages(m => [...m, { role: 'assistant', content: `cwd: ${target}` }])
+          setMessages(m => [...m, { role: 'assistant', content: `cwd: ${target}\nModel context restarted. Earlier messages remain visible.` }])
           return
         }
         case 'worktree': {
@@ -3144,8 +3324,9 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           } else if (cmd.action === 'exit') {
             setIsLoading(true)
             try {
-              const result = await exitWorktree(projectRoot, cmd.keep)
+              const result = await exitWorktree(projectRoot, cmd.keep, sessionId)
               await agent.setWorkingDirectory(projectRoot)
+              currentFolderForChat.current = null
               await refreshWorkflowCommands(projectRoot)
               await refreshCustomCommands(projectRoot)
               setMessages(m => [...m, { role: 'assistant', content: result }])
@@ -3172,9 +3353,12 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           } else if (cmd.action === 'status') {
             setIsLoading(true)
             try {
-              const active = await getActiveWorktree(projectRoot)
+              const active = await getActiveWorktree(projectRoot, sessionId)
               if (!active) {
-                setMessages(m => [...m, { role: 'assistant', content: 'No active worktree.' }])
+                const content = currentFolderForChat.current === projectRoot && agent.settings.git?.worktree === 'ask'
+                  ? 'Using the current folder for this chat. Use /worktree create to isolate future requests.'
+                  : 'No active worktree.'
+                setMessages(m => [...m, { role: 'assistant', content }])
               } else {
                 setMessages(m => [...m, { role: 'assistant', content: `Active worktree: "${active.name}"\nPath: ${active.path}\nCreated: ${active.createdAt}` }])
               }
@@ -3227,7 +3411,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     }
 
     await runWithPrompt(text, text, interactionMode, images, acceptedObjectiveEpoch)
-  }, [agent, isLoading, onExit, runWithPrompt, runAgent, runBtw, interactionMode, focusedSubagent, handleQueue, sessionId, language, cancelConfirmations, cancelQueuedSubmit, planApprovalState])
+  }, [agent, alternateScreen, scheduleGoalContinuation, isLoading, onExit, setupIgnoreFile, runWithPrompt, runAgent, runBtw, interactionMode, focusedSubagent, handleQueue, sessionId, language, cancelConfirmations, cancelQueuedSubmit, planApprovalState])
 
   // Keep ref in sync so the init effect always calls the latest handleSubmit
   handleSubmitRef.current = handleSubmit
@@ -3250,16 +3434,39 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     return path
   }, [agent])
 
+  const shellPopup = toolPermissionState?.request.toolName === 'shell' &&
+    ['permission', 'agent_config', 'risk'].includes(toolPermissionState.request.reason) &&
+    typeof (toolPermissionState.request.args as { command?: unknown }).command === 'string' &&
+    !btw && !showModelSelector && !showEffortSelector && !askUserState && !workflowMonitor &&
+    !showMobileQR && !diffDialog && !agentsOpen && !panel && !mcpElicitationState && !planApprovalState && !confirmState
+  const permissionFocused = shellPopup && permissionView !== 'compact'
   const anotherPromptActive = Boolean(btw || showModelSelector || showEffortSelector || askUserState || toolPermissionState || planApprovalState || confirmState)
+  const chatActions = !anotherPromptActive && !diffDialog
+  const sidebarAvailable = chatRail > 0 && chatActions && !mcpElicitationState && !activityOpen &&
+    !searchingTranscript && !focusedSubagent && !agentsOpen && !showMobileQR && !workflowMonitor && !panel
+  const sidebarFocused = sidebarAvailable && chatsFocused
+  useLayoutEffect(() => {
+    if (!sidebarAvailable) setChatsFocused(false)
+  }, [sidebarAvailable])
+  const openChats = () => chatRail ? setChatsFocused(true) : setAgentsOpen(true)
   const showMcpElicitationPrompt = Boolean(mcpElicitationState && !anotherPromptActive)
   useLayoutEffect(() => {
     if (!showMcpElicitationPrompt) return
     return bindMcpElicitationInput(internal_eventEmitter, mcpElicitationInputRef)
   }, [internal_eventEmitter, showMcpElicitationPrompt])
-  useLayoutEffect(() => {
-    if (!anotherPromptActive) return
+  const suspendCoveredScreen = anotherPromptActive && !shellPopup
+  // Suspend the previous screen before the incoming prompt registers its layout effects.
+  useInsertionEffect(() => {
+    if (!suspendCoveredScreen) return
     return suspendInputListeners(internal_eventEmitter)
-  }, [anotherPromptActive, internal_eventEmitter])
+  }, [suspendCoveredScreen, internal_eventEmitter])
+  useInput((_input, key, event) => {
+    if (!sidebarFocused && key.escape && changesExpanded && !inputHasDraft && !suggestionsOpen && !isLoading) {
+      event.stopImmediatePropagation()
+      setChangesExpanded(false)
+    }
+  }, { isActive: !anotherPromptActive && !activityOpen && !searchingTranscript && !diffDialog && !agentsOpen && !panel })
+
   const mcpElicitationPrompt = mcpElicitationState ? (
     <Activity mode={showMcpElicitationPrompt ? 'visible' : 'hidden'}>
       <McpElicitationPrompt
@@ -3273,26 +3480,48 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       />
     </Activity>
   ) : null
-  const priorityPrompt = <>
-    {mcpElicitationPrompt}
-    {btw ? (
-    <BtwSideQuestion btw={btw} theme={theme} onDismiss={() => { btwAbortRef.current?.abort(); setBtw(null) }} />
-  ) : showModelSelector ? (
+  const modelPicker = showModelSelector && (
     <ModelSelector
       currentModel={agent.model}
+      initialFocus={modelFocus}
       models={availableModels}
       descriptions={modelDescriptions}
-      columns={process.stdout.columns ?? 80}
-      getContextLimit={(model) => agent.getKnownModelContextLimit(model)}
-      acceptsImages={(model) => agent.modelAcceptsImages(model)}
-      onSelect={(m) => {
-        agent.setModel(m)
-        setMessages((prev) => [...prev, { role: 'assistant', content: `Model switched to ${m}` }])
+      getContextLimit={model => agent.getKnownModelContextLimit(model)}
+      acceptsImages={model => agent.modelAcceptsImages(model)}
+      onResearch={model => {
+        setModelFocus(model)
+        setShowModelSelector(false)
+        setConfirmState({
+          message: `Look up "${model}"? This sends the ID to DuckDuckGo and your provider. It may cost tokens outside the chat total.`,
+          resolve: async approved => {
+            if (!approved) { setShowModelSelector(true); return }
+            setIsLoading(true)
+            try {
+              const result = await agent.generateDescriptions([model])
+              const description = Object.hasOwn(result, model) ? result[model] : undefined
+              setModelDescriptions(previous => ({ ...previous, [model]: description || 'No verified description found' }))
+            } catch {
+              setModelDescriptions(previous => ({ ...previous, [model]: 'Lookup failed. Reopen /model to retry.' }))
+            } finally {
+              setIsLoading(false)
+              setShowModelSelector(true)
+            }
+          },
+        })
+      }}
+      onSelect={model => {
+        agent.setModel(model)
+        setMessages(prev => [...prev, { role: 'assistant', content: `Model switched to ${model}` }])
         setShowModelSelector(false)
       }}
       onCancel={() => setShowModelSelector(false)}
     />
-  ) : showEffortSelector ? (
+  )
+  const priorityPrompt = (anotherPromptActive || showMcpElicitationPrompt) && <>
+    {mcpElicitationPrompt}
+    {btw ? (
+    <BtwSideQuestion btw={btw} theme={theme} onDismiss={() => { btwAbortRef.current?.abort(); setBtw(null) }} />
+  ) : showModelSelector ? modelPicker : showEffortSelector ? (
     <EffortSelector
       currentLevel={agent.effortLevel}
       onSelect={(level) => {
@@ -3327,7 +3556,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     />
   ) : confirmState ? (
     <ConfirmPrompt
-      message={confirmState.message}
+      request={confirmState}
       onConfirm={handleConfirm}
     />
   ) : null}
@@ -3367,7 +3596,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     )
   }
 
-  if (diffDialog) {
+  if (diffDialog && (!alternateScreen || priorityPrompt)) {
     return (
       <ThemeProvider value={theme}>
         <Activity mode={priorityPrompt ? 'hidden' : 'visible'}>
@@ -3378,6 +3607,35 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     )
   }
 
+  const pendingChatInput = () => queueRef.current.length || scheduledQueuedInputRef.current
+    ? 'Finish the current turn'
+    : inputHasDraft || composerMemory.current.current?.cursor.text || composerMemory.current.current?.images.length || composerMemory.current.saved
+      ? 'Finish your draft first' : undefined
+
+  const switchChat = async (session: SessionData | null) => {
+    if (!onSwitchSession || switchingRef.current || pendingChatInput()) return
+    switchingRef.current = true
+    try {
+      const next = onSwitchSession(session, projectRootRef.current)
+      if (next && typeof next.then === 'function') {
+        setSwitching(true)
+        await next
+      }
+    } catch (error) {
+      setAgentsOpen(false)
+      setChatsFocused(false)
+      const message = previewLine((error as Error).message)
+      if (restoreFailure) setRestoreFailure(message)
+      else setMessages(items => [...items, { role: 'assistant', content: `Could not open chat. ${message} Your current chat is still open.` }])
+    } finally {
+      switchingRef.current = false
+      setSwitching(false)
+    }
+  }
+
+  if (switching || restoring) return <Text dimColor>Opening chat…</Text>
+  if (restoreFailure) return <SessionFailure message={restoreFailure} onNew={onSwitchSession ? () => void switchChat(null) : undefined} onExit={onExit} />
+
   if (agentsOpen) {
     const now = new Date().toISOString()
     const live: SessionData = {
@@ -3385,7 +3643,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
       title: sessionTitleRef.current ?? undefined,
       createdAt: initialSession?.createdAt ?? now,
       updatedAt: now,
-      cwd: agent.getWorkingDirectory(),
+      cwd: projectRootRef.current,
       model: agent.model,
       provider: agent.provider,
       language: currentLanguage,
@@ -3404,11 +3662,12 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
         <Activity mode={priorityPrompt ? 'hidden' : 'visible'}>
           <AgentsOverview
             current={{ session: live, status }}
+            blocked={pendingChatInput()}
             listSaved={() => listSessions()}
             theme={theme}
             onClose={() => setAgentsOpen(false)}
-            onOpen={session => onSwitchSession?.(session)}
-            onNew={() => onSwitchSession?.(null)}
+            onOpen={session => void switchChat(session)}
+            onNew={() => void switchChat(null)}
             onRename={async (session, title) => {
               if (session.id === sessionId) {
                 sessionTitleRef.current = title
@@ -3424,11 +3683,48 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     )
   }
 
-  if (showConfigMenu) {
+  if (panel === 'permissions' || panel === 'help') {
+    return (
+      <ThemeProvider value={theme}>
+        <Activity mode={priorityPrompt ? 'hidden' : 'visible'}>
+          {panel === 'help' ? <CommandHelp
+            onClose={() => setPanel(null)}
+            onInsert={command => {
+              const text = command + ' '
+              const memory = composerMemory.current
+              if (!memory.current?.cursor.text && !memory.current?.images.length) {
+                memory.current = { cursor: Cursor.fromText(text, windowColumns, text.length), images: [], texts: [] }
+              }
+              setPanel(null)
+            }}
+          /> : <PermissionMenu
+            info={{ ...agent.getPermissionsInfo(), mode: interactionMode }}
+            onClose={() => setPanel(null)}
+            onConfig={() => setPanel('rules')}
+            onMode={mode => {
+              if (mode === 'plan' && interactionMode !== 'plan') planReturnModeRef.current = interactionMode === 'auto' ? 'auto' : 'build'
+              setInteractionMode(mode)
+              setPanel(null)
+            }}
+          />}
+        </Activity>
+        {priorityPrompt}
+      </ThemeProvider>
+    )
+  }
+
+  if (panel === 'config' || panel === 'rules') {
     return (
       <ThemeProvider value={theme}>
         <Activity mode={priorityPrompt ? 'hidden' : 'visible'}>
           <ConfigMenu
+            initialCategory={panel === 'rules' ? 'permissions' : undefined}
+            cwd={agent.getWorkingDirectory()}
+            onClearMemory={async () => {
+              const memory = agent.orchestrator.memory
+              if (!memory.isEnabled()) throw new Error('Memory is disabled')
+              await memory.clear()
+            }}
             currentTheme={theme}
             currentLanguage={currentLanguage}
             enchantEnabled={agent.promptRefinerEnabled}
@@ -3459,7 +3755,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               const info = agent.getPermissionsInfo()
               return `${info.mode} · allow ${info.permissions?.allow?.length ?? 0} · deny ${info.permissions?.deny?.length ?? 0} · session ${info.sessionApproved.length}`
             }}
-            onClose={() => setShowConfigMenu(false)}
+            onClose={() => setPanel(null)}
             onThemeChange={onThemeChange}
           />
         </Activity>
@@ -3468,14 +3764,29 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
     )
   }
 
-  const termRows = process.stdout.rows || 24
-  const termColumns = process.stdout.columns ?? 80
+  const shellPrompt = shellPopup && toolPermissionState ? (
+    <ShellPermission key={permissionId} request={toolPermissionState.request} cwd={agent.getWorkingDirectory()}
+      columns={termColumns} rows={termRows} fullscreen={alternateScreen} view={permissionView}
+      setView={setPermissionView} onDecide={handleToolPermission} />
+  ) : null
+  const overlayReview = alternateScreen && permissionView === 'review'
   const largerPromptActive = Boolean(showModelSelector || showEffortSelector || askUserState || toolPermissionState || planApprovalState || confirmState || mcpElicitationState)
   const activityCount = countActiveActivities(subagentsRef.current.agents, activeWorkflowRuns)
   const activityAvailable = hasActivityToOpen(subagentsRef.current.agents, activeWorkflowRuns)
   const focusedAgent = focusedSubagent ? subagentsRef.current.agents.find(a => a.id === focusedSubagent.id) ?? null : null
+  const bindings = resolveKeybindings(interfaceSettings.keybindings ?? initialSettings?.keybindings)
+  const visibleMessages = focusedSubagent ? (focusedAgent?.messages ?? [])
+    : interfaceSettings.showThoughts === false ? messages.filter(message => message.role !== 'thinking') : messages
+  const userQueue = dropGoalContinuations(queuedMessages)
+  const chatStatus = liveStatus({
+    loading: isLoading,
+    waitingOnUser: Boolean(toolPermissionState || askUserState || mcpElicitationState || planApprovalState || confirmState),
+    subagents: subagentsRef.current.agents.map(subagent => subagent.status),
+  })
+  const switchBlock = () => !sidebarAvailable ? 'Return to chat first'
+    : chatStatus !== 'ready' || queuedMessages.length ? 'Finish the current turn'
+    : pendingChatInput()
   const emptySessionActive = !focusedSubagent && !isLoading && !streamText && !thinkingText && !toolStatus && !btw && queuedMessages.length === 0 && !largerPromptActive
-  const showAnimatedHome = alternateScreen && messages.length === 0 && emptySessionActive && !inputHasDraft && canShowHomeAnimation(termColumns, termRows)
 
   // Fullscreen has no native scrollback: the root is pinned to exactly termRows
   // and the transcript lives in a ScrollBox that keeps itself pinned to the
@@ -3488,24 +3799,55 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
 
   return (
     <ThemeProvider value={theme}>
-    <Box flexDirection="column" width="100%" height={alternateScreen ? termRows : undefined}>
+    <Box flexDirection="row" width="100%" height={alternateScreen ? termRows : undefined}>
+    {(!diffDialog || diffWidth > 0) && <>
+    {chatRail > 0 && onSwitchSession && (
+      <ConversationSidebar width={chatRail} rows={termRows} currentId={sessionId ?? 'current'}
+        title={sessionTitleRef.current || messages.find(message => message.role === 'user')?.content}
+        cwd={projectRootRef.current} status={chatStatus} focused={sidebarFocused} blocked={switchBlock}
+        onBlur={() => setChatsFocused(false)} onAll={() => setAgentsOpen(true)} onSwitch={switchChat} />
+    )}
+    <TerminalSizeContext.Provider value={chatSize}>
+    <Box flexDirection="column" width={chatRail || diffWidth ? termColumns : '100%'} height={alternateScreen ? termRows : undefined}
+      onClick={sidebarFocused ? () => setChatsFocused(false) : undefined}>
       <Box flexDirection="row" flexGrow={1}>
       <TranscriptArea flexGrow={1} {...transcriptProps}>
         <Box flexDirection="column" flexGrow={alternateScreen ? 1 : 0}>
           <MessageList
-            messages={focusedSubagent
-              ? (focusedAgent?.messages ?? [])
-              : interfaceSettings.showThoughts === false ? messages.filter(message => message.role !== 'thinking') : messages}
+            cwd={agent.getWorkingDirectory()}
+            columns={termColumns}
+            actionsFocusable={!diffDialog && !sidebarFocused && !inputHasDraft && !largerPromptActive && !activityOpen}
+            messages={visibleMessages}
+            sessionTitle={sessionTitleRef.current}
+            changesExpanded={changesExpanded}
+            onChangesExpandedChange={setChangesExpanded}
+            onCopyReply={async content => {
+              const raw = await setClipboard(content)
+              if (raw) process.stdout.write(raw)
+            }}
+            onOpenFile={workspaceTrusted ? async path => {
+              try {
+                const editor = process.env.VISUAL || process.env.EDITOR
+                if (!editor) throw new Error('Set $VISUAL or $EDITOR to open a file.')
+                const root = realpathSync(agent.getWorkingDirectory())
+                const target = realpathSync(resolve(root, path))
+                const local = relative(root, target)
+                if (local.startsWith('..') || isAbsolute(local)) throw new Error('File outside this workspace.')
+                await withInkPaused(() => execa(editor, [target], { stdio: 'inherit' }).then(() => undefined))
+              } catch (error) {
+                setMessages(m => [...m, { role: 'assistant', content: 'Editor error: ' + (error as Error).message }])
+              }
+            } : undefined}
             streamText={focusedSubagent ? '' : streamText}
+            assistantWorking={!focusedSubagent && isLoading && turnStartedAtRef.current !== null}
             reducedMotion={interfaceSettings.reducedMotion === true}
             thinkingText={focusedSubagent ? '' : (interfaceSettings.showThoughts === false ? '' : thinkingText)}
             streamRole={streamRole}
             liveTool={focusedSubagent ? null : toolStatus}
+            approvalFor={toolPermissionState?.request.toolName}
             theme={theme}
             activeAgent={focusedSubagent ? (focusedSubagent.agentName ?? 'subagent') : activeAgent}
-            headerProvider={agent.provider ?? headerProvider}
             headerAgent={focusedSubagent ? '@' + (focusedSubagent.agentName ?? 'subagent') : headerAgent}
-            showHeaderMascot={!showAnimatedHome}
             showToolCalls={interfaceSettings.showToolCalls}
             showDiffs={interfaceSettings.showDiffs}
             showWordDiff={featureFlags.wordDiff}
@@ -3516,7 +3858,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           />
           {alternateScreen && messages.length === 0 && (
             <EmptySessionScreen
-              active={emptySessionActive}
+              active={emptySessionActive && !suggestionsOpen}
+              mode={interactionMode}
+              modeKey={bindings.cycleMode[0]}
+              onResumeLast={lastSession && onSwitchSession && chatStatus === 'ready' && !pendingChatInput() ? () => void switchChat(lastSession) : undefined}
               draftActive={inputHasDraft}
               reducedMotion={interfaceSettings.reducedMotion === true}
               columns={termColumns}
@@ -3529,14 +3874,10 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
               {`  ◌ ${focusedAgent.lastToolInfo ? `⚙ ${focusedAgent.lastToolInfo} · ` : ''}${focusedAgent.toolCount} tools${focusedAgent.tokens != null ? ` · ↓ ${focusedAgent.tokens >= 1000 ? `${(focusedAgent.tokens / 1000).toFixed(1)}k` : focusedAgent.tokens} tok` : ''}`}
             </Text>
           )}
-          {!focusedSubagent && isLoading && (interfaceSettings.reducedMotion
-            ? <Text dimColor>{agentPhase === 'refining' ? 'Refining…' : 'Working…'}</Text>
-            : <LoadingSpinner toolCallCount={toolCallCount} phase={agentPhase} activeTool={toolStatus && !toolStatus.done ? toolStatus.name : null} />)}
           {btw && <BtwSideQuestion btw={btw} theme={theme} onDismiss={() => { btwAbortRef.current?.abort(); setBtw(null) }} />}
-          {queuedMessages.length > 0 && <QueuedMessagesList messages={queuedMessages} />}
         </Box>
       </TranscriptArea>
-      {alternateScreen && (
+      {alternateScreen && !diffDialog && (
         <Scrollbar
           target={transcriptRef}
           revision={`${messages.length}:${streamText.length}:${thinkingText.length}:${toolCallCount}:${queuedMessages.length}`}
@@ -3546,26 +3887,18 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
 
       {/* Footer */}
       <Box flexDirection="column" flexShrink={0}>
-        {!focusedSubagent && <TodoPanel />}
+        {alternateScreen && !diffDialog && !largerPromptActive && <FollowTranscript target={transcriptRef} count={visibleMessages.length} shortcut={bindings.followTranscript[0]} />}
+        {!focusedSubagent && isLoading && !largerPromptActive && (
+          <LoadingSpinner toolCallCount={toolCallCount} phase={agentPhase} activeTool={toolStatus && !toolStatus.done ? toolStatus.name : null}
+            reducedMotion={interfaceSettings.reducedMotion} abortKey={bindings.abort[0]} startedAt={turnStartedAtRef.current} />
+        )}
+        {!focusedSubagent && (!largerPromptActive || termRows >= 24) && <TodoPanel />}
+        {searchingTranscript && !diffDialog && !largerPromptActive && !btw && <TranscriptSearch messages={visibleMessages} onClose={() => setSearchingTranscript(false)} />}
         {mcpElicitationPrompt}
+        {!overlayReview && shellPrompt}
         {btw ? (
           <Text dimColor>{isLoading ? 'The main agent is still working.' : 'Side question active.'}</Text>
-        ) : showModelSelector ? (
-          <ModelSelector
-            currentModel={agent.model}
-            models={availableModels}
-            descriptions={modelDescriptions}
-            columns={process.stdout.columns ?? 80}
-            getContextLimit={(model) => agent.getKnownModelContextLimit(model)}
-            acceptsImages={(model) => agent.modelAcceptsImages(model)}
-            onSelect={(m) => {
-              agent.setModel(m)
-              setMessages((prev) => [...prev, { role: 'assistant', content: `Model switched to ${m}` }])
-              setShowModelSelector(false)
-            }}
-            onCancel={() => setShowModelSelector(false)}
-          />
-        ) : showEffortSelector ? (
+        ) : showModelSelector ? modelPicker : showEffortSelector ? (
           <EffortSelector
             currentLevel={agent.effortLevel}
             onSelect={(level) => {
@@ -3586,7 +3919,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             onSubmit={(answers) => askUserState.resolve(answers)}
             onCancel={() => askUserState.resolve(null)}
           />
-        ) : toolPermissionState ? (
+        ) : toolPermissionState && !shellPopup ? (
           <ToolPermissionPrompt
             request={toolPermissionState.request}
             onDecide={handleToolPermission}
@@ -3600,7 +3933,7 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           />
         ) : confirmState ? (
           <ConfirmPrompt
-            message={confirmState.message}
+            request={confirmState}
             onConfirm={handleConfirm}
           />
         ) : !mcpElicitationState ? (
@@ -3609,21 +3942,32 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             isLoading={isLoading}
             toolCallCount={toolCallCount}
             onAbort={handleAbort}
+            onSearchTranscript={shellPopup ? undefined : () => setSearchingTranscript(true)}
+            onFollowTranscript={() => transcriptRef.current?.scrollToBottom()}
+            memory={composerMemory.current}
+            queue={focusedSubagent ? [] : userQueue}
+            onTakeQueued={takeQueuedMessage}
             onQueue={focusedSubagent ? (t, queuedImages) => void handleSubmit(t, queuedImages) : handleQueue}
             phase={agentPhase}
             contextPct={contextPct}
             agentLabel={focusedSubagent ? '@' + (focusedSubagent.agentName ?? 'subagent') : (activeAgent ?? 'deepseek')}
             agentColor={activeAgentColor}
             interactionMode={interactionMode}
-            onModeChange={handleModeChange}
+            onModeChange={shellPopup ? undefined : handleModeChange}
             sessionId={sessionId}
             vimEnabled={vimEnabled}
             workingDirectory={agent.getWorkingDirectory()}
             fuzzyFileSearch={featureFlags.fuzzyFileSearch}
-            activityAvailable={activityAvailable}
+            activityAvailable={!shellPopup && activityAvailable}
             onActivityOpen={() => setActivityOpen(true)}
-            onAgentsOpen={focusedSubagent || !onSwitchSession ? undefined : () => setAgentsOpen(true)}
-            isActive={!activityOpen}
+            onAgentsOpen={shellPopup || focusedSubagent || !onSwitchSession ? undefined : openChats}
+            isActive={!diffDialog && !sidebarFocused && !activityOpen && !searchingTranscript && !permissionFocused}
+            suppressSuggestions={Boolean(shellPopup)}
+            commandMenuOpenRequest={commandMenuOpenRequest}
+            shortcutRequest={shortcutRequest}
+            commandMenuCloseRequest={commandMenuCloseRequest}
+            onSuggestionsOpenChange={setSuggestionsOpen}
+            onLatestDiff={openLatestDiff}
             onExit={onExit}
             placeholderOverride={focusedSubagent ? `Message @${focusedSubagent.agentName ?? 'subagent'}…` : undefined}
             keybindings={interfaceSettings.keybindings ?? initialSettings?.keybindings}
@@ -3636,9 +3980,31 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
           />
         ) : null}
         {fullMode && <FullModeBar theme={theme} />}
-        <StatusBar tokenCount={tokenCount} model={agent.model} activeAgent={activeAgent} provider={agent.provider} contextPct={contextPct} interactionMode={interactionMode} theme={theme} items={interfaceSettings.statusBar} narrowPriority={interfaceSettings.narrowPriority} compactBadge={compactBadge} activityCount={activityCount} agentsHint={Boolean(onSwitchSession) && !focusedSubagent} browser={browserStatus} />
-        {!btw && !showModelSelector && !showEffortSelector && !askUserState && !toolPermissionState && !planApprovalState && !confirmState && !mcpElicitationState && (
+        <StatusBar
+          onModeChange={chatActions && !isLoading ? () => setPanel('permissions') : undefined}
+          onModelOpen={chatActions && !isLoading ? () => void handleSubmit('/model') : undefined}
+          onContextOpen={chatActions && !isLoading ? () => void handleSubmit('/context') : undefined}
+          onChangesCollapse={changesExpanded && chatActions && !inputHasDraft && !isLoading ? () => setChangesExpanded(false) : undefined}
+          onBranchOpen={chatActions && !isLoading && workspaceTrusted ? async () => {
+            const result = await execa('git', ['--no-optional-locks', 'status', '--short', '--branch'], {
+              cwd: agent.getWorkingDirectory(), reject: false, env: { GIT_TERMINAL_PROMPT: '0' },
+            })
+            setMessages(prev => [...prev, { role: 'terminal', content: result.stdout || result.stderr || 'No Git status available.' }])
+          } : undefined}
+          onCommandsOpen={chatActions && !inputHasDraft ? () => openCommands(n => n + 1) : undefined}
+          onShortcutsOpen={chatActions && !inputHasDraft && !isLoading && !vimEnabled ? () => openShortcuts(n => n + 1) : undefined}
+          onSuggestionsClose={() => closeCommands(n => n + 1)}
+          suggestionsOpen={suggestionsOpen}
+          onPermissionFocus={shellPopup ? () => setPermissionView(permissionFocused ? 'compact' : 'review') : undefined}
+          permissionFocused={permissionFocused}
+          onActivityOpen={activityAvailable && chatActions ? () => setActivityOpen(true) : undefined}
+          onAgentsOpen={!chatRail && !inputHasDraft && chatActions && onSwitchSession && !focusedSubagent ? openChats : undefined}
+          cwd={agent.getWorkingDirectory()} tokenCount={tokenCount} model={agent.model} activeAgent={activeAgent} provider={agent.provider} contextPct={contextPct} interactionMode={interactionMode} theme={theme} items={interfaceSettings.statusBar} narrowPriority={interfaceSettings.narrowPriority} compactBadge={compactBadge} activityCount={activityCount} agentsHint={Boolean(onSwitchSession) && !focusedSubagent} browser={browserStatus} />
+      </Box>
+        {(activityOpen || !alternateScreen || taskDecorations.size > 0) && !diffDialog && !btw && !showModelSelector && !showEffortSelector && !askUserState && !toolPermissionState && !planApprovalState && !confirmState && !mcpElicitationState && (
+          <Box flexDirection="column" {...(activityOpen && alternateScreen ? { position: 'absolute', width: '100%', height: '100%', top: 0, left: 0, opaque: true } : {})}>
           <ActivityFooter
+            viewport={alternateScreen ? { columns: termColumns, rows: termRows, cwd: agent.getWorkingDirectory() } : undefined}
             agents={subagentsRef.current.agents}
             workflows={activeWorkflowRuns}
             open={activityOpen}
@@ -3656,28 +4022,59 @@ export function App({ initialAgent, initialMessage, theme: initialTheme, provide
             theme={theme}
             mainLabel={activeAgent ?? 'main'}
           />
+          </Box>
         )}
+      {overlayReview && shellPrompt}
+    </Box>
+    </TerminalSizeContext.Provider>
+    {/* A click behind the review returns to chat without firing the covered action. */}
+    {diffDialog && <Box position="absolute" left={0} top={0} width={windowColumns - diffWidth}
+      height={termRows} onClick={() => setDiffDialog(null)} />}
+    </>}
+    {diffDialog && (
+      <Box width={diffWidth || windowColumns} height={termRows} flexShrink={0} flexDirection="column"
+        borderStyle={diffWidth ? 'single' : undefined} borderColor={colors.rule}
+        borderTop={false} borderRight={false} borderBottom={false}>
+        <TerminalSizeContext.Provider value={{ columns: diffWidth ? diffWidth - 1 : windowColumns, rows: termRows }}>
+          <DiffDialog {...diffDialog} theme={theme} onClose={() => setDiffDialog(null)}
+            split={diffWidth > 0}
+            onToggleSize={canSplit ? () => setDiffDialog({ ...diffDialog, expanded: !diffDialog.expanded }) : undefined} />
+        </TerminalSizeContext.Provider>
       </Box>
+    )}
     </Box>
     </ThemeProvider>
   )
 }
 
-/** Inline warning box asking for a y/n confirmation; n, Esc and Ctrl+C all decline. */
-function ConfirmPrompt({ message, onConfirm }: { message: string; onConfirm: (yes: boolean) => void }) {
+function ConfirmPrompt({ request, onConfirm }: { request: ConfirmState; onConfirm: (answer: ConfirmAnswer) => void }) {
   const colors = useThemeColors()
   useInput((input: string, key: Key) => {
-    if (key.ctrl && input === 'c') { onConfirm(false); return }
-    if (input === 'y') onConfirm(true)
-    else if (input === 'n' || key.escape) onConfirm(false)
+    if (key.isPasted) return
+    if (key.escape || (key.ctrl && input === 'c')) { onConfirm(null); return }
+    if (key.ctrl || key.meta) return
+    if (input.toLowerCase() === 'y') onConfirm(true)
+    else if (input.toLowerCase() === 'n') onConfirm(false)
+    else if (input.toLowerCase() === 'c' && request.useCurrentForChat) onConfirm('chat')
   })
 
+  const worktree = request.kind === 'worktree'
+  const optional = request.kind === 'ignore'
+  const actions: [string, ConfirmAnswer][] = worktree
+    ? [['[y] isolate', true], ['[n] current folder once', false], ['[c] current for chat', 'chat'], ['[Esc] cancel', null]]
+    : [[optional ? '[y] write file' : '[y] confirm', true], [optional ? '[n/Esc] skip' : '[n/Esc] cancel', false]]
   return (
-    <Box flexDirection="column" marginTop={1} marginBottom={1}>
-      <Box border borderStyle="rounded" borderColor={colors.warning} paddingLeft={1} paddingRight={1}>
-        <Text color={colors.warning}>{'⚠ ' + message}</Text>
+    <Box flexDirection="column" marginY={1}>
+      <Box border borderStyle="rounded" borderColor={colors.rule} paddingX={1}>
+        <Text color={worktree || optional ? colors.text : colors.warning}>{request.message}</Text>
       </Box>
-      <Text color={colors.textDim}>{'  [y] confirm  [n/Esc] cancel'}</Text>
+      <Box paddingX={2} gap={2} flexWrap="wrap">
+        {actions.map(([label, answer]) => (
+          <ActionBox key={label} onClick={event => { if (!event.cellIsBlank) onConfirm(answer) }}>
+            <Text color={colors.primary}>{label}</Text>
+          </ActionBox>
+        ))}
+      </Box>
     </Box>
   )
 }
@@ -3730,6 +4127,10 @@ export function permissionOptions(request: ToolPermissionRequest) {
       { key: '3', label: 'Always allow this exact script', result: 'always' as ToolPermissionResult },
       { key: '4', label: 'Deny', result: 'deny' as ToolPermissionResult },
     ]
+  }
+  if (request.toolName === 'shell' && ['permission', 'agent_config', 'risk'].includes(request.reason) &&
+    typeof (request.args as { command?: unknown }).command === 'string') {
+    return shellChoices(request).map((choice, i) => ({ ...choice, key: String(i + 1) }))
   }
   if (requiresOneCallRiskApproval(request)) {
     return [
@@ -3802,31 +4203,65 @@ export function ToolPermissionPrompt({
 }) {
   const colors = useThemeColors()
   const [selected, setSelected] = useState(0)
-  const [showWorkflowCode, setShowWorkflowCode] = useState(false)
+  const [details, setDetails] = useState(false)
+  const size = useContext(TerminalSizeContext)
+  const rows = size?.rows ?? process.stdout.rows ?? 24
+  const narrow = rows < 22 || (size?.columns ?? process.stdout.columns ?? 80) < 72
   const batchDetailsRef = useRef<ScrollBoxHandle | null>(null)
   const isBrowserBatch = request.toolName === 'browser' && (request.args as Record<string, unknown>).action === 'batch'
   const options = permissionOptions(request)
   const rejectKey = options.find(option => option.result === 'reject')?.key
 
   const choose = (option: typeof options[number]) => {
-    if (!('result' in option) || !option.result) { setShowWorkflowCode(value => !value); return }
+    if (!('result' in option) || !option.result) { setDetails(true); return }
     onDecide(option.result)
   }
 
   useInput((input: string, key: Key, event) => {
     if (key.ctrl && input === 'c') { onDecide('deny'); return }
-    if (isBrowserBatch && key.pageUp) { batchDetailsRef.current?.scrollBy(-3); event.stopImmediatePropagation(); return }
-    if (isBrowserBatch && key.pageDown) { batchDetailsRef.current?.scrollBy(3); event.stopImmediatePropagation(); return }
+    if (key.isPasted) return
+    if (key.escape) { onDecide('deny'); return }
+    if (input === 'v' || (details && key.return)) { setDetails(!details); return }
+    if (batchDetailsRef.current && key.pageUp) { batchDetailsRef.current?.scrollBy(-3); event.stopImmediatePropagation(); return }
+    if (batchDetailsRef.current && key.pageDown) { batchDetailsRef.current?.scrollBy(3); event.stopImmediatePropagation(); return }
+    if (details) {
+      if (key.upArrow || key.downArrow) batchDetailsRef.current?.scrollBy(key.upArrow ? -1 : 1)
+      return
+    }
     const option = options.find(option => option.key === input)
     if (option) { choose(option); return }
     if (key.upArrow) { setSelected((i) => (i - 1 + options.length) % options.length); return }
     if (key.downArrow) { setSelected((i) => (i + 1) % options.length); return }
     if (key.return) { choose(options[selected]!); return }
-    if (key.escape) { onDecide('deny'); return }
   })
 
-  const summary = toolPermissionSummary(request)
-  const reason = toolPermissionReason(request)
+  const summary = String(redactSecrets(toolPermissionSummary(request)))
+  const reason = String(redactSecrets(toolPermissionReason(request)))
+  if (details) {
+    const payload = JSON.stringify(redactSecrets(request.args), null, 2)
+    return <Box flexDirection="column" paddingX={1}>
+      <Text bold color={colors.primary} wrap="truncate-end">Review · {request.toolName}</Text>
+      <ScrollBox ref={batchDetailsRef} height={Math.max(1, Math.min(rows - 6, 22))} flexDirection="column">
+        <Text wrap="wrap">{reason + '\n' + payload}</Text>
+      </ScrollBox>
+      <Text color={colors.textDim}>↑↓ PgUp/Dn · v back · Esc deny</Text>
+    </Box>
+  }
+  if (narrow) {
+    return <Box flexDirection="column" paddingX={1}>
+      <Text bold color={colors.warning} wrap="truncate-end">Confirm · {request.toolName}</Text>
+      {isBrowserBatch && rows >= 14
+        ? <ScrollBox ref={batchDetailsRef} height={4} flexDirection="column">
+            {summary.split('\n').map((line, i) => <Text key={i}>{line}</Text>)}
+          </ScrollBox>
+        : <Text wrap="truncate-middle">{summary.replace(/\s+/g, ' ')}</Text>}
+      {rows >= 12 && <Text color={colors.warning} wrap="truncate-end">{reason}</Text>}
+      {options.map((option, index) => <Text key={option.key} color={index === selected ? colors.primary : colors.text} wrap="truncate-end">
+        {index === selected ? '› ' : '  '}[{option.key}] {option.label}
+      </Text>)}
+      <Text color={colors.textDim}>↑↓ · Enter · v details · Esc deny</Text>
+    </Box>
+  }
 
   return (
     <Box flexDirection="column" marginTop={1} marginBottom={1}>
@@ -3844,25 +4279,32 @@ export function ToolPermissionPrompt({
       </Box>
       <Box flexDirection="column" marginTop={1} marginLeft={2}>
         {options.map((opt, i) => (
-          <Box key={opt.key} flexDirection="row" gap={2}>
+          <ActionBox key={opt.key} flexDirection="row" gap={2} onClick={() => choose(opt)}>
             <Text color={i === selected ? colors.primary : colors.text}>
               {i === selected ? '❯' : ' '} [{opt.key}]
             </Text>
             <Text color={i === selected ? colors.primary : colors.textDim}>
               {opt.label}
             </Text>
-          </Box>
+          </ActionBox>
         ))}
       </Box>
-      {showWorkflowCode && request.reason === 'workflow' && (
-        <Box borderStyle="round" borderColor={colors.rule} paddingLeft={1} paddingRight={1} marginTop={1} flexDirection="column">
-          <Text color={colors.textDim}>workflow.js</Text>
-          <Text>{String((request.args as Record<string, unknown>).script ?? '')}</Text>
-        </Box>
-      )}
       <Box marginLeft={2}>
-        <Text color={colors.textDim}>{`  ↑↓ navigate${isBrowserBatch ? '  ·  PgUp/PgDn details' : ''}  ·  Enter confirm  ·  Esc stop turn  ·  [3] stop turn${rejectKey ? `  ·  [${rejectKey}] skip action and continue` : ''}`}</Text>
+        <Text color={colors.textDim}>{`  v full details · ↑↓ navigate${isBrowserBatch ? '  ·  PgUp/PgDn details' : ''}  ·  Enter confirm  ·  Esc stop turn  ·  [${options.find(o => o.result === 'deny')?.key}] stop turn${rejectKey ? `  ·  [${rejectKey}] skip action and continue` : ''}`}</Text>
       </Box>
     </Box>
   )
+}
+
+/** Do not attach a new prompt to partially restored history or overwrite the failed session. */
+function SessionFailure({ message, onNew, onExit }: { message: string; onNew?: () => void; onExit?: () => void }) {
+  useInput((input, key) => {
+    if (key.isPasted) return
+    if (input === 'n') onNew?.()
+    else if (key.escape || input === 'q' || (key.ctrl && input === 'c')) onExit?.()
+  })
+  return <Box flexDirection="column">
+    <Text>Could not open chat. {message}</Text>
+    <Text dimColor>{onNew ? 'n new chat · ' : ''}Esc quit</Text>
+  </Box>
 }

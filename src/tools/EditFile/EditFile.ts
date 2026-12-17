@@ -2,7 +2,7 @@ import * as fs from 'fs/promises'
 import { createHash } from 'node:crypto'
 import { Tool } from '../types.js'
 import { assertExecutionActive, assertSafePath, atomicWriteFile } from '../shared/pathSafety.js'
-import { applyTextEdits, readTextDocument } from '../shared/textEdits.js'
+import { applyTextEdits, decodeTextFile, isValidText, readTextDocument } from '../shared/textEdits.js'
 
 interface LineEdit {
   line: number
@@ -67,7 +67,7 @@ export const EditFile: Tool = {
         items: {
           type: 'object',
           properties: {
-            line: { type: 'number', description: '1-indexed line number' },
+            line: { type: 'integer', minimum: 1, description: '1-indexed line number' },
             old: { type: 'array', items: { type: 'string' }, description: 'Substrings to find' },
             new: { type: 'array', items: { type: 'string' }, description: 'Replacement strings' },
           },
@@ -103,7 +103,9 @@ export const EditFile: Tool = {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       return JSON.stringify({ error: `File not found: ${filePath}` })
     }
-    const content = sourceBytes.toString('utf-8')
+    let content: string
+    try { content = decodeTextFile(sourceBytes) }
+    catch (error) { return JSON.stringify({ error: (error as Error).message }) }
     const expectedFileVersion = context?.expectedFileVersion ?? {
       exists: true,
       hash: createHash('sha256').update(sourceBytes).digest('hex'),
@@ -114,10 +116,13 @@ export const EditFile: Tool = {
 
     // Validate all edits before touching anything
     for (const edit of edits) {
+      if (!edit.old.every(isValidText) || !edit.new.every(isValidText)) {
+        return JSON.stringify({ error: 'Replacements must contain valid UTF-8 text.' })
+      }
       if (edit.old.length !== edit.new.length) {
         return JSON.stringify({ error: `Line ${edit.line}: old.length (${edit.old.length}) must equal new.length (${edit.new.length})` })
       }
-      if (edit.line < 1 || edit.line > lines.length) {
+      if (!Number.isSafeInteger(edit.line) || edit.line < 1 || edit.line > lines.length) {
         return JSON.stringify({ error: `Line ${edit.line} out of range (file has ${lines.length} lines)` })
       }
       const lineContent = lines[edit.line - 1]

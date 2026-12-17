@@ -17,6 +17,9 @@ export type CommandResult =
   | { type: 'retry' }
   | { type: 'cost' }
   | { type: 'files' }
+  | { type: 'diff' }
+  | { type: 'ignore' }
+  | { type: 'resume' }
   | { type: 'tools' }
   | { type: 'doctor' }
   | { type: 'verify' }
@@ -95,7 +98,7 @@ export interface Command {
   name: string
   aliases: string[]
   description: string
-  parse(args: string[]): CommandResult
+  parse(args: string[], raw?: string): CommandResult
   /** Optional, local-only argument suggestions. Implementations never execute a command or use the network. */
   complete?: (priorArgs: readonly string[], context: CommandCompletionContext) => readonly string[] | Promise<readonly string[]>
 }

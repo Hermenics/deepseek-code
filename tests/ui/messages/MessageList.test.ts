@@ -1,9 +1,13 @@
 import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
 import React from 'react'
 import { PassThrough } from 'stream'
+import { join, resolve } from 'node:path'
 import { renderSync, invalidateInkFrame } from '../../../src/ink/root.js'
-import { FullModeBar, MessageList, formatToolLine, shouldShowWorkDivider, getNormalMessageItems, dividerLine, formatWorkedDuration, workedLine, turnToolCount, WORK_TRUNCATED_LABEL, ellipsisFrame } from '../../../src/ui/messages/MessageList.js'
+import instances from '../../../src/ink/instances.js'
+import { INITIAL_STATE, parseMultipleKeypresses } from '../../../src/ink/parse-keypress.js'
+import { FullModeBar, MessageList, formatToolLine, shouldShowWorkDivider, getNormalMessageItems, dividerLine, formatWorkedDuration, workedLine, turnToolCount, ellipsisFrame } from '../../../src/ui/messages/MessageList.js'
 import type { Message } from '../../../src/ui/App.js'
+import { terminalText } from '../../helpers/terminalText.js'
 
 describe('shouldShowWorkDivider', () => {
   it('divides a final assistant reply after tool work, but not a conversational turn', () => {
@@ -33,13 +37,14 @@ describe('normal transcript truncation', () => {
     ]
     const items = getNormalMessageItems(messages)
     expect(items.map(item => item.kind)).toEqual(['message', 'truncated', 'message'])
+    expect(items[1]).toMatchObject({ kind: 'truncated', start: 1, end: 4 })
     expect(items[2]).toMatchObject({ kind: 'message', index: 3 })
   })
 
   it('fits the divider one column inside the terminal width', () => {
-    const line = dividerLine(WORK_TRUNCATED_LABEL, 120)
+    const line = dividerLine('Work', 120)
     expect(line).toHaveLength(119)
-    expect(line).toContain(WORK_TRUNCATED_LABEL)
+    expect(line).toContain('Work')
   })
 
   it('truncates an oversized divider label to the available width', () => {
@@ -171,6 +176,14 @@ class FakeTerminal extends PassThrough {
 
 const waitForRenderer = () => new Promise(resolve => setTimeout(resolve, 0))
 
+function pressKeys(stdout: FakeTerminal, ...inputs: string[]) {
+  const ink = instances.get(stdout as unknown as NodeJS.WriteStream)!
+  for (const input of inputs) {
+    const [keys] = parseMultipleKeypresses(INITIAL_STATE, input)
+    for (const key of keys) if (key.kind === 'key') ink.dispatchKeyboardEvent(key)
+  }
+}
+
 /**
  * Ink writes each word as a separate cursor-positioned run, so a single Text
  * becomes e.g. `Thought\x1b[1Cfor\x1b[1C7...` (CSI C = cursor forward N = N spaces).
@@ -241,12 +254,12 @@ describe('MessageList render', () => {
     (process.stdout as { columns?: number }).columns = origColumns
   })
 
-  it('collapses a persisted thinking message into a single line with its total duration', async () => {
+  it.each([1, 7])('collapses a persisted thinking message with its duration of %i s', async seconds => {
     const { text, cleanup } = await renderMessageList({
-      messages: [{ role: 'thinking', content: 'secret reasoning about the bug', thinkingMs: 7000 }],
+      messages: [{ role: 'thinking', content: 'secret reasoning about the bug', thinkingMs: seconds * 1000 }],
     })
     try {
-      expect(text).toContain('Thought for 7 seconds (ctrl+o to expand)')
+      expect(text).toContain(seconds === 1 ? 'Thought for 1 second (ctrl+o to expand)' : 'Thought for 7 seconds (ctrl+o to expand)')
       expect(text).not.toContain('secret reasoning about the bug')
     } finally {
       cleanup()
@@ -340,7 +353,8 @@ describe('MessageList render', () => {
     }
   })
 
-  it('shows a live counting timer while thinking streams', async () => {    const { text, cleanup } = await renderMessageList({
+  it('shows a live counting timer while thinking streams', async () => {
+    const { text, cleanup } = await renderMessageList({
       messages: [],
       thinkingText: 'streaming thoughts here',
       thinkingStartedAt: Date.now() - 5000,
@@ -417,19 +431,99 @@ describe('MessageList render', () => {
     }
   }, 15_000)
 
-  it('renders the work marker and duration after the final reply', async () => {
-    const { text, cleanup } = await renderMessageList({
+  it('shows the work divider before the reply and the sonar wave after it', async () => {
+    const { stdout, cleanup } = await renderMessageList({
       messages: [
         { role: 'user', content: 'fix it' },
-        { role: 'tool', content: '✓ shell → output' },
+        { role: 'tool', content: '✓ shell → ' + JSON.stringify({ arg: 'run', output: 'test output' }) },
         { role: 'assistant', content: 'done', workedMs: 2100 },
       ],
     })
     try {
-      expect(text).toContain(WORK_TRUNCATED_LABEL)
-      expect(text).toContain('done')
-      expect(text).toContain('∿∿ 2s · 1 tool ')
-      expect(text).not.toContain('shell')
+      const output = stdout as unknown as NodeJS.WriteStream
+      const ink = instances.get(output)!
+      stdout.rows = 24
+      ink.setAltScreenActive(true, true)
+      ink.forceRedraw()
+      const screen = () => terminalText(output)
+      expect(screen()).toMatch(/─Work collapsed \(ctrl\+o to expand\)─[\s\S]*done[\s\S]*∿∿ 2s · 1 tool ∿/)
+      expect(screen()).not.toContain('test output')
+      pressKeys(stdout, '\t', '\r')
+      await waitForRenderer()
+      expect(screen()).toMatch(/─Hide work─[\s\S]*test output[\s\S]*done/)
+
+      const lines = screen().split('\n')
+      const row = lines.findIndex(line => line.includes('Hide work'))
+      expect(ink.dispatchClick(lines[row]!.indexOf('Hide work'), row)).toBe(true)
+      await waitForRenderer()
+      expect(screen()).toContain('Work collapsed (ctrl+o to expand)')
+      expect(screen()).not.toContain('test output')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('keeps controls and recognized secrets out of inline word comparisons', async () => {
+    const payload = {
+      __diff: true, path: 'config\x1b[2J.txt', added: 1, removed: 1, firstChanged: 1,
+      lines: [
+        { type: 'removed', text: '-api_key=old-unlisted-secret', lineNo: 1 },
+        { type: 'added', text: '+api_key=new-unlisted-secret\u202e', lineNo: 1 },
+      ],
+    }
+    const { text, cleanup } = await renderMessageList({
+      messages: [{ role: 'tool', content: '✓ patch_file → ' + JSON.stringify(payload) }], fullMode: true,
+    })
+    try {
+      expect(text).toContain('api_key')
+      expect(text).not.toMatch(/unlisted-secret|\u202e/)
+    } finally { cleanup() }
+  })
+
+  it('groups edits by path and expands the selected patch with its file action', async () => {
+    const diff = (path: string, line: string, added: number, removed: number): Message => ({
+      role: 'tool',
+      content: '✓ patch_file → ' + JSON.stringify({
+        __diff: true, path, added, removed, firstChanged: 32,
+        lines: [
+          ...Array.from({ length: 31 }, (_, index) => ({ type: 'context', text: ' prior context', lineNo: index + 1 })),
+          { type: 'added', text: '+' + line, lineNo: 32 },
+        ],
+      }),
+    })
+    const relativePath = join('src', 'session.ts')
+    const sessionPath = resolve(relativePath)
+    const messages = [diff(sessionPath, 'older value', 2, 1), diff(sessionPath, 'latest value', 1, 0), diff('tests/session.test.ts', 'new test', 1, 0)]
+    const opened: [string, number][] = []
+    const { text, stdout, cleanup } = await renderMessageList({
+      messages,
+      element: React.createElement(MessageList, {
+        messages, streamText: '', theme: 'dark', onOpenFile: (file, line) => opened.push([file, line]),
+      }),
+    })
+    try {
+      expect(text).toContain('▸  2 files changed   +4 −1')
+      expect(text).not.toContain(relativePath)
+      const output = stdout as unknown as NodeJS.WriteStream
+      const ink = instances.get(output)!
+      ink.setAltScreenActive(true, true)
+      ink.forceRedraw()
+      const click = (label: string) => {
+        const lines = terminalText(output).split('\n')
+        const row = lines.findIndex(line => line.includes(label))
+        expect(row, lines.join('\n')).toBeGreaterThanOrEqual(0)
+        expect(ink.dispatchClick(lines[row]!.indexOf(label), row)).toBe(true)
+      }
+      click('2 files changed')
+      await waitForRenderer()
+      const expanded = terminalText(output)
+      expect(expanded).toContain(relativePath)
+      expect(expanded).not.toContain(sessionPath)
+      expect(expanded).toContain('latest value')
+      expect(expanded).not.toContain('older value')
+      expect(expanded).not.toContain('prior context')
+      click('Open file')
+      expect(opened).toEqual([[sessionPath, 32]])
     } finally {
       cleanup()
     }
@@ -451,10 +545,32 @@ describe('MessageList step headings', () => {
     })
     try {
       expect(text).toContain('○ Running the UI tests.')
-      expect(text).toMatch(/\n {4}▶ Read 1 file \(ctrl\+o to expand\)/)
+      expect(text).toMatch(/\n {7}▸  Read 1 file/)
     } finally {
       cleanup()
     }
+  })
+
+  it('separates prior edits from a pending command without a second running indicator', async () => {
+    const messages: Message[] = [
+      { role: 'user', content: 'fix it' },
+      { role: 'tool', content: '✓ patch_file → ' + JSON.stringify({
+        __diff: true, path: 'timer.js', added: 1, removed: 1, firstChanged: 1, lines: [],
+      }) },
+    ]
+    const { text, cleanup } = await renderMessageList({
+      messages,
+      element: React.createElement(MessageList, {
+        messages, streamText: '', thinkingText: 'Retrying a tool', theme: 'dark',
+        approvalFor: 'shell', liveTool: { name: 'shell', args: 'node --test', done: false },
+      }),
+    })
+    try {
+      expect(text).toContain('Waiting for approval')
+      expect(text).toContain("Deny won't undo edits")
+      expect(text).not.toContain('Thinking')
+      expect(text).not.toContain('Bash(')
+    } finally { cleanup() }
   })
 
   it('draws the running tool inside the open step, right under its heading', async () => {
@@ -467,7 +583,7 @@ describe('MessageList step headings', () => {
       element: React.createElement(MessageList, { messages, streamText: '', theme: 'dark', reducedMotion: true, liveTool: { name: 'read_file', args: 'package.json', done: false } }),
     })
     try {
-      expect(text).toMatch(/○ Reading the files\.\.\.\r?\n {4}▶ Read\(package\.json\)/)
+      expect(text).toMatch(/○ Reading the files\.\.\.\r?\n {7}▶ Read\(package\.json\)/)
       // Spinner pinned to the right edge, not glued to the arg.
       expect(text).toMatch(/▶ Read\(package\.json\) {40,}[◌○◎◉]/)
     } finally {
@@ -510,9 +626,33 @@ describe('MessageList step headings', () => {
     try {
       expect(text).not.toContain('Leu o App')
       expect(text).not.toContain('src/ui/App.tsx')
-      expect(text).toContain(WORK_TRUNCATED_LABEL)
+      expect(text).toContain('Work collapsed (ctrl+o to expand)')
     } finally {
       cleanup()
     }
   })
+})
+
+it('keeps a failed tool visible when the final message collapses the work', async () => {
+  const { stdout, cleanup } = await renderMessageList({
+    messages: [
+      { role: 'user', content: 'check changes' },
+      { role: 'tool', content: '✗ shell → ' + JSON.stringify({ arg: 'node --test', output: 'Error: test failed' }) },
+      { role: 'assistant', content: 'finished', workedMs: 3200 },
+    ],
+  })
+  try {
+    expect(terminalText(stdout as unknown as NodeJS.WriteStream)).toContain('1 tool call failed')
+  } finally { cleanup() }
+})
+
+it('removes internal shell counters from display only and preserves incomplete output warnings', () => {
+  const counters = { schema: 'shell_channel_provenance_v1', ordering: 'observed-arrival', stdoutChars: 1, stderrChars: 0,
+    retainedSegments: 1, segmentsOmitted: 0, contentOmitted: 0, drainTimedOut: false }
+  const shell = (output: string) => formatToolLine('shell', JSON.stringify({ arg: 'node --test', output }), true).output
+  const note = (data: object) => 'tests passed\n\n[Shell channel provenance JSON: ' + JSON.stringify(data) + ']'
+  expect(shell(note(counters))).toBe('tests passed')
+  expect(shell(note({ ...counters, drainTimedOut: true }))).toContain('incomplete')
+  expect(shell(note({ other: true }))).toBe(note({ other: true }))
+  expect(shell('actual output [Shell channel provenance JSON: not a record]')).toContain('not a record')
 })

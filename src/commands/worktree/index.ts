@@ -30,6 +30,9 @@ const command: Command = {
       return { type: 'worktree', action: 'create' }
     }
     if (action === 'exit' || action === 'leave') {
+      if (args.length > 2 || (args.length === 2 && args[1] !== 'keep')) {
+        return { type: 'unknown', input: 'Usage: /worktree exit [keep]. Use keep to preserve files.' }
+      }
       const keep = args[1] === 'keep'
       return { type: 'worktree', action: 'exit', keep }
     }

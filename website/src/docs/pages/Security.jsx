@@ -278,11 +278,9 @@ export default function Security() {
             project workflow file is the narrow exception and remains subject to risk authorization.
           </p>
           <p>
-            Add custom rules via <code className="inline">risk.rules</code> (new ids append, existing
-            ids override defaults) and tune thresholds with{" "}
-            <code className="inline">risk.thresholds.largeFileLines</code> (default 100) and{" "}
-            <code className="inline">risk.thresholds.burstCount</code> (default 3). Matching sorts by
-            specificity — longer patterns first, then high before medium.
+            Use <code className="inline">risk.rules</code> to add rules with new IDs. High-risk
+            rules take priority over medium rules. Within a level, longer patterns come first.
+            Project and Local settings can reduce the large-file and burst thresholds or add new rules.
           </p>
         </section>
 
@@ -359,7 +357,7 @@ export default function Security() {
           <p>
             Project settings may express shareable preferences and denials, but cannot select the provider
             endpoint/profile used with saved credentials or grant <code className="inline">permissions.allow</code> rules.
-            Those authority-bearing choices stay at User or Local scope.
+            Choose the provider and grant permissions at User scope. Local settings have the same restrictions as Project settings.
           </p>
           <Note>
             If a project's <code className="inline">settings.json</code> declares hooks or MCP servers

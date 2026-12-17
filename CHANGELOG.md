@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Fixed: Bundled dependencies resolve paths from the installed CLI. The npm package no longer embeds the build machine's checkout path.
+- Fixed: Opening /model no longer searches the web for private model IDs. Press r to review and confirm a lookup for one ID. The picker shows session scope on small terminals and uses provider metadata without guessing from name suffixes.
+- Fixed: Shell approval after a recorded edit explains that denying the command leaves earlier edits in place. A waiting prompt no longer shows a live thinking timer.
+- Fixed: Invalid project verification requests stop before approval. Targeted tests still require ordinary shell authorization.
+- Fixed: Pending approvals replace the tool timer and running step with a waiting message. Tool timers reset for consecutive calls of the same type.
+- Fixed: Text edits refuse invalid UTF-8 and binary files. Large or single-line files use bounded diff previews. Replacements show removed lines first and reviews jump to the change.
+- Added: Choose the current folder for one request with n or for the open chat with c. Esc cancels the worktree prompt. The chat choice leaves saved Git and permission settings unchanged.
+- Fixed: Worktree cleanup preserves ignored files, staged versions and detached worker commits. Chats keep separate checkouts and resume from the project root. Unknown exit options leave files intact.
+- Changed: Collapsed work keeps failed tool counts visible. Suggested replies run only after a closing question and skip echoes of the last turn.
+- Added: Choose Custom API / gateway during setup, check the destination before entering a key and select a model. Gateways without a model catalog support manual model entry.
+- Added: Type ? on an empty standard prompt for shortcuts. Search /help by name or description, switch chat modes in /permissions and reopen saved conversations with /resume.
+- Added: Review the current Git workspace with /diff, including staged and unstaged changes and untracked file names. Ctrl+D opens the latest recorded edit. On wide terminals, press f to switch between side-by-side and full-width review.
+- Changed: The CLI uses built-in ignore defaults on first launch. Run /ignore to create or extend .deepseekignore with confirmation.
+- Fixed: Temporary environment credentials stay in memory, profiles keep independent destinations and changing a gateway URL requires a fresh key. Authenticated remote connections require HTTPS.
+- Fixed: Incomplete chat streams cannot execute partial tool calls or report successful completion in pipe mode. Invalid CLI options fail before submitting a request.
+- Fixed: Chat switches reload the destination project and its hooks. Missing sessions offer recovery, cancelled worktree prompts restore the draft and exit waits for pending transcript saves.
+- Fixed: Only User settings can route providers, grant tools or set global retention. Workspace rules can tighten risk checks. High-risk confirmation takes precedence over more specific medium rules.
+- Fixed: Invalid mode, footer and risk settings remain repairable. Numeric token limits save normally and staged writes preserve file permissions under restrictive umasks.
+- Added: A floating Chats sidebar groups conversations by project on wide fullscreen terminals. Press Left on an empty prompt or click a conversation.
+- Fixed: Scrolling the fullscreen transcript keeps the Chats sidebar and its border in place.
+- Added: Click command suggestions, expand file changes, copy replies and open agent transcripts in fullscreen. The default footer shows the mode, model and available actions.
+- Added: Shell approvals keep the draft visible. Press F6 or click a request to review it. Supported command families such as bun test can be approved for the current session and workspace.
+- Fixed: Closing a permission dialog no longer leaves a stale keyboard handler that can swallow the first keystroke.
+- Added: Ctrl+G edits queued prompts, Ctrl+T swaps drafts, Ctrl+R searches messages and Ctrl+L returns to the latest output in fullscreen. Press v to review a tool request before deciding.
+- Changed: Model, theme and session pickers adapt to smaller terminals. The status bar follows the active workspace and /sessions shows IDs for that project.
+- Fixed: A full queue keeps the unsent draft. Pasting preserves line breaks and cursor movement keeps emoji intact.
+- Fixed: Goals count each continuation once, track blockers across turns and include final usage. Goal commands validate limits and preserve the objective text.
+- Fixed: Branching preserves its source, failed restores leave the conversation visible and session exports replace files privately.
+- Fixed: File reads, byte recovery, context percentages, workflow identities, Bedrock stream failures and test counts handle more edge cases.
+- Fixed: Kernel events retain sequence numbers after cleanup. Task dependencies, leases, path claims and queued messages stay consistent across sessions and restarts.
 - Fixed: The demo recorder can stage its refreshed GIF and MP4 after a version bump.
 - Fixed: Directory listings distinguish a full page from a truncated one. Ignore rules also apply to workspace names beginning with two dots.
 - Changed: Glob searches bound concurrent filesystem checks. The terminal reuses Unicode character boundaries for cursor navigation. The website loads its documentation bundle when a reader opens the docs.

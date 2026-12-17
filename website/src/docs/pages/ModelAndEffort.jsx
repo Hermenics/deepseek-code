@@ -71,16 +71,16 @@ export default function ModelAndEffort() {
             the list, Enter applies the highlighted ID, and Escape leaves the current model unchanged.
           </p>
           <p>
-            Model labels are derived from IDs for readability. Known suffixes such as
-            <code className="inline">-flash</code>, <code className="inline">-pro</code> and
-            <code className="inline">-reasoner</code> receive built-in descriptions. For unknown IDs,
-            DeepSeek Code can ask the current model for short descriptions in background batches and cache
-            accepted results in <code className="inline">~/.deepseek/config.json</code>.
+            Model labels are derived from IDs for readability. The picker uses provider descriptions,
+            exact catalog matches and cached descriptions. It keeps the current provider and changes the
+            model for this session only.
           </p>
           <Note>
-            Background description generation can make provider requests that are not added to the main
-            conversation&apos;s usage counters. Opening the selector is therefore not guaranteed to be cost-free
-            when the provider returns previously unseen model IDs.
+            When a description is missing, press <kbd>r</kbd> to review an optional lookup.
+            Confirming sends the highlighted ID to DuckDuckGo and may send the ID and search results to
+            your provider. The provider may charge for this request outside the session counters.
+            Escape returns to the same selection without a lookup. Accepted descriptions are cached in
+            <code className="inline">~/.deepseek/config.json</code>.
           </Note>
           <p>
             If the provider returns an empty catalog, the picker reports that no models are available. If

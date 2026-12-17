@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { formatContextLimit } from '../src/agent/cost.js'
+import { formatContextLimit, getKnownContextLimit } from '../src/agent/cost.js'
 import { getKnownDescription, getModelDescription, isCachedDescriptionFresh, isGenericModelDescription } from '../src/agent/modelInfo.js'
 
 describe('model descriptions', () => {
@@ -19,6 +19,10 @@ describe('model descriptions', () => {
   it('does not invent metadata for an uncatalogued model', () => {
     expect(getKnownDescription('uncatalogued-model')).toBe('')
     expect(getModelDescription('uncatalogued-model')).toBe('')
+    expect(getKnownDescription('private-model-pro')).toBe('')
+    expect(getModelDescription('constructor')).toBe('')
+    expect(getKnownContextLimit('local', '__proto__')).toBeUndefined()
+    expect(getModelDescription('deepseek-v4-pro', 8000)).toContain('8k context')
   })
 
   it('expires researched descriptions after 30 days and rejects legacy or future timestamps', () => {

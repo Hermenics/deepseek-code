@@ -142,3 +142,12 @@ describe('eventStreamToSse', () => {
     expect(sse).toContain('data: [DONE]')
   })
 })
+
+it('preserves generation termination and rejects truncated frames', async () => {
+  const result = bedrockChunkToOpenAiChunk(JSON.stringify({ generation: 'partial', stop_reason: 'length' }), 'fixture')
+  expect(result).toMatchObject({ choices: [expect.objectContaining({ finish_reason: 'length' })] })
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new Uint8Array([0, 0, 0, 120])); controller.close() },
+  })
+  await expect(new Response(eventStreamToSse(body, 'fixture')).text()).rejects.toThrow('Incomplete Bedrock')
+})

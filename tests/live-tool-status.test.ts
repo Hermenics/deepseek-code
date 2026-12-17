@@ -3,21 +3,13 @@ import { pickLoadingMessage } from '../src/ui/input/render/LoadingSpinner.js'
 import { previewPendingToolArgs, previewStreamingArgs, previewToolCallArgs, summarizeAskUserPayload, summarizeStructuredPayload } from '../src/ui/messages/toolDisplay.js'
 
 describe('pickLoadingMessage', () => {
-  it('uses the tool-specific pun while a tool is in flight', () => {
-    expect(pickLoadingMessage('executing', 0, 'git')).toBe('Running git blame on you...')
-    expect(pickLoadingMessage('executing', 1, 'write_file')).toBe('Committing fresh bugs to disk...')
-  })
-
-  it('falls back to the generic puns with no active tool', () => {
-    expect(pickLoadingMessage('executing', 0, null)).toBe('Consulting the code gods...')
-  })
-
-  it('falls back for an unknown tool name', () => {
-    expect(pickLoadingMessage('executing', 0, 'mcp__whatever__thing')).toBe('Consulting the code gods...')
-  })
-
-  it('refining beats any active tool', () => {
-    expect(pickLoadingMessage('refining', 0, 'git')).toBe('Prompt-engineering your prompt...')
+  it('describes the current phase and completed tool activity', () => {
+    expect(pickLoadingMessage('executing', 0, 'git')).toBe('Running Git')
+    expect(pickLoadingMessage('executing', 1, 'write_file')).toBe('Writing a file · 1 tool call')
+    expect(pickLoadingMessage('executing', 2)).toBe('Working · 2 tool calls')
+    expect(pickLoadingMessage('thinking', 0)).toBe('Thinking')
+    expect(pickLoadingMessage('executing', 0, 'mcp__whatever__thing')).toBe('Running mcp__whatever__thing')
+    expect(pickLoadingMessage('refining', 0, 'git')).toBe('Refining prompt')
   })
 })
 

@@ -4,6 +4,7 @@ import { dirname, join } from 'path'
 import { homedir } from 'os'
 import type { Model } from '../commands.js'
 import type { SettingsLevel } from '../settings/types.js'
+import { assertProjectConfigPath } from '../settings/projectPath.js'
 import { loadMergedSettings } from '../settings/loader.js'
 import { FIXED_AGENTS } from '../tools/SubAgent/fixedAgents.js'
 import type { SubAgentRole } from '../tools/SubAgent/permissions.js'
@@ -353,15 +354,16 @@ export async function listAgents(cwd = process.cwd(), options: AgentLoadOptions 
 }
 
 /** Maps a settings level to its agents directory; any level other than user/project resolves to `.deepseek/agents.local`. */
-function directoryForLevel(level: SettingsLevel): string {
+function directoryForLevel(level: SettingsLevel, cwd: string): string {
   if (level === 'user') return join(homedir(), '.deepseek', 'agents')
-  if (level === 'project') return join(process.cwd(), '.deepseek', 'agents')
-  return join(process.cwd(), '.deepseek', 'agents.local')
+  if (level === 'project') return join(cwd, '.deepseek', 'agents')
+  return join(cwd, '.deepseek', 'agents.local')
 }
 
 /** Returns the JSON file path an agent config would be saved to at the given settings level. */
-export function getAgentConfigPath(level: SettingsLevel, name: string): string {
-  return join(directoryForLevel(level), `${name}.json`)
+export function getAgentConfigPath(level: SettingsLevel, name: string, cwd = process.cwd()): string {
+  if (!validName(name)) throw new Error('Invalid agent name')
+  return join(directoryForLevel(level, cwd), `${name}.json`)
 }
 
 /** Writes JSON to a temp file (mode 0600) and renames it into place so readers never see a partial file. */
@@ -373,26 +375,29 @@ async function atomicWrite(path: string, value: unknown): Promise<void> {
 }
 
 /** Validates an agent config and atomically writes it as `<name>.json` at the given settings level. */
-export async function saveAgentConfig(level: SettingsLevel, config: StoredAgentConfig): Promise<void> {
+export async function saveAgentConfig(level: SettingsLevel, config: StoredAgentConfig, cwd = process.cwd()): Promise<void> {
   const validated = validateStored(config)
-  await atomicWrite(join(directoryForLevel(level), `${validated.name}.json`), validated)
+  const path = getAgentConfigPath(level, validated.name, cwd)
+  if (level !== 'user') await assertProjectConfigPath(cwd, path)
+  await atomicWrite(path, validated)
 }
 
 /** Removes an agent's JSON file at the given level (no error if absent); rejects invalid names to prevent path escapes. */
-export async function deleteAgentConfig(level: SettingsLevel, name: string): Promise<void> {
-  if (!validName(name)) throw new Error('Invalid agent name')
-  await rm(join(directoryForLevel(level), `${name}.json`), { force: true })
+export async function deleteAgentConfig(level: SettingsLevel, name: string, cwd = process.cwd()): Promise<void> {
+  const path = getAgentConfigPath(level, name, cwd)
+  if (level !== 'user') await assertProjectConfigPath(cwd, path)
+  await rm(path, { force: true })
 }
 
 /** Copies a resolved agent's config under a new name at the given level, flattened (no `extends`) and enabled. */
-export async function duplicateAgent(sourceName: string, targetName: string, level: SettingsLevel): Promise<void> {
-  const source = await loadAgentConfig(sourceName)
-  await saveAgentConfig(level, { ...source.config, name: targetName, extends: undefined, enabled: true })
+export async function duplicateAgent(sourceName: string, targetName: string, level: SettingsLevel, cwd = process.cwd()): Promise<void> {
+  const source = await loadAgentConfig(sourceName, cwd)
+  await saveAgentConfig(level, { ...source.config, name: targetName, extends: undefined, enabled: true }, cwd)
 }
 
 /** Drops an agent's override at one level so the next lower layer (or the built-in) takes effect again. */
-export async function resetAgentOverride(level: SettingsLevel, name: string): Promise<void> {
-  await deleteAgentConfig(level, name)
+export async function resetAgentOverride(level: SettingsLevel, name: string, cwd = process.cwd()): Promise<void> {
+  await deleteAgentConfig(level, name, cwd)
 }
 
 /** Builds a subagent system prompt: base prompt, agent prompt, an untrusted-context notice when memory is present, the working directory, and the fixed terminal-tool protocol. */

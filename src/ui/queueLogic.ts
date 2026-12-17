@@ -6,9 +6,9 @@ import { parseCommand } from '../commands.js'
 
 export const MAX_QUEUE_SIZE = 10
 
-/** Appends a message to the queue, silently returning the original queue unchanged once it holds MAX_QUEUE_SIZE items. */
-export function enqueue<T>(queue: T[], msg: T): T[] {
-  if (queue.length >= MAX_QUEUE_SIZE) return queue
+/** Returns null at capacity so the caller can keep the draft intact. */
+export function enqueue<T>(queue: T[], msg: T): T[] | null {
+  if (queue.length >= MAX_QUEUE_SIZE) return null
   return [...queue, msg]
 }
 
@@ -64,8 +64,8 @@ export async function runWithObjectiveRevisionGuard<T>(
 }
 
 /** Removes synthetic continuation prompts so they cannot revive a superseded goal objective. */
-export function dropGoalContinuations<T extends { text: string }>(queue: T[]): T[] {
-  return queue.filter((message) => !/^\[Goal continuation \d+\/\d+\]/.test(message.text))
+export function dropGoalContinuations<T extends { text: string; goalEpoch?: number }>(queue: T[]): T[] {
+  return queue.filter((message) => message.goalEpoch === undefined)
 }
 
 /**

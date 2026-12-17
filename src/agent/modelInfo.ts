@@ -19,16 +19,12 @@ export function formatModelLabel(id: string): string {
     .join(' ')
 }
 
-// Suffix patterns — catches any model variant (v4, v4.1, v5, etc.)
-const PATTERN_DESCRIPTIONS: Array<{ pattern: RegExp; description: string }> = [
-  { pattern: /-pro$/, description: '1M context window · Best for complex reasoning & coding' },
-  { pattern: /-flash$/, description: '1M context window · Fast & efficient for everyday tasks' },
-  { pattern: /-reasoner$/, description: '1M context window · Advanced reasoning with chain-of-thought' },
-]
-
-// Official OpenAI model catalog, checked before asking an LLM to research a new ID.
+// A private model can share a suffix with a known one. Context comes from the provider or the catalog.
 const CATALOG_DESCRIPTIONS: Record<string, string> = {
-  'deepseek-flash': '1M context window · Native visual understanding · Fast & efficient for everyday tasks',
+  'deepseek-flash': 'Fast & efficient for everyday tasks',
+  'deepseek-v4-flash': 'Fast & efficient for everyday tasks',
+  'deepseek-v4-pro': 'Complex reasoning & coding',
+  'deepseek-reasoner': 'Advanced reasoning',
   'gpt-6-astra': 'Most capable model for complex reasoning, coding, research, and professional work',
   'gpt-5.6-sol': 'Flagship model for complex professional work',
   'gpt-5.6-terra': 'Balances intelligence and cost for professional workloads',
@@ -38,10 +34,10 @@ const CATALOG_DESCRIPTIONS: Record<string, string> = {
   'gpt-5.4-mini': 'Fast, efficient model for coding, computer use, and subagents',
 }
 
-/** Looks up a built-in description for a model id (provider prefix stripped): exact catalog match first, then suffix patterns. */
+/** Look up an exact catalog ID after stripping the provider prefix. */
 export function getKnownDescription(id: string): string {
   const modelId = id.split('/').pop() ?? id
-  return CATALOG_DESCRIPTIONS[modelId] ?? PATTERN_DESCRIPTIONS.find((p) => p.pattern.test(modelId))?.description ?? ''
+  return Object.hasOwn(CATALOG_DESCRIPTIONS, modelId) ? CATALOG_DESCRIPTIONS[modelId]! : ''
 }
 
 /** Reads ~/.deepseek/config.json synchronously, returning an empty object when it is missing or corrupt. */
@@ -106,10 +102,10 @@ export async function saveCachedDescriptions(descriptions: Record<string, string
   })
 }
 
-// Full resolution: known patterns → config.json cache
+// Full resolution: known IDs → config.json cache
 export function getModelDescription(id: string, contextLimit?: number): string {
   const description = getKnownDescription(id) || loadCachedDescriptions()[id] || ''
-  const useful = description && !isGenericModelDescription(description) ? description : ''
+  const useful = typeof description === 'string' && !isGenericModelDescription(description) ? description : ''
   if (useful) {
     if (contextLimit && !/\bcontext\b/i.test(useful)) return `${useful} · ${formatContextLimit(contextLimit)}`
     return useful

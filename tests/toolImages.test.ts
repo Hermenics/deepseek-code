@@ -67,8 +67,8 @@ describe('transient tool images', () => {
       requests.push(body.messages)
       return (async function* () {
         yield requests.length === 1
-          ? { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'read_file', arguments: '{"path":"README.md"}' } }] } }] }
-          : { choices: [{ delta: { content: 'blue' } }] }
+          ? { choices: [{ finish_reason: 'tool_calls', delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'read_file', arguments: '{"path":"README.md"}' } }] } }] }
+          : { choices: [{ finish_reason: 'stop', delta: { content: 'blue' } }] }
       })()
     } } } }
     const cb: AgentCallbacks = { onToken() {}, onToolCall() {}, onToolResult() {}, onDone() {} }

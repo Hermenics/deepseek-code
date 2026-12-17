@@ -5,10 +5,10 @@ const command: Command = {
   name: 'add-dir',
   aliases: [],
   description: 'Approve an additional directory for this session',
-  parse(args) {
+  parse(args, raw = args.join(' ')) {
     if (args.length === 0) return { type: 'add-dir', action: 'list' }
     const action = args[0] === 'remove' ? 'remove' : 'add'
-    const path = (action === 'remove' ? args.slice(1) : args).join(' ').trim()
+    const path = action === 'remove' ? raw.slice(6).trim() : raw
     return path
       ? { type: 'add-dir', action, path }
       : { type: 'unknown', input: 'Usage: /add-dir [remove] <path>' }

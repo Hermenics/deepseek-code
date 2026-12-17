@@ -39,7 +39,7 @@ const LIMITS = [
   ["glob", "500 files", "Returns total matches and says the first 500 are shown."],
   ["shell", "50,000 characters", "The returned string is sliced; no continuation cursor is available."],
   ["web_fetch", "20,000 characters", "Cleaned page text is sliced; no truncation marker is appended."],
-  ["write_file / patch_file", "Detailed diff disabled above 5,000 old or new lines", "Returns a successful summary with old/new counts instead."],
+  ["write_file / patch_file", "Detailed diff skipped above 5,000 lines or 512 KiB on either side", "Returns a successful summary with old/new counts instead."],
 ];
 
 export default function ToolResults() {
@@ -151,15 +151,15 @@ Full mode · Ctrl+O
             Normal mode keeps the conversation compact after concrete tool or terminal work. It hides the intermediate
             work messages and places a divider before the final reply:
           </p>
-          <CodeBlock lang="text">{`──── Work truncated (ctrl+o to expand) ────
+          <CodeBlock lang="text">{`──── Work collapsed (ctrl+o to expand) ────
 assistant final reply
-──────────── Worked for 12s ─────────────`}</CodeBlock>
+∿∿ 12s · 3 tools ∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿∿`}</CodeBlock>
           <p>
             The divider appears only when the turn contains a tool or terminal message. Thinking or reasoning by itself
             is not treated as work for this marker. <code className="inline">Ctrl+O</code> shows the complete transcript,
-            including those intermediate messages. The <code className="inline">Worked for</code> line reports the
-            elapsed wall-clock duration attached to the completed assistant response; it is not a model-token or
-            reasoning-duration measurement.
+            including those intermediate messages. Click a divider to expand one turn. The line below
+            the reply reports elapsed wall time and the tool count. A failed tool call remains visible
+            in the summary.
           </p>
         </section>
 

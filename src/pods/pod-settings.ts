@@ -18,7 +18,7 @@ export const POD_SETTING_FIELDS = [
   { path: 'agents.permissionPolicy', category: 'Agents', label: 'Subagent permissions', description: 'Inherit parent permissions or isolate allow rules.', kind: 'select', options: ['inherit', 'isolated'] },
   { path: 'memory.enabled', category: 'Memory & sessions', label: 'Memory', description: 'Enable durable agent and user memory.', kind: 'boolean' },
   { path: 'memory.scope', category: 'Memory & sessions', label: 'Memory scope', description: 'Store memory for the user or this project.', kind: 'select', options: ['user', 'project'] },
-  { path: 'sessions.retention', category: 'Memory & sessions', label: 'Session retention', description: 'Maximum number of saved sessions.', kind: 'number', min: 1, max: 10000 },
+  { path: 'sessions.retention', category: 'Memory & sessions', label: 'Session retention', description: 'Maximum number of saved sessions across all projects.', kind: 'number', min: 1, max: 10000, integer: true, userOnly: true },
   { path: 'sessions.autoResume', category: 'Memory & sessions', label: 'Auto-resume', description: 'Automatically resume the latest session in this project.', kind: 'select', options: ['off', 'project-last'], restart: true },
   { path: 'git.checkpoint', category: 'Git & worktrees', label: 'File checkpoints', description: 'Save file state before mutating tools edit it.', kind: 'boolean' },
   { path: 'git.worktree', category: 'Git & worktrees', label: 'Worktree policy', description: 'Disable, ask before, or automatically isolate work.', kind: 'select', options: ['off', 'ask', 'auto'] },

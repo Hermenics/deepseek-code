@@ -36,9 +36,9 @@ describe('queueLogic', () => {
       let queue: string[] = []
 
       // Act
-      queue = enqueue(queue, 'msg1')
-      queue = enqueue(queue, 'msg2')
-      queue = enqueue(queue, 'msg3')
+      queue = enqueue(queue, 'msg1')!
+      queue = enqueue(queue, 'msg2')!
+      queue = enqueue(queue, 'msg3')!
 
       // Assert
       expect(queue).toEqual(['msg1', 'msg2', 'msg3'])
@@ -63,8 +63,8 @@ describe('queueLogic', () => {
       const result = enqueue(full, 'overflow')
 
       // Assert — queue unchanged
-      expect(result).toEqual(full)
-      expect(result.length).toBe(MAX_QUEUE_SIZE)
+      expect(result).toBeNull()
+      expect(full.length).toBe(MAX_QUEUE_SIZE)
     })
   })
 
@@ -125,8 +125,8 @@ describe('queueLogic', () => {
     it('removes only synthetic goal continuations when an objective changes', () => {
       const queue = [
         { text: 'ordinary request' },
-        { text: '[Goal continuation 3/10]\nContinue the old objective' },
-        { text: 'another ordinary request' },
+        { goalEpoch: 1, text: '[Goal continuation 3/10]\nContinue the old objective' },
+        { text: '[Goal continuation 1/2] copied from the terminal' },
       ]
 
       expect(dropGoalContinuations(queue)).toEqual([queue[0], queue[2]])

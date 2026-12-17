@@ -35,7 +35,7 @@ const CHOICES = [
   ["/compact", "Replace active history with an LLM-generated summary", "Keep decisions while freeing context", "No"],
   ["/undo", "Restore agent-written files from durable file checkpoints", "Reverse file changes", "Yes, for covered writes"],
   ["/checkpoint restore <id>", "Restore a saved model-message snapshot", "Return model context to a named point", "No automatic file rollback"],
-  ["Command center → n", "Create a fresh session ID in this process", "Start a separate conversation without leaving the CLI", "No"],
+  ["Chats → n", "Create a fresh session ID in this process", "Start a separate conversation without leaving the CLI", "No"],
   ["Exit and run deepseek", "Create a fresh process and session ID", "Reset process-lifetime state as well", "No"],
 ];
 

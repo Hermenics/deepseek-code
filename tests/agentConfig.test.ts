@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { approveAgent, loadAgentConfig, loadAgentRegistry, listAgents } from '../src/agent/config.js'
+import { approveAgent, getAgentConfigPath, saveAgentConfig, deleteAgentConfig, loadAgentConfig, loadAgentRegistry, listAgents } from '../src/agent/config.js'
 import { OrchestratorSession } from '../src/orchestration/index.js'
 import { spawnSubAgentTask } from '../src/tools/SubAgent/SubAgent.js'
 
@@ -18,6 +18,16 @@ beforeEach(async () => {
 afterEach(async () => { await rm(root, { recursive: true, force: true }) })
 
 describe('agent configuration', () => {
+  it('edits agents in the active project even when the process was launched elsewhere', async () => {
+    const path = getAgentConfigPath('project', 'active-only', root)
+    expect(path).toBe(join(directory, 'active-only.json'))
+    expect(() => getAgentConfigPath('local', '../invalid', root)).toThrow(/invalid agent name/i)
+    await saveAgentConfig('project', { name: 'active-only', systemPrompt: 'Fixture' }, root)
+    expect(await Bun.file(path).exists()).toBe(true)
+    await deleteAgentConfig('project', 'active-only', root)
+    expect(await Bun.file(path).exists()).toBe(false)
+  })
+
   it('loads canonical project configuration', async () => {
     await writeFile(join(directory, 'test-agent.json'), JSON.stringify({
       name: 'test-agent', model: 'deepseek-chat', usage: 'both', responsibility: 'Run deterministic tests',

@@ -30,6 +30,7 @@ export const GOAL_MAX_CONTINUATIONS = 10
 export const GOAL_MAX_IDLE_TURNS = 2
 
 let currentGoal: Goal | null = null
+let blockerReported = false
 
 /** Returns the process-wide current goal, or null when none is set. */
 export function getGoal(): Goal | null {
@@ -37,7 +38,11 @@ export function getGoal(): Goal | null {
 }
 
 export function setGoal(g: Goal | null | undefined): void {
+  blockerReported = false
   currentGoal = g ?? null
+  if (currentGoal?.maxContinuations !== undefined && (!Number.isSafeInteger(currentGoal.maxContinuations) || currentGoal.maxContinuations < 1)) {
+    currentGoal.maxContinuations = GOAL_MAX_CONTINUATIONS
+  }
 }
 
 /** Merges fields into the current goal, freezing accumulated elapsed time when it leaves the active state. Throws without a goal. */
@@ -80,6 +85,7 @@ export function reviseGoal(objective: string): Goal {
   if (!next) throw new Error('The revised objective cannot be empty.')
   if (!currentGoal) throw new Error('No active goal.')
   const now = new Date().toISOString()
+  blockerReported = false
   currentGoal = {
     ...currentGoal,
     objective: next,
@@ -123,7 +129,9 @@ export function buildObjectiveRevisionPrompt(goal: Goal): string {
 export function recordGoalTurnProgress(worked: boolean): string | null {
   if (!currentGoal) return null
   const idleTurns = worked ? 0 : (currentGoal.idleTurns ?? 0) + 1
-  updateGoal({ idleTurns, updatedAt: new Date().toISOString() })
+  const clearStreak = !blockerReported && currentGoal.status === 'active'
+  blockerReported = false
+  updateGoal({ idleTurns, ...(clearStreak ? { consecutiveBlockCount: 0, blockReason: undefined } : {}), updatedAt: new Date().toISOString() })
   return idleTurns >= GOAL_MAX_IDLE_TURNS ? `no tool calls or file changes in the last ${idleTurns} goal turns` : null
 }
 
@@ -134,6 +142,8 @@ export function markGoalComplete(): Goal {
 /** Records a blocker; the goal only becomes `blocked` after the same reason is reported three times in a row. */
 export function markGoalBlocked(blocker: string): Goal {
   if (!currentGoal) throw new Error('No active goal.')
+  if (blockerReported || currentGoal.status !== 'active') return currentGoal
+  blockerReported = true
   const sameBlocker = currentGoal.blockReason === blocker
   const count = sameBlocker ? currentGoal.consecutiveBlockCount + 1 : 1
   const status = count >= 3 ? 'blocked' : 'active'
@@ -148,7 +158,12 @@ export function markGoalBlocked(blocker: string): Goal {
 /** Reactivates a non-complete goal, clearing block and idle counters and restarting the elapsed-time clock. */
 export function resumeGoal(): Goal {
   if (!currentGoal) throw new Error('No active goal.')
-  if (currentGoal.status === 'complete') return currentGoal
+  if (currentGoal.status !== 'paused' && currentGoal.status !== 'blocked') return currentGoal
+  blockerReported = false
+  if (currentGoal.continuations >= (currentGoal.maxContinuations ?? GOAL_MAX_CONTINUATIONS)
+    || (currentGoal.tokenBudget !== undefined && currentGoal.tokensUsed >= currentGoal.tokenBudget)) {
+    return updateGoal({ status: 'budget_limited', updatedAt: new Date().toISOString() })
+  }
   const now = new Date().toISOString()
   return updateGoal({
     status: 'active',
@@ -191,7 +206,7 @@ export function buildContinuationPrompt(goal: Goal, turnNumber: number): string 
     '',
     `Use get_goal to inspect any extracted acceptance criteria and their last review. Original requests and later corrections remain authoritative.`,
     `When every part is achieved: call update_goal with status "complete" and completion_summary that explicitly says the whole goal is done and gives evidence for each part. A separate reviewer will check the claim; if it rejects completion, continue working.`,
-    `If blocked (3+ consecutive same reason): call update_goal with status "blocked" + describe blocker.`,
+    `Report each stuck turn once with update_goal status "blocked". Three consecutive turns with the same blocker stop the goal.`,
   ].join('\n')
 }
 

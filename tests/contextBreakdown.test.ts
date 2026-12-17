@@ -156,3 +156,17 @@ describe('formatContextBreakdown', () => {
     expect(output).toContain('/compact')
   })
 })
+
+it('counts a system seed once, balances rounded partitions and labels bars by total capacity', () => {
+  for (const contextUsage of [1, 10, 11, 100]) {
+    const result = estimateContextBreakdown({ contextUsage, contextLimit: 100, systemPrompt: 'a', toolsPayload: 'b', messages: [{ role: 'system', content: 'a' }] })
+    expect(result.categories.some(c => c.name === 'Messages')).toBe(false)
+    expect(result.categories.reduce((sum, c) => sum + c.tokens, 0)).toBe(100)
+    if (contextUsage === 10) {
+      const output = formatContextBreakdown(result)
+      expect(output).toContain(' 5%')
+      expect(output).not.toContain('50%')
+      expect(output).toContain('90%')
+    }
+  }
+})

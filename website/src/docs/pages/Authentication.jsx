@@ -47,7 +47,8 @@ export default function Authentication() {
           <p>
             Interactive startup loads the active saved profile. If no profile is selected, it picks the first
             available one; an older single-provider configuration can be migrated to a profile. Without a
-            ready profile, <code className="inline">DEEPSEEK_API_KEY</code> can supply the default provider.
+            saved connection, <code className="inline">DEEPSEEK_API_KEY</code> can supply the default provider
+            for this process. A missing or incomplete selected profile requires repair or explicit reselection.
           </p>
           <p>
             Headless mode uses the same saved configuration. If it finds neither a ready saved provider nor
@@ -63,11 +64,10 @@ export default function Authentication() {
             Use HTTPS for remote gateways and understand their logging and retention policy.
           </p>
           <p>
-            Interactive DeepSeek setup validates the key before saving it by requesting{" "}
-            <code className="inline">GET https://api.deepseek.com/models</code> with an eight-second timeout. A{" "}
-            <code className="inline">401</code> or <code className="inline">403</code> rejects the key; another
-            provider error is reported as a service or account problem; an unreachable official endpoint lets you
-            enter a custom base URL. This check targets the official endpoint, so verify custom gateways separately.
+            <b>DeepSeek API</b> checks the hosted catalog. Choose <b>Custom API / gateway</b> to check
+            a different destination. The CLI asks for its URL first, displays the destination at key entry
+            and refuses redirects. A 401 or 403 asks for a new key. A 404 or 405 on the gateway catalog
+            allows manual model entry. Run a short prompt to verify chat access.
           </p>
         </section>
 
@@ -93,9 +93,8 @@ export default function Authentication() {
         <section id="local"><h2><span className="anchor">#</span>Local providers</h2>
           <p>
             Ollama, LM Studio and other OpenAI-compatible local servers normally require only an endpoint and
-            model name. If the endpoint omits a scheme, DeepSeek Code prefixes HTTP. Authentication headers
-            for arbitrary local gateways are not a separate first-run field; place authenticated remote
-            gateways behind a compatible trusted configuration rather than embedding secrets in a URL.
+            model name. The Local option sends no API key. For local services that require authentication,
+            choose <b>Custom API / gateway</b> and supply the key separately from the URL.
           </p>
         </section>
 
