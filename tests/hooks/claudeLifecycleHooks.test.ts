@@ -23,15 +23,15 @@ describe('Claude Code lifecycle hooks', () => {
       PostToolBatch: [command('{"hookSpecificOutput":{"additionalContext":"batch checked"}}')],
       StopFailure: [{ matcher: 'unknown', hooks: [command()] }],
     }
-    const setup = await runClaudeHookEvent(config, 'Setup', sessionId, { cwd: '/tmp', trigger: 'init' })
-    const unmatchedSetup = await runClaudeHookEvent(config, 'Setup', sessionId, { cwd: '/tmp', trigger: 'maintenance' })
+    const setup = await runClaudeHookEvent(config, 'Setup', sessionId, { cwd: tmpdir(), trigger: 'init' })
+    const unmatchedSetup = await runClaudeHookEvent(config, 'Setup', sessionId, { cwd: tmpdir(), trigger: 'maintenance' })
     const instructions = await runClaudeHookEvent(config, 'InstructionsLoaded', sessionId, {
-      cwd: '/tmp', file_path: '/tmp/AGENTS.md', load_reason: 'session_start', memory_type: 'Project',
+      cwd: tmpdir(), file_path: join(tmpdir(), 'AGENTS.md'), load_reason: 'session_start', memory_type: 'Project',
     }, 'session_start')
     const batch = await runClaudeHookEvent(config, 'PostToolBatch', sessionId, {
-      cwd: '/tmp', tool_calls: [{ tool_name: 'read_file', tool_response: 'ok' }],
+      cwd: tmpdir(), tool_calls: [{ tool_name: 'read_file', tool_response: 'ok' }],
     })
-    await runClaudeHookEvent(config, 'StopFailure', sessionId, { cwd: '/tmp', error: 'unknown' }, 'unknown')
+    await runClaudeHookEvent(config, 'StopFailure', sessionId, { cwd: tmpdir(), error: 'unknown' }, 'unknown')
 
     expect(setup.decision).toBe('pass')
     expect(unmatchedSetup.decision).toBe('pass')

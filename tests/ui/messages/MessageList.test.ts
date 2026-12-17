@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
 import React from 'react'
 import { PassThrough } from 'stream'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { renderSync, invalidateInkFrame } from '../../../src/ink/root.js'
 import instances from '../../../src/ink/instances.js'
 import { INITIAL_STATE, parseMultipleKeypresses } from '../../../src/ink/parse-keypress.js'
@@ -491,7 +491,8 @@ describe('MessageList render', () => {
         ],
       }),
     })
-    const sessionPath = resolve('src/session.ts')
+    const relativePath = join('src', 'session.ts')
+    const sessionPath = resolve(relativePath)
     const messages = [diff(sessionPath, 'older value', 2, 1), diff(sessionPath, 'latest value', 1, 0), diff('tests/session.test.ts', 'new test', 1, 0)]
     const opened: [string, number][] = []
     const { text, stdout, cleanup } = await renderMessageList({
@@ -502,7 +503,7 @@ describe('MessageList render', () => {
     })
     try {
       expect(text).toContain('▸  2 files changed   +4 −1')
-      expect(text).not.toContain('src/session.ts')
+      expect(text).not.toContain(relativePath)
       const output = stdout as unknown as NodeJS.WriteStream
       const ink = instances.get(output)!
       ink.setAltScreenActive(true, true)
@@ -516,7 +517,7 @@ describe('MessageList render', () => {
       click('2 files changed')
       await waitForRenderer()
       const expanded = terminalText(output)
-      expect(expanded).toContain('src/session.ts')
+      expect(expanded).toContain(relativePath)
       expect(expanded).not.toContain(sessionPath)
       expect(expanded).toContain('latest value')
       expect(expanded).not.toContain('older value')

@@ -133,7 +133,8 @@ for (const operation of ['write', 'delete'] as const) {
     const realStat = fs.stat.bind(fs)
     let targetStatCalls = 0
     const statSpy = spyOn(fs, 'stat').mockImplementation((async (path: PathLike, ...args: any[]) => {
-      if (String(path) === file && ++targetStatCalls === (operation === 'write' ? 2 : 1)) {
+      // Final identity validation uses bigint stats. POSIX mode preservation adds a separate stat.
+      if (String(path) === file && args[0]?.bigint === true && ++targetStatCalls === 1) {
         if (operation === 'write') await fs.rename(file, preserved)
         await fs.writeFile(file, external, 'utf8')
       }
@@ -150,7 +151,7 @@ for (const operation of ['write', 'delete'] as const) {
         ? atomicWriteFile(file, 'Agent replacement\n', context)
         : atomicDeleteFile(file, context)
       await expect(commit).rejects.toThrow('File changed since it was read')
-      expect(targetStatCalls).toBe(operation === 'write' ? 2 : 1)
+      expect(targetStatCalls).toBe(1)
       expect(await readFile(file, 'utf8')).toBe(external)
       if (operation === 'write') expect(await readFile(preserved, 'utf8')).toBe(original)
       expect((await readdir(root)).sort()).toEqual(operation === 'write' ? ['previous.txt', 'source.txt'] : ['source.txt'])
