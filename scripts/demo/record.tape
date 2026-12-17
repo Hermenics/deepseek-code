@@ -17,7 +17,7 @@ Type "$DEMO_COMMAND"
 Enter
 Sleep 3s
 Show
-Wait+Screen /What do you want me to do/
+Wait+Screen /Ask DeepSeek/
 Set TypingSpeed 80ms
 Type "$DEMO_PROMPT"
 Enter
