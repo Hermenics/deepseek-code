@@ -53,15 +53,22 @@ try {
   await cp(join(root, 'scripts/demo/workspace'), workspace, { recursive: true })
   await writeFile(join(workspace, '.deepseekignore'), `${DEFAULT_IGNORE_LINES.join('\n')}\n`)
   await mkdir(join(home, '.deepseek'), { recursive: true })
+  const mock = startMockProvider(workspace)
+  const profile = {
+    id: 'demo', name: 'Local demo', provider: 'deepseek',
+    baseURL: mock.baseURL, apiKey: 'demo-only-key', model: 'deepseek-flash',
+  }
+  await writeFile(join(home, '.deepseek', 'provider-profiles.json'), JSON.stringify({
+    version: 1, profiles: [profile],
+  }, null, 2) + '\n')
   await writeFile(join(home, '.deepseek', 'settings.json'), JSON.stringify({
-    provider: { name: 'deepseek' },
-    model: { default: 'deepseek-flash' },
+    provider: { name: 'deepseek', activeProfileId: profile.id },
+    promptRefiner: { enabled: false },
+    model: { default: profile.model },
     interaction: { defaultMode: 'build' },
     permissions: { allow: ['ReadFile', 'WriteFile', 'Shell(bun test)'] },
   }, null, 2) + '\n')
-  await writeFile(join(home, '.deepseek', 'config.json'), JSON.stringify({ PROVIDER: 'deepseek', DEEPSEEK_API_KEY: 'demo-only-key' }) + '\n')
 
-  const mock = startMockProvider(workspace)
   const commandLine = `cd ${shellQuote(workspace)} && clear && exec env CI= TERM=xterm-256color COLORTERM=truecolor FORCE_COLOR=3 DEEPSEEK_FULLSCREEN=1 DEEPSEEK_DISABLE_ALTERNATE_SCREEN=0 DEEPSEEK_SCREEN_READER=0 ${shellQuote(join(root, 'dist/deepseek.mjs'))}`
   const tape = (await readFile(join(root, 'scripts/demo/record.tape'), 'utf8'))
     .replace('$DEMO_MP4', tapeText(rawMp4Output))
@@ -75,9 +82,9 @@ try {
     COLORTERM: 'truecolor',
     FORCE_COLOR: '3',
     DEEPSEEK_FULLSCREEN: '1',
-    DEEPSEEK_API_KEY: 'demo-only-key',
-    DEEPSEEK_BASE_URL: mock.baseURL,
   }
+  delete env.DEEPSEEK_API_KEY
+  delete env.DEEPSEEK_BASE_URL
   delete env.CI
   delete env.NO_COLOR
   delete env.DEEPSEEK_DISABLE_ALTERNATE_SCREEN

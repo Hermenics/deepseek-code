@@ -21,7 +21,7 @@ Wait+Screen /Ask DeepSeek/
 Set TypingSpeed 80ms
 Type "$DEMO_PROMPT"
 Enter
-Wait+Screen@60s /isolated workspace/
+Wait+Screen@60s /workspace[.]/
 Sleep 3s
 Hide
 Type "/quit"
