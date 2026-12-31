@@ -22,7 +22,7 @@
   "models": [
     {
       "id": "deepseek-flash",
-      "version": "DeepSeek-V4.1-Flash-1017",
+      "version": "DeepSeek-V4.1-Flash-1214",
       "contextTokens": 1000000,
       "maxOutputTokens": 384000,
       "vision": true,
@@ -63,8 +63,6 @@
   ],
   "legacyAliases": {
     "deepseek-chat": "deepseek-flash",
-    "deepseek-reasoner": "deepseek-flash",
-    "deepseek-v4-flash": "deepseek-flash",
-    "deepseek-v4-flash-vision-exp": "deepseek-flash"
+    "deepseek-reasoner": "deepseek-flash"
   }
 }
